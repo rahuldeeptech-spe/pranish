@@ -1,0 +1,54 @@
+import std.ui
+
+fn add(left: str, right: str) -> i64? {
+  let a = i64.parse(left) catch _bad {
+    return .None
+  }
+  let b = i64.parse(right) catch _bad {
+    return .None
+  }
+  if too_big(a) or too_big(b) { return .None }
+  return a + b
+}
+
+fn too_big(n: i64) -> bool {
+  return n > 1_000_000_000_000_000 or n < -1_000_000_000_000_000
+}
+
+fn main() fails {
+  var window = ui.open()?
+  while true {
+    var screen = ui.Screen.new("Calculator")
+    screen.text("Add two whole numbers")
+    screen.number("left", "First number", "0")
+    screen.number("right", "Second number", "0")
+    screen.button("add", "Add")
+    let press = window.wait(screen)?
+    let total = add(press.values.get("left") ?? "", press.values.get("right") ?? "") else {
+      var problem = ui.Screen.new("Calculator")
+      problem.text("Enter two whole numbers")
+      problem.button("retry", "Try again")
+      let _again = window.wait(problem)?
+      continue
+    }
+    var result = ui.Screen.new("Calculator")
+    result.text("The sum is ${total}")
+    result.button("again", "Calculate again")
+    result.button("close", "Close")
+    let next = window.wait(result)?
+    if next.button == "close" {
+      window.close()?
+      return
+    }
+  }
+}
+
+test "adds whole numbers" {
+  assert add("20", "22") == .Some(42)
+  assert add("-5", "3") == .Some(-2)
+}
+
+test "rejects invalid numbers" {
+  assert add("x", "3") == .None
+  assert add("9223372036854775807", "1") == .None
+}
