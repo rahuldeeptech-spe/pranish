@@ -1,0 +1,11 @@
+fn greeting(name: str) -> str {
+  return "Namaste, ${name}!"
+}
+
+fn main() {
+  print(greeting("World"))
+}
+
+test "greeting uses the name" {
+  assert greeting("Asha") == "Namaste, Asha!"
+}
