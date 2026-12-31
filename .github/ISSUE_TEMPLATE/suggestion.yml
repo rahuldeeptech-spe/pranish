@@ -1,0 +1,15 @@
+name: Suggestion
+description: Suggest a feature or an idea for Pranish
+labels: ["suggestion"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your suggestion
+      description: What should Pranish or Pranish Rakshak do? Hindi or English is fine.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it helps
