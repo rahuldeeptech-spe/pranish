@@ -26,6 +26,8 @@ fn main() {
 }
 ```
 
+See more in [examples](examples/): a calculator and a program written fully in Hindi.
+
 ## How it compares
 
 | | Memory | Errors | Data races | Self-hosted | Hindi |
