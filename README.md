@@ -67,6 +67,11 @@ Pranish will be released in parts, not all at once: the language and compiler fi
 
 प्राणिश एक नई प्रोग्रामिंग भाषा है, जो शून्य से बनाई जा रही है। यह खुद अपना कंपाइलर बनाती है, गलतियाँ हिंदी और अंग्रेज़ी दोनों में बताती है, और इसे धीरे-धीरे, भाग-भाग करके लॉन्च किया जाएगा। प्राणिश रक्षक इंसानों और उनके कंप्यूटरों को बेकाबू AI से बचाने वाला सुरक्षा कवच है, जिसे हर साल और मज़बूत बनाया जाएगा।
 
+## Comments and suggestions
+
+- Share thoughts and questions in [Discussions](https://github.com/rahuldeeptech-spe/pranish/discussions).
+- Suggest a feature or idea in [Issues](https://github.com/rahuldeeptech-spe/pranish/issues/new/choose).
+
 ---
 
 Created by [@rahuldeeptech-spe](https://github.com/rahuldeeptech-spe).
