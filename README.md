@@ -2,7 +2,7 @@
 
 A young compiled language.
 
-> **Status (2 January 2027): a preview, not ready for important production work.** The compiler you install is written in Rust with no external crates. It writes C11, so it needs a C compiler (`clang`, `gcc`, or `zig`). On 2 January 2027 it was installed from a clean copy and checked on macOS Apple Silicon, and sample programs and small web, database, package and screen apps ran on Ubuntu x86_64. Linux arm64 (Debian 12, Debian 13, Ubuntu 24.04) and x86_64 were checked earlier, in December 2026. Windows ARM64 was checked only under Wine, not on a real Windows. Windows x86_64 builds, but its programs have not been run successfully.
+> **Status (2 January 2027): a preview, not ready for important production work.** The compiler you install is written in Rust with no external crates. It writes C11, so it needs a C compiler (`clang`, `gcc`, or `zig`). On 2 January 2027 it was installed from a clean copy and checked on macOS Apple Silicon, and sample programs and small web, database, package and screen apps ran on Ubuntu x86_64. Linux arm64 (Debian 12, Debian 13, Ubuntu 24.04) and x86_64 were checked earlier, in December 2026. Windows ARM64 was checked only under Wine, not on a real Windows. Windows x86_64 is experimental: simple programs run, but some tests fail there, among them HTTPS, the debugger and calling a Pranish library from another language.
 
 ```
 enum UserError { InvalidAge(i32) }
@@ -33,6 +33,8 @@ fn main() {
 Not there yet: open-ended or inclusive slices (`xs[a..]`, `xs[..b]`, `xs[a..=b]`), a public package registry, HTTPS on Windows, Android, iOS, a full operating system.
 
 ## Try it now
+
+Download a ready build for macOS, Linux or Windows from [Releases](https://github.com/rahuldeeptech-spe/pranish/releases), or build it yourself. A C compiler is needed either way.
 
 You need Rust (`cargo`) and a C compiler (`clang`, `gcc`, or `zig`).
 

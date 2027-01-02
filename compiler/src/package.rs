@@ -1214,7 +1214,8 @@ mod tests {
         std::fs::write(&main, "import rdep\n\nfn main() { print(rdep.ans()) }\n").unwrap();
         let main_s = main.to_str().unwrap();
         let reg = dir.join("registry.json");
-        let reg_text = format!(r#"{{ "rdep": "{}" }}"#, dep.display());
+        let escaped = dep.display().to_string().replace('\\', "\\\\");
+        let reg_text = format!(r#"{{ "rdep": "{escaped}" }}"#);
         std::fs::write(&reg, reg_text).unwrap();
         let resolved = super::registry_resolve_file(&reg, "rdep").unwrap();
         assert_eq!(resolved, dep.display().to_string());
@@ -1224,7 +1225,7 @@ mod tests {
         let manifest = std::fs::read_to_string(app.join("pranish.toml")).unwrap();
         assert!(manifest.contains("rdep = { path = \".pranish/deps/rdep\" }"));
         let reg2 = dir.join("registry.toml");
-        std::fs::write(&reg2, format!("rdep = \"{}\"\n", dep.display())).unwrap();
+        std::fs::write(&reg2, format!("rdep = \"{escaped}\"\n")).unwrap();
         assert_eq!(super::registry_resolve_file(&reg2, "rdep").unwrap(), dep.display().to_string());
         let missing = super::registry_resolve_file(&reg2, "nope");
         assert!(missing.is_err());
