@@ -2183,6 +2183,12 @@ PN_FN L_str pn_args(void) {
             }
             "/" | "%" => {
                 e!(self, "if (PN_RARE({b} == 0)) pn_panic({l}, \"division by zero\");");
+                let b = if signed {
+                    e!(self, "{c} {r}_d = {b};");
+                    format!("{r}_d")
+                } else {
+                    b.to_string()
+                };
                 if signed && op == "/" {
                     e!(self, "{c} {r}_n; if (PN_RARE({b} == -1 && __builtin_sub_overflow(({c})0, {a}, &{r}_n))) pn_overflow_i({l}, \"/\", \"{n}\", {a}, {b});");
                 }
@@ -2194,7 +2200,12 @@ PN_FN L_str pn_args(void) {
             }
             "<<" | ">>" => {
                 let Ty::Int(bn) = bt else { unreachable!() };
-                let neg = if int_bits(bn).1 { format!("{b} < 0 || ") } else { String::new() };
+                let neg = if int_bits(bn).1 {
+                    e!(self, "int64_t {r}_s = (int64_t){b};");
+                    format!("{r}_s < 0 || ")
+                } else {
+                    String::new()
+                };
                 e!(self, "if (PN_RARE({neg}{b} >= {bits})) pn_panic({l}, \"a `{n}` can only be shifted by 0 to {}\");", bits - 1);
                 if op == "<<" {
                     e!(self, "{c} {r} = ({c})((uint64_t){a} << {b});");

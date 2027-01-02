@@ -1,8 +1,11 @@
 fn main() {
-  let bytes: [u8] = [64, 200]
+  let bytes: [u8] = [64, 200, 3]
   print((bytes[0] as i64) / 16)
   print((bytes[1] as i64) / (bytes[0] as i64))
   print((bytes[1] as i64) % 16)
+  print((bytes[1] as i64) % (bytes[2] as i64))
+  print(1 << (bytes[2] as i64))
+  print(64 >> (bytes[2] as i64))
   let low: i8 = -128
   let by: i8 = -2
   print(low / by)
