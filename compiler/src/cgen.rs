@@ -2184,7 +2184,7 @@ PN_FN L_str pn_args(void) {
             "/" | "%" => {
                 e!(self, "if (PN_RARE({b} == 0)) pn_panic({l}, \"division by zero\");");
                 if signed && op == "/" {
-                    e!(self, "if (PN_RARE({b} == -1 && {a} == INT{bits}_MIN)) pn_overflow_i({l}, \"/\", \"{n}\", {a}, {b});");
+                    e!(self, "{c} {r}_n; if (PN_RARE({b} == -1 && __builtin_sub_overflow(({c})0, {a}, &{r}_n))) pn_overflow_i({l}, \"/\", \"{n}\", {a}, {b});");
                 }
                 if signed && op == "%" {
                     e!(self, "{c} {r} = {b} == -1 ? 0 : ({c})({a} % {b});");
