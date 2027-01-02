@@ -1,0 +1,21 @@
+फलन classify(n: पूर्णांक) -> पाठ {
+  जो n % 15 == 0 { return "FizzBuzz" }
+  if n % 3 == 0 { वापस "Fizz" }
+  यदि n % 5 == 0 { लौटा "Buzz" }
+  लौटाओ "odd"
+}
+
+fn main() {
+  var i = 0
+  चर hits = 0
+  यावत् सच {
+    i += 1
+    if i > 20 { बस }
+    यदि i % 2 == 0 { जारी }
+    hits += 1
+    छापो(classify(i), i)
+  }
+  let done = सत्य and not झूठ
+  बताओ("odd numbers", hits, done)
+  हर k में 1..4 { मुद्रय(k * k) }
+}

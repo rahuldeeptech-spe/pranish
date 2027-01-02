@@ -1,0 +1,10 @@
+struct User { n: i64 }
+
+fn first(xs: [User]) -> User? {
+  if xs.is_empty() { return .None }
+  return xs[0].clone()
+}
+
+fn main() {
+  print(first([]).n)
+}

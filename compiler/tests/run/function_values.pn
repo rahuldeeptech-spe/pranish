@@ -1,0 +1,89 @@
+struct Op { name: str, run: fn(i64, i64) -> i64 }
+
+struct Button { label: str, clicks: [fn(str) -> str] }
+
+fn double(x: i64) -> i64 { return x * 2 }
+
+fn shout(text: str) { print(text.upper()) }
+
+fn twice(x: i64, f: fn(i64) -> i64) -> i64 { return f(f(x)) }
+
+fn apply<T, U>(x: T, f: fn(T) -> U) -> U { return f(x) }
+
+fn keep_if<T: Ord>(items: [T], limit: T) -> [T] {
+  return items.filter(fn(x) => x > limit)
+}
+
+fn adder(n: i64) -> fn(i64) -> i64 {
+  return fn(x) => x + n
+}
+
+fn integrate(f: fn(f64) -> f64, a: f64, b: f64, steps: i64) -> f64 {
+  let h = (b - a) / steps.to_f64()
+  var total = f(a) + f(b)
+  for i in 1..steps {
+    let weight = if_odd(i)
+    total += weight * f(a + i.to_f64() * h)
+  }
+  return total * h / 3.0
+}
+
+fn if_odd(i: i64) -> f64 {
+  if i % 2 == 1 { return 4.0 }
+  return 2.0
+}
+
+fn main() {
+  let xs = [1, 2, 3, 4, 5]
+  print(xs.map(fn(x) => x * 2))
+  print(xs.map(double), xs.map(fn(x) => "n${x}"))
+  print(xs.filter(fn(x) => x % 2 == 1), xs.filter(fn(x) => x > 100))
+  print(xs.fold(0, fn(sum, x) => sum + x), xs.fold("", fn(text, x) => "${text}${x}"))
+  print(xs.any(fn(x) => x == 3), xs.all(fn(x) => x < 3))
+  print(xs.find(fn(x) => x > 2) ?? -1, xs.find(fn(x) => x > 9) ?? -1)
+
+  let f = double
+  print(f(21), twice(5, f), twice(5, fn(x) => x + 1))
+  print(apply(3, fn(x) => x + 1), apply("a", fn(s) => "${s}!"), apply(4, fn(x) => [x, x]))
+  print(keep_if([1, 5, 2, 9], 2))
+
+  let add3 = adder(3)
+  let add10 = adder(10)
+  print(add3(1), add10(1), xs.map(add3))
+
+  var base = 100
+  let frozen = fn(x: i64) => x + base
+  base = 200
+  print(frozen(1), base)
+
+  let prefix = "item-x"
+  let label = fn(n: i64) -> str {
+    if n > 1 { return "${prefix}s" }
+    return prefix.clone()
+  }
+  print(label(1), label(2))
+
+  let ops = [Op { name: "add", run: fn(a, b) => a + b }, Op { name: "mul", run: fn(a, b) => a * b }]
+  for op in ops { print(op.name, op.run(6, 7)) }
+
+  var table: Map<str, fn(i64) -> i64> = Map.new()
+  table["double"] = double
+  table["square"] = fn(x) => x * x
+  let square = table.get("square") ?? double
+  print(square(9))
+
+  let say = shout
+  say("hi")
+  let hooks: [fn(str)] = [shout, fn(s) => print("<${s}>")]
+  for h in hooks { h("ok") }
+
+  let button = Button { label: "Go", clicks: [fn(s) => "${s}?", fn(s) => "${s}."] }
+  let label = button.label.clone()
+  print(button.clicks.map(fn(click) => click(label)))
+
+  let nested = fn(a: i64) => adder(a)
+  print(nested(5)(1), adder(7)(1))
+
+  let area = integrate(fn(x) => x * x, 0.0, 3.0, 100)
+  print(area.fixed(6))
+}

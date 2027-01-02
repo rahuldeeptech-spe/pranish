@@ -1,0 +1,1112 @@
+import std.sys
+import std.tls
+
+pub const QUIC_VERSION_1: u64 = 0x00000001
+pub const INITIAL_SALT_V1_HEX: str = "38762cf7f55934b34d179ae6a4c80cadccbb7f0a"
+
+pub enum QuicError {
+  Invalid(str)
+  Truncated(str)
+  AuthFailed(str)
+  Io(str)
+}
+
+pub enum LongPacketType {
+  Initial
+  ZeroRtt
+  Handshake
+  Retry
+}
+
+pub struct LongHeader {
+  pub packet_type: LongPacketType
+  pub version: u64
+  pub dcid: [u8]
+  pub scid: [u8]
+  pub token: [u8]
+  pub packet_number: u64
+  pub pn_len: i64
+  pub payload: [u8]
+}
+
+pub struct ShortHeader {
+  pub spin: bool
+  pub key_phase: bool
+  pub dcid: [u8]
+  pub packet_number: u64
+  pub pn_len: i64
+  pub payload: [u8]
+}
+
+pub enum QuicFrame {
+  Ping
+  Ack(u64, u64, u64)
+  Crypto(u64, [u8])
+  Stream(u64, u64, bool, [u8])
+  MaxData(u64)
+  ConnectionClose(u64, str)
+}
+
+pub struct PacketKeys {
+  pub secret: [u8]
+  pub key: [u8]
+  pub iv: [u8]
+  pub hp: [u8]
+}
+
+pub struct InitialSecrets {
+  pub initial_secret: [u8]
+  pub client: PacketKeys
+  pub server: PacketKeys
+}
+
+pub enum H3Frame {
+  Data([u8])
+  Headers([u8])
+  Settings([(u64, u64)])
+  Goaway(u64)
+}
+
+struct QpackStaticEntry {
+  name: str
+  value: str
+}
+
+fn to_u8(v: u64) -> u8 {
+  return u8.from(v & 0xFF) ?? 0
+}
+
+fn i_to_u8(v: i64) -> u8 {
+  return u8.from(v & 0xFF) ?? 0
+}
+
+fn slice_bytes(data: [u8], start: i64, end: i64) -> [u8] {
+  var out: [u8] = []
+  var i = start
+  while i < end and i < data.len() {
+    if i >= 0 {
+      out.push(data[i])
+    }
+    i += 1
+  }
+  return out
+}
+
+fn concat_bytes(a: [u8], b: [u8]) -> [u8] {
+  var out = a.clone()
+  for x in b {
+    out.push(x)
+  }
+  return out
+}
+
+pub fn str_bytes(s: str) -> [u8] {
+  var out: [u8] = []
+  for i in 0..s.byte_len() {
+    out.push(s.byte_at(i))
+  }
+  return out
+}
+
+pub fn bytes_to_str(data: [u8]) -> str {
+  var parts: [str] = []
+  for b in data {
+    parts.push(sys.from_code(b as i64))
+  }
+  return parts.join("")
+}
+
+fn push_u32_be(dst: [u8], v: u64) -> [u8] {
+  var out = dst.clone()
+  out.push(to_u8((v >> 24) & 0xFF))
+  out.push(to_u8((v >> 16) & 0xFF))
+  out.push(to_u8((v >> 8) & 0xFF))
+  out.push(to_u8(v & 0xFF))
+  return out
+}
+
+fn read_u32_be(data: [u8], off: i64) -> u64 {
+  let b0 = data[off] as u64
+  let b1 = data[off + 1] as u64
+  let b2 = data[off + 2] as u64
+  let b3 = data[off + 3] as u64
+  return (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+}
+
+fn push_pn_be(dst: [u8], pn: u64, pn_len: i64) -> [u8] {
+  var out = dst.clone()
+  var i = pn_len - 1
+  while i >= 0 {
+    let shift = u64.from(i * 8) ?? 0
+    out.push(to_u8((pn >> shift) & 0xFF))
+    i -= 1
+  }
+  return out
+}
+
+fn read_pn_be(data: [u8], off: i64, pn_len: i64) -> u64 {
+  var v: u64 = 0
+  for i in 0..pn_len {
+    v = (v << 8) | (data[off + i] as u64)
+  }
+  return v
+}
+
+fn resolve_pn_len(pn: u64, pn_len: i64) -> i64 fails QuicError {
+  if pn_len == 0 {
+    if pn <= 0xFF { return 1 }
+    if pn <= 0xFFFF { return 2 }
+    if pn <= 0xFFFFFF { return 3 }
+    return 4
+  }
+  if pn_len < 1 or pn_len > 4 {
+    fail .Invalid("packet number length must be 1..4")
+  }
+  return pn_len
+}
+
+pub fn varint_encode(v: u64) -> [u8] {
+  if v <= 63 {
+    return [to_u8(v)]
+  }
+  if v <= 16383 {
+    return [
+      to_u8(((v >> 8) & 0x3F) | 0x40),
+      to_u8(v & 0xFF)
+    ]
+  }
+  if v <= 1073741823 {
+    return [
+      to_u8(((v >> 24) & 0x3F) | 0x80),
+      to_u8((v >> 16) & 0xFF),
+      to_u8((v >> 8) & 0xFF),
+      to_u8(v & 0xFF)
+    ]
+  }
+  let capped = v & 0x3FFFFFFFFFFFFFFF
+  return [
+    to_u8(((capped >> 56) & 0x3F) | 0xC0),
+    to_u8((capped >> 48) & 0xFF),
+    to_u8((capped >> 40) & 0xFF),
+    to_u8((capped >> 32) & 0xFF),
+    to_u8((capped >> 24) & 0xFF),
+    to_u8((capped >> 16) & 0xFF),
+    to_u8((capped >> 8) & 0xFF),
+    to_u8(capped & 0xFF)
+  ]
+}
+
+pub fn varint_decode(buf: [u8], off: i64) -> (u64, i64) fails QuicError {
+  if off < 0 or off >= buf.len() {
+    fail .Truncated("varint offset out of bounds")
+  }
+  let b0 = buf[off] as u64
+  let prefix = (b0 >> 6) & 3
+  var nbytes = 1
+  if prefix == 1 {
+    nbytes = 2
+  } else if prefix == 2 {
+    nbytes = 4
+  } else if prefix == 3 {
+    nbytes = 8
+  }
+  if off + nbytes > buf.len() {
+    fail .Truncated("truncated varint")
+  }
+  var val = b0 & 0x3F
+  for i in 1..nbytes {
+    val = (val << 8) | (buf[off + i] as u64)
+  }
+  return (val, off + nbytes)
+}
+
+fn long_type_code(pt: LongPacketType) -> u64 {
+  match pt {
+    .Initial => return 0
+    .ZeroRtt => return 1
+    .Handshake => return 2
+    .Retry => return 3
+  }
+}
+
+fn long_type_from_code(code: u64) -> LongPacketType fails QuicError {
+  if code == 0 { return .Initial }
+  if code == 1 { return .ZeroRtt }
+  if code == 2 { return .Handshake }
+  if code == 3 { return .Retry }
+  fail .Invalid("invalid long packet type")
+}
+
+fn encode_long_header_with_len(hdr: LongHeader, extra_payload_len: i64) -> [u8] fails QuicError {
+  if hdr.dcid.len() > 20 or hdr.scid.len() > 20 {
+    fail .Invalid("connection ID exceeds 20 bytes")
+  }
+  let pn_len = resolve_pn_len(hdr.packet_number, hdr.pn_len)?
+  let tcode = long_type_code(hdr.packet_type)
+  var first_byte: u64 = 0xC0 | (tcode << 4)
+  if tcode != 3 {
+    first_byte = first_byte | (u64.from(pn_len - 1) ?? 0)
+  }
+  var out: [u8] = [to_u8(first_byte)]
+  out = push_u32_be(out, hdr.version)
+  out.push(i_to_u8(hdr.dcid.len()))
+  out = concat_bytes(out, hdr.dcid)
+  out.push(i_to_u8(hdr.scid.len()))
+  out = concat_bytes(out, hdr.scid)
+
+  if tcode == 3 {
+    out = concat_bytes(out, hdr.token)
+    out = concat_bytes(out, hdr.payload)
+    return out
+  }
+
+  if tcode == 0 {
+    out = concat_bytes(out, varint_encode(u64.from(hdr.token.len()) ?? 0))
+    out = concat_bytes(out, hdr.token)
+  }
+
+  let body_len = pn_len + hdr.payload.len() + extra_payload_len
+  out = concat_bytes(out, varint_encode(u64.from(body_len) ?? 0))
+  out = push_pn_be(out, hdr.packet_number, pn_len)
+  return out
+}
+
+pub fn encode_long_header(hdr: LongHeader) -> [u8] fails QuicError {
+  let prefix = encode_long_header_with_len(hdr, 0)?
+  match hdr.packet_type {
+    .Retry => return prefix
+    _ => return concat_bytes(prefix, hdr.payload)
+  }
+}
+
+pub fn decode_long_header(buf: [u8]) -> LongHeader fails QuicError {
+  if buf.len() < 7 {
+    fail .Truncated("long header packet too short")
+  }
+  let b0 = buf[0] as u64
+  if (b0 & 0x80) == 0 {
+    fail .Invalid("expected long header bit 1")
+  }
+  if (b0 & 0x40) == 0 {
+    fail .Invalid("expected fixed bit 1")
+  }
+  let tcode = (b0 >> 4) & 3
+  let pt = long_type_from_code(tcode)?
+  let version = read_u32_be(buf, 1)
+  var off = 5
+  let dcid_len = buf[off] as i64
+  off += 1
+  if dcid_len > 20 or off + dcid_len >= buf.len() {
+    fail .Truncated("invalid or truncated DCID")
+  }
+  let dcid = slice_bytes(buf, off, off + dcid_len)
+  off += dcid_len
+
+  let scid_len = buf[off] as i64
+  off += 1
+  if scid_len > 20 or off + scid_len > buf.len() {
+    fail .Truncated("invalid or truncated SCID")
+  }
+  let scid = slice_bytes(buf, off, off + scid_len)
+  off += scid_len
+
+  if tcode == 3 {
+    let rem = buf.len() - off
+    if rem >= 16 {
+      let tok = slice_bytes(buf, off, buf.len() - 16)
+      let tag = slice_bytes(buf, buf.len() - 16, buf.len())
+      return LongHeader {
+        packet_type: pt,
+        version: version,
+        dcid: dcid,
+        scid: scid,
+        token: tok,
+        packet_number: 0,
+        pn_len: 0,
+        payload: tag
+      }
+    }
+    return LongHeader {
+      packet_type: pt,
+      version: version,
+      dcid: dcid,
+      scid: scid,
+      token: slice_bytes(buf, off, buf.len()),
+      packet_number: 0,
+      pn_len: 0,
+      payload: []
+    }
+  }
+
+  var token: [u8] = []
+  if tcode == 0 {
+    let (tok_len_u, next_off) = varint_decode(buf, off)?
+    let tok_len = i64.from(tok_len_u) ?? -1
+    if tok_len < 0 or next_off + tok_len > buf.len() {
+      fail .Truncated("truncated Initial token")
+    }
+    token = slice_bytes(buf, next_off, next_off + tok_len)
+    off = next_off + tok_len
+  }
+
+  let (len_u, pn_off) = varint_decode(buf, off)?
+  let body_len = i64.from(len_u) ?? -1
+  let pn_len = i64.from((b0 & 3) + 1) ?? 1
+  if body_len < pn_len or pn_off + body_len > buf.len() {
+    fail .Truncated("truncated long header payload")
+  }
+  let pn = read_pn_be(buf, pn_off, pn_len)
+  let payload = slice_bytes(buf, pn_off + pn_len, pn_off + body_len)
+  return LongHeader {
+    packet_type: pt,
+    version: version,
+    dcid: dcid,
+    scid: scid,
+    token: token,
+    packet_number: pn,
+    pn_len: pn_len,
+    payload: payload
+  }
+}
+
+pub fn encode_short_header(hdr: ShortHeader) -> [u8] fails QuicError {
+  if hdr.dcid.len() > 20 {
+    fail .Invalid("DCID exceeds 20 bytes")
+  }
+  let pn_len = resolve_pn_len(hdr.packet_number, hdr.pn_len)?
+  var b0: u64 = 0x40 | (u64.from(pn_len - 1) ?? 0)
+  if hdr.spin { b0 = b0 | 0x20 }
+  if hdr.key_phase { b0 = b0 | 0x04 }
+  var out: [u8] = [to_u8(b0)]
+  out = concat_bytes(out, hdr.dcid)
+  out = push_pn_be(out, hdr.packet_number, pn_len)
+  out = concat_bytes(out, hdr.payload)
+  return out
+}
+
+pub fn decode_short_header(buf: [u8], dcid_len: i64) -> ShortHeader fails QuicError {
+  if dcid_len < 0 or dcid_len > 20 {
+    fail .Invalid("DCID length must be 0..20")
+  }
+  if buf.len() < 1 + dcid_len + 1 {
+    fail .Truncated("short header packet too short")
+  }
+  let b0 = buf[0] as u64
+  if (b0 & 0x80) != 0 {
+    fail .Invalid("expected short header bit 0")
+  }
+  if (b0 & 0x40) == 0 {
+    fail .Invalid("expected fixed bit 1")
+  }
+  let spin = (b0 & 0x20) != 0
+  let key_phase = (b0 & 0x04) != 0
+  let pn_len = i64.from((b0 & 3) + 1) ?? 1
+  if 1 + dcid_len + pn_len > buf.len() {
+    fail .Truncated("truncated short header packet number")
+  }
+  let dcid = slice_bytes(buf, 1, 1 + dcid_len)
+  let pn = read_pn_be(buf, 1 + dcid_len, pn_len)
+  let payload = slice_bytes(buf, 1 + dcid_len + pn_len, buf.len())
+  return ShortHeader {
+    spin: spin,
+    key_phase: key_phase,
+    dcid: dcid,
+    packet_number: pn,
+    pn_len: pn_len,
+    payload: payload
+  }
+}
+
+pub fn encode_frame(frame: QuicFrame) -> [u8] {
+  var out: [u8] = []
+  match frame {
+    .Ping => {
+      out.push(0x01)
+    }
+    .Ack(largest, delay, first_range) => {
+      out.push(0x02)
+      out = concat_bytes(out, varint_encode(largest))
+      out = concat_bytes(out, varint_encode(delay))
+      out = concat_bytes(out, varint_encode(0))
+      out = concat_bytes(out, varint_encode(first_range))
+    }
+    .Crypto(offset, data) => {
+      out.push(0x06)
+      out = concat_bytes(out, varint_encode(offset))
+      out = concat_bytes(out, varint_encode(u64.from(data.len()) ?? 0))
+      out = concat_bytes(out, data)
+    }
+    .Stream(id, offset, fin, data) => {
+      var ftype: u64 = 0x0A
+      if offset > 0 { ftype = ftype | 0x04 }
+      if fin { ftype = ftype | 0x01 }
+      out.push(to_u8(ftype))
+      out = concat_bytes(out, varint_encode(id))
+      if offset > 0 {
+        out = concat_bytes(out, varint_encode(offset))
+      }
+      out = concat_bytes(out, varint_encode(u64.from(data.len()) ?? 0))
+      out = concat_bytes(out, data)
+    }
+    .MaxData(max) => {
+      out.push(0x10)
+      out = concat_bytes(out, varint_encode(max))
+    }
+    .ConnectionClose(code, reason) => {
+      let rbytes = str_bytes(reason)
+      out.push(0x1C)
+      out = concat_bytes(out, varint_encode(code))
+      out = concat_bytes(out, varint_encode(0))
+      out = concat_bytes(out, varint_encode(u64.from(rbytes.len()) ?? 0))
+      out = concat_bytes(out, rbytes)
+    }
+  }
+  return out
+}
+
+pub fn decode_frame(buf: [u8], off: i64) -> (QuicFrame, i64) fails QuicError {
+  let (ftype, pos0) = varint_decode(buf, off)?
+  var pos = pos0
+  if ftype == 0x01 {
+    return (.Ping, pos)
+  }
+  if ftype == 0x02 or ftype == 0x03 {
+    let (largest, p1) = varint_decode(buf, pos)?
+    let (delay, p2) = varint_decode(buf, p1)?
+    let (range_cnt_u, p3) = varint_decode(buf, p2)?
+    let (first_range, p4) = varint_decode(buf, p3)?
+    pos = p4
+    let range_cnt = i64.from(range_cnt_u) ?? -1
+    if range_cnt < 0 { fail .Invalid("invalid ACK range count") }
+    for _i in 0..range_cnt {
+      let (_gap, pg) = varint_decode(buf, pos)?
+      let (_alen, pa) = varint_decode(buf, pg)?
+      pos = pa
+    }
+    if ftype == 0x03 {
+      let (_e0, pe0) = varint_decode(buf, pos)?
+      let (_e1, pe1) = varint_decode(buf, pe0)?
+      let (_e2, pe2) = varint_decode(buf, pe1)?
+      pos = pe2
+    }
+    return (.Ack(largest, delay, first_range), pos)
+  }
+  if ftype == 0x06 {
+    let (offset, p1) = varint_decode(buf, pos)?
+    let (dlen_u, p2) = varint_decode(buf, p1)?
+    let dlen = i64.from(dlen_u) ?? -1
+    if dlen < 0 or p2 + dlen > buf.len() {
+      fail .Truncated("truncated CRYPTO frame")
+    }
+    let data = slice_bytes(buf, p2, p2 + dlen)
+    return (.Crypto(offset, data), p2 + dlen)
+  }
+  if ftype >= 0x08 and ftype <= 0x0F {
+    let has_off = (ftype & 0x04) != 0
+    let has_len = (ftype & 0x02) != 0
+    let fin = (ftype & 0x01) != 0
+    let (id, p1) = varint_decode(buf, pos)?
+    pos = p1
+    var offset: u64 = 0
+    if has_off {
+      let (ov, p2) = varint_decode(buf, pos)?
+      offset = ov
+      pos = p2
+    }
+    var data: [u8] = []
+    if has_len {
+      let (dlen_u, p3) = varint_decode(buf, pos)?
+      let dlen = i64.from(dlen_u) ?? -1
+      if dlen < 0 or p3 + dlen > buf.len() {
+        fail .Truncated("truncated STREAM frame")
+      }
+      data = slice_bytes(buf, p3, p3 + dlen)
+      pos = p3 + dlen
+    } else {
+      data = slice_bytes(buf, pos, buf.len())
+      pos = buf.len()
+    }
+    return (.Stream(id, offset, fin, data), pos)
+  }
+  if ftype == 0x10 {
+    let (max_val, p1) = varint_decode(buf, pos)?
+    return (.MaxData(max_val), p1)
+  }
+  if ftype == 0x1C or ftype == 0x1D {
+    let (code, p1) = varint_decode(buf, pos)?
+    pos = p1
+    if ftype == 0x1C {
+      let (_ft, p2) = varint_decode(buf, pos)?
+      pos = p2
+    }
+    let (rlen_u, p3) = varint_decode(buf, pos)?
+    let rlen = i64.from(rlen_u) ?? -1
+    if rlen < 0 or p3 + rlen > buf.len() {
+      fail .Truncated("truncated CONNECTION_CLOSE frame")
+    }
+    let reason = bytes_to_str(slice_bytes(buf, p3, p3 + rlen))
+    return (.ConnectionClose(code, reason), p3 + rlen)
+  }
+  fail .Invalid("unsupported QUIC frame type ${ftype}")
+}
+
+pub fn encode_frames(frames: [QuicFrame]) -> [u8] {
+  var out: [u8] = []
+  for f in frames {
+    out = concat_bytes(out, encode_frame(f))
+  }
+  return out
+}
+
+pub fn decode_frames(buf: [u8]) -> [QuicFrame] fails QuicError {
+  var out: [QuicFrame] = []
+  var off = 0
+  while off < buf.len() {
+    if buf[off] == 0 {
+      off += 1
+      continue
+    }
+    let (frame, next_off) = decode_frame(buf, off)?
+    out.push(frame)
+    off = next_off
+  }
+  return out
+}
+
+pub fn derive_packet_keys(secret: [u8]) -> PacketKeys fails QuicError {
+  let key = tls.hkdf_expand_label(secret, "quic key", [], 16) catch e {
+    fail .Invalid("${e}")
+  }
+  let iv = tls.hkdf_expand_label(secret, "quic iv", [], 12) catch e {
+    fail .Invalid("${e}")
+  }
+  let hp = tls.hkdf_expand_label(secret, "quic hp", [], 16) catch e {
+    fail .Invalid("${e}")
+  }
+  return PacketKeys { secret: secret.clone(), key: key, iv: iv, hp: hp }
+}
+
+pub fn derive_initial_secrets(dcid: [u8]) -> InitialSecrets fails QuicError {
+  let salt = tls.hex_decode(INITIAL_SALT_V1_HEX) catch e {
+    fail .Invalid("${e}")
+  }
+  let initial_secret = tls.hkdf_extract(salt, dcid)
+  let client_secret = tls.hkdf_expand_label(initial_secret, "client in", [], 32) catch e {
+    fail .Invalid("${e}")
+  }
+  let server_secret = tls.hkdf_expand_label(initial_secret, "server in", [], 32) catch e {
+    fail .Invalid("${e}")
+  }
+  let client = derive_packet_keys(client_secret)?
+  let server = derive_packet_keys(server_secret)?
+  return InitialSecrets {
+    initial_secret: initial_secret,
+    client: client,
+    server: server
+  }
+}
+
+pub fn protect_payload(keys: PacketKeys, pn: u64, aad: [u8], plaintext: [u8]) -> [u8] fails QuicError {
+  let nonce = tls.build_nonce(keys.iv, pn) catch e {
+    fail .Invalid("${e}")
+  }
+  let out = tls.aes128_gcm_encrypt(keys.key, nonce, aad, plaintext) catch e {
+    fail .Invalid("${e}")
+  }
+  return out
+}
+
+pub fn unprotect_payload(keys: PacketKeys, pn: u64, aad: [u8], ciphertext: [u8]) -> [u8] fails QuicError {
+  let nonce = tls.build_nonce(keys.iv, pn) catch e {
+    fail .Invalid("${e}")
+  }
+  let out = tls.aes128_gcm_decrypt(keys.key, nonce, aad, ciphertext) catch e {
+    fail .AuthFailed("${e}")
+  }
+  return out
+}
+
+fn apply_header_protection(hp_key: [u8], pkt: [u8], pn_off: i64, pn_len: i64, is_long: bool) -> [u8] fails QuicError {
+  let sample_off = pn_off + 4
+  if sample_off + 16 > pkt.len() {
+    fail .Truncated("packet too short for header protection sample")
+  }
+  let sample = slice_bytes(pkt, sample_off, sample_off + 16)
+  let mask = tls.aes128_encrypt_block(hp_key, sample) catch e {
+    fail .Invalid("${e}")
+  }
+  var out = pkt.clone()
+  let first_mask: u64 = if is_long { 0x0F } else { 0x1F }
+  out[0] = to_u8((out[0] as u64) ^ ((mask[0] as u64) & first_mask))
+  for i in 0..pn_len {
+    out[pn_off + i] = to_u8((out[pn_off + i] as u64) ^ (mask[1 + i] as u64))
+  }
+  return out
+}
+
+fn long_header_pn_offset(buf: [u8]) -> (i64, i64) fails QuicError {
+  if buf.len() < 7 { fail .Truncated("long header too short") }
+  let b0 = buf[0] as u64
+  let tcode = (b0 >> 4) & 3
+  if tcode == 3 { fail .Invalid("Retry packets have no packet number") }
+  var off = 5
+  let dcid_len = buf[off] as i64
+  off += 1 + dcid_len
+  if off >= buf.len() { fail .Truncated("truncated DCID") }
+  let scid_len = buf[off] as i64
+  off += 1 + scid_len
+  if off > buf.len() { fail .Truncated("truncated SCID") }
+  if tcode == 0 {
+    let (tok_len_u, next_off) = varint_decode(buf, off)?
+    let tok_len = i64.from(tok_len_u) ?? -1
+    if tok_len < 0 or next_off + tok_len > buf.len() {
+      fail .Truncated("truncated token")
+    }
+    off = next_off + tok_len
+  }
+  let (body_len_u, pn_off) = varint_decode(buf, off)?
+  let body_len = i64.from(body_len_u) ?? -1
+  if body_len < 0 or pn_off + body_len > buf.len() {
+    fail .Truncated("truncated packet body")
+  }
+  return (pn_off, pn_off + body_len)
+}
+
+pub fn protect_long_packet(keys: PacketKeys, hdr: LongHeader) -> [u8] fails QuicError {
+  let pn_len = resolve_pn_len(hdr.packet_number, hdr.pn_len)?
+  var pt = hdr.payload.clone()
+  while pn_len + pt.len() < 4 {
+    pt.push(0)
+  }
+  let aad = encode_long_header_with_len(
+    LongHeader {
+      packet_type: hdr.packet_type,
+      version: hdr.version,
+      dcid: hdr.dcid.clone(),
+      scid: hdr.scid.clone(),
+      token: hdr.token.clone(),
+      packet_number: hdr.packet_number,
+      pn_len: pn_len,
+      payload: pt.clone()
+    },
+    16
+  )?
+  let pn_off = aad.len() - pn_len
+  let ct = protect_payload(keys, hdr.packet_number, aad, pt)?
+  let unprotected = concat_bytes(aad, ct)
+  return apply_header_protection(keys.hp, unprotected, pn_off, pn_len, true)?
+}
+
+pub fn unprotect_long_packet(keys: PacketKeys, pkt: [u8]) -> LongHeader fails QuicError {
+  if pkt.len() < 7 { fail .Truncated("long packet too short") }
+  let (pn_off, body_end) = long_header_pn_offset(pkt)?
+  let sample_off = pn_off + 4
+  if sample_off + 16 > body_end {
+    fail .Truncated("long packet too short for header protection")
+  }
+  let sample = slice_bytes(pkt, sample_off, sample_off + 16)
+  let mask = tls.aes128_encrypt_block(keys.hp, sample) catch e {
+    fail .Invalid("${e}")
+  }
+  var unmasked = pkt.clone()
+  unmasked[0] = to_u8((unmasked[0] as u64) ^ ((mask[0] as u64) & 0x0F))
+  let pn_len = i64.from(((unmasked[0] as u64) & 3) + 1) ?? 1
+  if pn_off + pn_len + 16 > body_end {
+    fail .Truncated("long packet too short for AEAD tag")
+  }
+  for i in 0..pn_len {
+    unmasked[pn_off + i] = to_u8((unmasked[pn_off + i] as u64) ^ (mask[1 + i] as u64))
+  }
+  let hdr = decode_long_header(slice_bytes(unmasked, 0, body_end))?
+  let aad = slice_bytes(unmasked, 0, pn_off + pn_len)
+  let pt = unprotect_payload(keys, hdr.packet_number, aad, hdr.payload)?
+  return LongHeader {
+    packet_type: hdr.packet_type,
+    version: hdr.version,
+    dcid: hdr.dcid.clone(),
+    scid: hdr.scid.clone(),
+    token: hdr.token.clone(),
+    packet_number: hdr.packet_number,
+    pn_len: hdr.pn_len,
+    payload: pt
+  }
+}
+
+pub fn protect_short_packet(keys: PacketKeys, hdr: ShortHeader) -> [u8] fails QuicError {
+  if hdr.dcid.len() > 20 {
+    fail .Invalid("DCID exceeds 20 bytes")
+  }
+  let pn_len = resolve_pn_len(hdr.packet_number, hdr.pn_len)?
+  var pt = hdr.payload.clone()
+  while pn_len + pt.len() < 4 {
+    pt.push(0)
+  }
+  let aad = encode_short_header(ShortHeader {
+    spin: hdr.spin,
+    key_phase: hdr.key_phase,
+    dcid: hdr.dcid.clone(),
+    packet_number: hdr.packet_number,
+    pn_len: pn_len,
+    payload: []
+  })?
+  let pn_off = 1 + hdr.dcid.len()
+  let ct = protect_payload(keys, hdr.packet_number, aad, pt)?
+  let unprotected = concat_bytes(aad, ct)
+  return apply_header_protection(keys.hp, unprotected, pn_off, pn_len, false)?
+}
+
+pub fn unprotect_short_packet(keys: PacketKeys, pkt: [u8], dcid_len: i64) -> ShortHeader fails QuicError {
+  if dcid_len < 0 or dcid_len > 20 {
+    fail .Invalid("DCID length must be 0..20")
+  }
+  let pn_off = 1 + dcid_len
+  let sample_off = pn_off + 4
+  if sample_off + 16 > pkt.len() {
+    fail .Truncated("short packet too short for header protection")
+  }
+  let sample = slice_bytes(pkt, sample_off, sample_off + 16)
+  let mask = tls.aes128_encrypt_block(keys.hp, sample) catch e {
+    fail .Invalid("${e}")
+  }
+  var unmasked = pkt.clone()
+  unmasked[0] = to_u8((unmasked[0] as u64) ^ ((mask[0] as u64) & 0x1F))
+  let pn_len = i64.from(((unmasked[0] as u64) & 3) + 1) ?? 1
+  if pn_off + pn_len + 16 > pkt.len() {
+    fail .Truncated("short packet too short for AEAD tag")
+  }
+  for i in 0..pn_len {
+    unmasked[pn_off + i] = to_u8((unmasked[pn_off + i] as u64) ^ (mask[1 + i] as u64))
+  }
+  let hdr = decode_short_header(unmasked, dcid_len)?
+  let aad = slice_bytes(unmasked, 0, pn_off + pn_len)
+  let pt = unprotect_payload(keys, hdr.packet_number, aad, hdr.payload)?
+  return ShortHeader {
+    spin: hdr.spin,
+    key_phase: hdr.key_phase,
+    dcid: hdr.dcid.clone(),
+    packet_number: hdr.packet_number,
+    pn_len: hdr.pn_len,
+    payload: pt
+  }
+}
+
+pub fn h3_encode_frame(frame: H3Frame) -> [u8] {
+  var ftype: u64 = 0
+  var payload: [u8] = []
+  match frame {
+    .Data(d) => {
+      ftype = 0x00
+      payload = d.clone()
+    }
+    .Headers(h) => {
+      ftype = 0x01
+      payload = h.clone()
+    }
+    .Settings(pairs) => {
+      ftype = 0x04
+      for p in pairs {
+        payload = concat_bytes(payload, varint_encode(p.0))
+        payload = concat_bytes(payload, varint_encode(p.1))
+      }
+    }
+    .Goaway(id) => {
+      ftype = 0x07
+      payload = varint_encode(id)
+    }
+  }
+  var out = varint_encode(ftype)
+  out = concat_bytes(out, varint_encode(u64.from(payload.len()) ?? 0))
+  out = concat_bytes(out, payload)
+  return out
+}
+
+pub fn h3_decode_frame(buf: [u8], off: i64) -> (H3Frame, i64) fails QuicError {
+  let (ftype, p1) = varint_decode(buf, off)?
+  let (flen_u, p2) = varint_decode(buf, p1)?
+  let flen = i64.from(flen_u) ?? -1
+  if flen < 0 or p2 + flen > buf.len() {
+    fail .Truncated("truncated HTTP/3 frame")
+  }
+  let payload_end = p2 + flen
+  if ftype == 0x00 {
+    return (.Data(slice_bytes(buf, p2, payload_end)), payload_end)
+  }
+  if ftype == 0x01 {
+    return (.Headers(slice_bytes(buf, p2, payload_end)), payload_end)
+  }
+  if ftype == 0x04 {
+    var pairs: [(u64, u64)] = []
+    var pos = p2
+    while pos < payload_end {
+      let (id, q1) = varint_decode(buf, pos)?
+      let (val, q2) = varint_decode(buf, q1)?
+      if q2 > payload_end {
+        fail .Truncated("truncated HTTP/3 SETTINGS entry")
+      }
+      pairs.push((id, val))
+      pos = q2
+    }
+    return (.Settings(pairs), payload_end)
+  }
+  if ftype == 0x07 {
+    let (id, q1) = varint_decode(buf, p2)?
+    if q1 != payload_end {
+      fail .Invalid("invalid HTTP/3 GOAWAY frame length")
+    }
+    return (.Goaway(id), payload_end)
+  }
+  fail .Invalid("unsupported HTTP/3 frame type ${ftype}")
+}
+
+fn qpack_static_table() -> [QpackStaticEntry] {
+  return [
+    QpackStaticEntry { name: ":authority", value: "" },
+    QpackStaticEntry { name: ":path", value: "/" },
+    QpackStaticEntry { name: "age", value: "0" },
+    QpackStaticEntry { name: "content-disposition", value: "" },
+    QpackStaticEntry { name: "content-length", value: "0" },
+    QpackStaticEntry { name: "cookie", value: "" },
+    QpackStaticEntry { name: "date", value: "" },
+    QpackStaticEntry { name: "etag", value: "" },
+    QpackStaticEntry { name: "if-modified-since", value: "" },
+    QpackStaticEntry { name: "if-none-match", value: "" },
+    QpackStaticEntry { name: "last-modified", value: "" },
+    QpackStaticEntry { name: "link", value: "" },
+    QpackStaticEntry { name: "location", value: "" },
+    QpackStaticEntry { name: "referer", value: "" },
+    QpackStaticEntry { name: "set-cookie", value: "" },
+    QpackStaticEntry { name: ":method", value: "CONNECT" },
+    QpackStaticEntry { name: ":method", value: "DELETE" },
+    QpackStaticEntry { name: ":method", value: "GET" },
+    QpackStaticEntry { name: ":method", value: "HEAD" },
+    QpackStaticEntry { name: ":method", value: "OPTIONS" },
+    QpackStaticEntry { name: ":method", value: "POST" },
+    QpackStaticEntry { name: ":method", value: "PUT" },
+    QpackStaticEntry { name: ":scheme", value: "http" },
+    QpackStaticEntry { name: ":scheme", value: "https" },
+    QpackStaticEntry { name: ":status", value: "103" },
+    QpackStaticEntry { name: ":status", value: "200" },
+    QpackStaticEntry { name: ":status", value: "304" },
+    QpackStaticEntry { name: ":status", value: "404" },
+    QpackStaticEntry { name: ":status", value: "503" },
+    QpackStaticEntry { name: "accept", value: "*/*" },
+    QpackStaticEntry { name: "accept", value: "application/dns-message" },
+    QpackStaticEntry { name: "accept-encoding", value: "gzip, deflate, br" },
+    QpackStaticEntry { name: "accept-ranges", value: "bytes" },
+    QpackStaticEntry { name: "access-control-allow-headers", value: "cache-control" },
+    QpackStaticEntry { name: "access-control-allow-headers", value: "content-type" },
+    QpackStaticEntry { name: "access-control-allow-origin", value: "*" },
+    QpackStaticEntry { name: "cache-control", value: "max-age=0" },
+    QpackStaticEntry { name: "cache-control", value: "max-age=2592000" },
+    QpackStaticEntry { name: "cache-control", value: "max-age=604800" },
+    QpackStaticEntry { name: "cache-control", value: "no-cache" },
+    QpackStaticEntry { name: "cache-control", value: "no-store" },
+    QpackStaticEntry { name: "cache-control", value: "public, max-age=31536000" },
+    QpackStaticEntry { name: "content-encoding", value: "br" },
+    QpackStaticEntry { name: "content-encoding", value: "gzip" },
+    QpackStaticEntry { name: "content-type", value: "application/dns-message" },
+    QpackStaticEntry { name: "content-type", value: "application/javascript" },
+    QpackStaticEntry { name: "content-type", value: "application/json" },
+    QpackStaticEntry { name: "content-type", value: "application/x-www-form-urlencoded" },
+    QpackStaticEntry { name: "content-type", value: "image/gif" },
+    QpackStaticEntry { name: "content-type", value: "image/jpeg" },
+    QpackStaticEntry { name: "content-type", value: "image/png" },
+    QpackStaticEntry { name: "content-type", value: "text/css" },
+    QpackStaticEntry { name: "content-type", value: "text/html; charset=utf-8" },
+    QpackStaticEntry { name: "content-type", value: "text/plain" },
+    QpackStaticEntry { name: "content-type", value: "text/plain;charset=utf-8" },
+    QpackStaticEntry { name: "range", value: "bytes=0-" },
+    QpackStaticEntry { name: "strict-transport-security", value: "max-age=31536000" },
+    QpackStaticEntry { name: "strict-transport-security", value: "max-age=31536000; includesubdomains" },
+    QpackStaticEntry { name: "strict-transport-security", value: "max-age=31536000; includesubdomains; preload" },
+    QpackStaticEntry { name: "vary", value: "accept-encoding" },
+    QpackStaticEntry { name: "vary", value: "origin" },
+    QpackStaticEntry { name: "x-content-type-options", value: "nosniff" },
+    QpackStaticEntry { name: "x-xss-protection", value: "1; mode=block" },
+    QpackStaticEntry { name: ":status", value: "100" },
+    QpackStaticEntry { name: ":status", value: "204" },
+    QpackStaticEntry { name: ":status", value: "206" },
+    QpackStaticEntry { name: ":status", value: "302" },
+    QpackStaticEntry { name: ":status", value: "400" },
+    QpackStaticEntry { name: ":status", value: "403" },
+    QpackStaticEntry { name: ":status", value: "421" },
+    QpackStaticEntry { name: ":status", value: "425" },
+    QpackStaticEntry { name: ":status", value: "500" },
+    QpackStaticEntry { name: "accept-language", value: "" },
+    QpackStaticEntry { name: "access-control-allow-credentials", value: "FALSE" },
+    QpackStaticEntry { name: "access-control-allow-credentials", value: "TRUE" },
+    QpackStaticEntry { name: "access-control-allow-headers", value: "*" },
+    QpackStaticEntry { name: "access-control-allow-methods", value: "get" },
+    QpackStaticEntry { name: "access-control-allow-methods", value: "get, post, options" },
+    QpackStaticEntry { name: "access-control-allow-methods", value: "options" },
+    QpackStaticEntry { name: "access-control-expose-headers", value: "content-length" },
+    QpackStaticEntry { name: "access-control-request-headers", value: "content-type" },
+    QpackStaticEntry { name: "access-control-request-method", value: "get" },
+    QpackStaticEntry { name: "access-control-request-method", value: "post" },
+    QpackStaticEntry { name: "alt-svc", value: "clear" },
+    QpackStaticEntry { name: "authorization", value: "" },
+    QpackStaticEntry { name: "content-security-policy", value: "script-src 'none'; object-src 'none'; base-uri 'none'" },
+    QpackStaticEntry { name: "early-data", value: "1" },
+    QpackStaticEntry { name: "expect-ct", value: "" },
+    QpackStaticEntry { name: "forwarded", value: "" },
+    QpackStaticEntry { name: "if-range", value: "" },
+    QpackStaticEntry { name: "origin", value: "" },
+    QpackStaticEntry { name: "purpose", value: "prefetch" },
+    QpackStaticEntry { name: "server", value: "" },
+    QpackStaticEntry { name: "timing-allow-origin", value: "*" },
+    QpackStaticEntry { name: "upgrade-insecure-requests", value: "1" },
+    QpackStaticEntry { name: "user-agent", value: "" },
+    QpackStaticEntry { name: "x-forwarded-for", value: "" },
+    QpackStaticEntry { name: "x-frame-options", value: "deny" },
+    QpackStaticEntry { name: "x-frame-options", value: "sameorigin" }
+  ]
+}
+
+fn qpack_encode_int(prefix_byte: u64, prefix_bits: i64, val: u64) -> [u8] {
+  let shift = u64.from(prefix_bits) ?? 0
+  let one: u64 = 1
+  let max_prefix = (one << shift) - 1
+  if val < max_prefix {
+    return [to_u8(prefix_byte | val)]
+  }
+  var out: [u8] = [to_u8(prefix_byte | max_prefix)]
+  var rem = val - max_prefix
+  while rem >= 128 {
+    out.push(to_u8((rem & 0x7F) | 0x80))
+    rem = rem >> 7
+  }
+  out.push(to_u8(rem))
+  return out
+}
+
+fn qpack_decode_int(buf: [u8], off: i64, prefix_bits: i64) -> (u64, i64) fails QuicError {
+  if off < 0 or off >= buf.len() {
+    fail .Truncated("QPACK integer offset out of bounds")
+  }
+  let shift = u64.from(prefix_bits) ?? 0
+  let one: u64 = 1
+  let max_prefix = (one << shift) - 1
+  let first = (buf[off] as u64) & max_prefix
+  var pos = off + 1
+  if first < max_prefix {
+    return (first, pos)
+  }
+  var val: u64 = max_prefix
+  var m: u64 = 0
+  while true {
+    if pos >= buf.len() {
+      fail .Truncated("truncated QPACK integer")
+    }
+    let b = buf[pos] as u64
+    pos += 1
+    val = val + ((b & 0x7F) << m)
+    if (b & 0x80) == 0 {
+      break
+    }
+    m += 7
+    if m > 56 {
+      fail .Invalid("QPACK integer overflow")
+    }
+  }
+  return (val, pos)
+}
+
+fn qpack_encode_str(s: str, prefix_bits: i64, base_bits: u64) -> [u8] {
+  let raw = str_bytes(s)
+  let hdr = qpack_encode_int(base_bits, prefix_bits, u64.from(raw.len()) ?? 0)
+  return concat_bytes(hdr, raw)
+}
+
+fn qpack_decode_str(buf: [u8], off: i64, prefix_bits: i64) -> (str, i64) fails QuicError {
+  if off < 0 or off >= buf.len() {
+    fail .Truncated("QPACK string offset out of bounds")
+  }
+  let huff_bit = u64.from(prefix_bits) ?? 7
+  let is_huff = ((buf[off] as u64) & (1 << huff_bit)) != 0
+  if is_huff {
+    fail .Invalid("Huffman-encoded QPACK strings are not supported")
+  }
+  let (slen_u, p1) = qpack_decode_int(buf, off, prefix_bits)?
+  let slen = i64.from(slen_u) ?? -1
+  if slen < 0 or p1 + slen > buf.len() {
+    fail .Truncated("truncated QPACK string")
+  }
+  let text = bytes_to_str(slice_bytes(buf, p1, p1 + slen))
+  return (text, p1 + slen)
+}
+
+pub fn qpack_encode_headers(headers: [(str, str)]) -> [u8] {
+  let table = qpack_static_table()
+  var out: [u8] = [0x00, 0x00]
+  for pair in headers {
+    let name = pair.0
+    let val = pair.1
+    var exact_idx = -1
+    var name_idx = -1
+    for i in 0..table.len() {
+      let entry = table[i].clone()
+      if entry.name == name {
+        if name_idx < 0 { name_idx = i }
+        if entry.value == val and exact_idx < 0 {
+          exact_idx = i
+        }
+      }
+    }
+    if exact_idx >= 0 {
+      out = concat_bytes(out, qpack_encode_int(0xC0, 6, u64.from(exact_idx) ?? 0))
+    } else if name_idx >= 0 {
+      out = concat_bytes(out, qpack_encode_int(0x50, 4, u64.from(name_idx) ?? 0))
+      out = concat_bytes(out, qpack_encode_str(val, 7, 0x00))
+    } else {
+      out = concat_bytes(out, qpack_encode_str(name, 3, 0x20))
+      out = concat_bytes(out, qpack_encode_str(val, 7, 0x00))
+    }
+  }
+  return out
+}
+
+pub fn qpack_decode_headers(buf: [u8]) -> [(str, str)] fails QuicError {
+  if buf.len() < 2 {
+    fail .Truncated("QPACK field section missing prefix")
+  }
+  let table = qpack_static_table()
+  let (_ric, p1) = qpack_decode_int(buf, 0, 8)?
+  let (_db, p2) = qpack_decode_int(buf, p1, 7)?
+  var pos = p2
+  var headers: [(str, str)] = []
+  while pos < buf.len() {
+    let b = buf[pos] as u64
+    if (b & 0x80) != 0 {
+      if (b & 0x40) == 0 {
+        fail .Invalid("QPACK dynamic table references are not supported")
+      }
+      let (idx_u, next_p) = qpack_decode_int(buf, pos, 6)?
+      let idx = i64.from(idx_u) ?? -1
+      if idx < 0 or idx >= table.len() {
+        fail .Invalid("QPACK static table index out of range")
+      }
+      headers.push((table[idx].name, table[idx].value))
+      pos = next_p
+    } else if (b & 0x40) != 0 {
+      if (b & 0x10) == 0 {
+        fail .Invalid("QPACK dynamic table name references are not supported")
+      }
+      let (idx_u, p_name) = qpack_decode_int(buf, pos, 4)?
+      let idx = i64.from(idx_u) ?? -1
+      if idx < 0 or idx >= table.len() {
+        fail .Invalid("QPACK static table index out of range")
+      }
+      let (val, p_val) = qpack_decode_str(buf, p_name, 7)?
+      headers.push((table[idx].name, val))
+      pos = p_val
+    } else if (b & 0x20) != 0 {
+      let (name, p_name) = qpack_decode_str(buf, pos, 3)?
+      let (val, p_val) = qpack_decode_str(buf, p_name, 7)?
+      headers.push((name, val))
+      pos = p_val
+    } else {
+      fail .Invalid("unsupported QPACK field line representation")
+    }
+  }
+  return headers
+}

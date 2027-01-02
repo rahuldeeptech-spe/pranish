@@ -1,0 +1,54 @@
+enum MarksError {
+  BadLine(str)
+  OutOfRange(i64)
+}
+
+struct Student {
+  name: str
+  marks: i64
+}
+
+fn read_student(line: str) -> Student fails MarksError | ParseError {
+  let parts = line.split(",")
+  if parts.len() != 2 {
+    fail .BadLine(line)
+  }
+  let marks = i64.parse(parts[1].trim())?
+  if marks < 0 or marks > 100 {
+    fail .OutOfRange(marks)
+  }
+  return Student { name: parts[0].trim(), marks: marks }
+}
+
+fn read_all(text: str) -> [Student] {
+  var good: [Student] = []
+  for line in text.lines() {
+    let s = read_student(line) catch problem {
+      print("skipped:", problem)
+      continue
+    }
+    good.push(s)
+  }
+  return good
+}
+
+fn main() {
+  let students = read_all("Asha, 91\nRavi, 78\nbroken line\nMeena, 120\nIrfan, abc\n")
+  var total = 0
+  for s in students {
+    print("${s.name}: ${s.marks}")
+    total += s.marks
+  }
+  print("average:", total / students.len())
+}
+
+test "good line" {
+  let s = read_student("Asha, 91")?
+  assert s == Student { name: "Asha", marks: 91 }
+}
+
+test "bad lines fail with the right error" {
+  assert read_student("x") fails .BadLine(_)
+  assert read_student("x, 101") fails .OutOfRange(101)
+  assert read_student("x, y") fails ParseError.Invalid(_)
+}

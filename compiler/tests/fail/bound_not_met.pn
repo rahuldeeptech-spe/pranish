@@ -1,0 +1,7 @@
+interface Show { fn show(self) -> str }
+
+fn all<T: Show>(x: T) -> str { return x.show() }
+
+fn main() {
+  print(all("a"))
+}

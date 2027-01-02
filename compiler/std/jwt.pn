@@ -1,0 +1,298 @@
+import std.crypto
+import std.json
+import std.sys
+
+pub struct JwtClaims {
+  pub iss: str
+  pub sub: str
+  pub aud: str
+  pub exp: i64
+  pub nbf: i64
+  pub iat: i64
+  pub jti: str
+  pub role: str
+}
+
+pub struct JwtVerify {
+  pub ok: bool
+  pub error: str
+  pub claims: JwtClaims
+}
+
+pub fn empty_claims() -> JwtClaims {
+  return JwtClaims { iss: "", sub: "", aud: "", exp: 0, nbf: 0, iat: 0, jti: "", role: "" }
+}
+
+fn str_bytes(s: str) -> [u8] {
+  var out: [u8] = []
+  var i: i64 = 0
+  let n = s.byte_len()
+  while i < n {
+    out.push(s.byte_at(i))
+    i = i + 1
+  }
+  return out
+}
+
+pub fn base64url_encode(data: [u8]) -> str {
+  let b64 = crypto.base64_bytes(data)
+  var out: [u8] = []
+  var i: i64 = 0
+  let n = b64.byte_len()
+  while i < n {
+    let c = b64.byte_at(i)
+    if c == 43 {
+      out.push(45)
+    } else if c == 47 {
+      out.push(95)
+    } else if c != 61 {
+      out.push(c)
+    }
+    i = i + 1
+  }
+  return sys.bytes_to_str(out) ?? ""
+}
+
+pub fn base64url_decode(text: str) -> [u8]? {
+  var out: [u8] = []
+  var i: i64 = 0
+  let n = text.byte_len()
+  while i < n {
+    let c = text.byte_at(i)
+    if c == 45 {
+      out.push(43)
+    } else if c == 95 {
+      out.push(47)
+    } else {
+      out.push(c)
+    }
+    i = i + 1
+  }
+  let rem = out.len() % 4
+  if rem == 1 { return .None }
+  if rem == 2 {
+    out.push(61)
+    out.push(61)
+  } else if rem == 3 {
+    out.push(61)
+  }
+  let std_b64 = sys.bytes_to_str(out) ?? ""
+  let raw = crypto.from_base64_bytes(std_b64) catch _ { return .None }
+  return raw
+}
+
+fn json_esc(s: str) -> str {
+  return s.replace("\\", "\\\\").replace("\"", "\\\"")
+}
+
+fn claims_to_json(c: JwtClaims) -> str {
+  var parts: [str] = []
+  if c.iss != "" { parts.push("\"iss\":\"${json_esc(c.iss)}\"") }
+  if c.sub != "" { parts.push("\"sub\":\"${json_esc(c.sub)}\"") }
+  if c.aud != "" { parts.push("\"aud\":\"${json_esc(c.aud)}\"") }
+  if c.exp > 0 { parts.push("\"exp\":${c.exp}") }
+  if c.nbf > 0 { parts.push("\"nbf\":${c.nbf}") }
+  if c.iat > 0 { parts.push("\"iat\":${c.iat}") }
+  if c.jti != "" { parts.push("\"jti\":\"${json_esc(c.jti)}\"") }
+  if c.role != "" { parts.push("\"role\":\"${json_esc(c.role)}\"") }
+  return "{${parts.join(",")}}"
+}
+
+fn get_str_field(v: json.Json, k: str) -> str {
+  let f = v.field(k) ?? json.Json.Null
+  return f.text() ?? ""
+}
+
+fn get_i64_field(v: json.Json, k: str) -> i64 {
+  let f = v.field(k) ?? json.Json.Null
+  let num = f.number() ?? 0.0
+  return i64.from(num) ?? 0
+}
+
+pub fn sign_hs256(claims: JwtClaims, secret: str) -> str {
+  let hdr_json = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}"
+  let pay_json = claims_to_json(claims)
+  let h_b64 = base64url_encode(str_bytes(hdr_json))
+  let p_b64 = base64url_encode(str_bytes(pay_json))
+  let signing_input = "${h_b64}.${p_b64}"
+  let mac = crypto.hmac_sha256_bytes(str_bytes(secret), str_bytes(signing_input))
+  let sig_b64 = base64url_encode(mac)
+  return "${signing_input}.${sig_b64}"
+}
+
+pub fn verify_hs256(token: str, secret: str, now_unix: i64, expected_iss: str, expected_aud: str) -> JwtVerify {
+  let parts = token.split(".")
+  if parts.len() != 3 {
+    return JwtVerify { ok: false, error: "malformed token", claims: empty_claims() }
+  }
+  let h_raw = base64url_decode(parts[0]) else {
+    return JwtVerify { ok: false, error: "invalid header encoding", claims: empty_claims() }
+  }
+  let p_raw = base64url_decode(parts[1]) else {
+    return JwtVerify { ok: false, error: "invalid payload encoding", claims: empty_claims() }
+  }
+  let sig_raw = base64url_decode(parts[2]) else {
+    return JwtVerify { ok: false, error: "invalid signature encoding", claims: empty_claims() }
+  }
+  if h_raw.len() == 0 or p_raw.len() == 0 {
+    return JwtVerify { ok: false, error: "invalid base64url", claims: empty_claims() }
+  }
+  let h_str = sys.bytes_to_str(h_raw) ?? ""
+  let p_str = sys.bytes_to_str(p_raw) ?? ""
+  let h_json = json.parse(h_str) catch _ {
+    return JwtVerify { ok: false, error: "invalid header json", claims: empty_claims() }
+  }
+  let alg = get_str_field(h_json, "alg")
+  if alg != "HS256" {
+    return JwtVerify { ok: false, error: "unsupported alg", claims: empty_claims() }
+  }
+  if sig_raw.len() != 32 {
+    return JwtVerify { ok: false, error: "invalid signature", claims: empty_claims() }
+  }
+  let signing_input = "${parts[0]}.${parts[1]}"
+  let expected_mac = crypto.hmac_sha256_bytes(str_bytes(secret), str_bytes(signing_input))
+  if not crypto.ct_eq_bytes(sig_raw, expected_mac) {
+    return JwtVerify { ok: false, error: "invalid signature", claims: empty_claims() }
+  }
+  let p_json = json.parse(p_str) catch _ {
+    return JwtVerify { ok: false, error: "invalid payload json", claims: empty_claims() }
+  }
+  let claims = JwtClaims {
+    iss: get_str_field(p_json, "iss"),
+    sub: get_str_field(p_json, "sub"),
+    aud: get_str_field(p_json, "aud"),
+    exp: get_i64_field(p_json, "exp"),
+    nbf: get_i64_field(p_json, "nbf"),
+    iat: get_i64_field(p_json, "iat"),
+    jti: get_str_field(p_json, "jti"),
+    role: get_str_field(p_json, "role")
+  }
+  if claims.exp > 0 and now_unix >= claims.exp {
+    return JwtVerify { ok: false, error: "token expired", claims: claims }
+  }
+  if claims.nbf > 0 and now_unix < claims.nbf {
+    return JwtVerify { ok: false, error: "token not yet valid", claims: claims }
+  }
+  if expected_iss != "" and claims.iss != expected_iss {
+    return JwtVerify { ok: false, error: "issuer mismatch", claims: claims }
+  }
+  if expected_aud != "" and claims.aud != expected_aud {
+    return JwtVerify { ok: false, error: "audience mismatch", claims: claims }
+  }
+  return JwtVerify { ok: true, error: "", claims: claims }
+}
+
+pub fn sign_hs512(claims: JwtClaims, secret: str) -> str {
+  let hdr_json = "{\"alg\":\"HS512\",\"typ\":\"JWT\"}"
+  let hdr_b64 = base64url_encode(str_bytes(hdr_json))
+  let pay_b64 = base64url_encode(str_bytes(claims_to_json(claims)))
+  let signing_input = "${hdr_b64}.${pay_b64}"
+  let mac = crypto.hmac_sha512_bytes(str_bytes(secret), str_bytes(signing_input))
+  let sig_b64 = base64url_encode(mac)
+  return "${signing_input}.${sig_b64}"
+}
+
+pub fn verify_hs512(token: str, secret: str, now_unix: i64, expected_iss: str, expected_aud: str) -> JwtVerify {
+  let parts = token.split(".")
+  if parts.len() != 3 {
+    return JwtVerify { ok: false, error: "malformed jwt", claims: empty_claims() }
+  }
+  let h_raw = base64url_decode(parts[0]) ?? []
+  let p_raw = base64url_decode(parts[1]) ?? []
+  let sig_raw = base64url_decode(parts[2]) ?? []
+  if h_raw.len() == 0 or p_raw.len() == 0 {
+    return JwtVerify { ok: false, error: "invalid base64url", claims: empty_claims() }
+  }
+  let h_str = sys.bytes_to_str(h_raw) ?? ""
+  let p_str = sys.bytes_to_str(p_raw) ?? ""
+  let h_json = json.parse(h_str) catch _ {
+    return JwtVerify { ok: false, error: "invalid header json", claims: empty_claims() }
+  }
+  let alg = get_str_field(h_json, "alg")
+  if alg != "HS512" {
+    return JwtVerify { ok: false, error: "unsupported alg", claims: empty_claims() }
+  }
+  if sig_raw.len() != 64 {
+    return JwtVerify { ok: false, error: "invalid signature", claims: empty_claims() }
+  }
+  let signing_input = "${parts[0]}.${parts[1]}"
+  let expected_mac = crypto.hmac_sha512_bytes(str_bytes(secret), str_bytes(signing_input))
+  if not crypto.ct_eq_bytes(sig_raw, expected_mac) {
+    return JwtVerify { ok: false, error: "invalid signature", claims: empty_claims() }
+  }
+  let p_json = json.parse(p_str) catch _ {
+    return JwtVerify { ok: false, error: "invalid payload json", claims: empty_claims() }
+  }
+  let claims = JwtClaims {
+    iss: get_str_field(p_json, "iss"),
+    sub: get_str_field(p_json, "sub"),
+    aud: get_str_field(p_json, "aud"),
+    exp: get_i64_field(p_json, "exp"),
+    nbf: get_i64_field(p_json, "nbf"),
+    iat: get_i64_field(p_json, "iat"),
+    jti: get_str_field(p_json, "jti"),
+    role: get_str_field(p_json, "role")
+  }
+  if claims.exp > 0 and now_unix >= claims.exp {
+    return JwtVerify { ok: false, error: "token expired", claims: claims }
+  }
+  if claims.nbf > 0 and now_unix < claims.nbf {
+    return JwtVerify { ok: false, error: "token not yet valid", claims: claims }
+  }
+  if expected_iss != "" and claims.iss != expected_iss {
+    return JwtVerify { ok: false, error: "issuer mismatch", claims: claims }
+  }
+  if expected_aud != "" and claims.aud != expected_aud {
+    return JwtVerify { ok: false, error: "audience mismatch", claims: claims }
+  }
+  return JwtVerify { ok: true, error: "", claims: claims }
+}
+
+pub fn split_token(token: str) -> [str]? {
+  let parts = token.split(".")
+  if parts.len() != 3 { return .None }
+  return parts
+}
+
+pub fn decode_unverified(token: str) -> JwtClaims? {
+  let parts = token.split(".")
+  if parts.len() != 3 { return .None }
+  let p_raw = base64url_decode(parts[1]) else { return .None }
+  if p_raw.len() == 0 { return .None }
+  let p_str = sys.bytes_to_str(p_raw) ?? ""
+  let p_json = json.parse(p_str) catch _ { return .None }
+  return JwtClaims {
+    iss: get_str_field(p_json, "iss"),
+    sub: get_str_field(p_json, "sub"),
+    aud: get_str_field(p_json, "aud"),
+    exp: get_i64_field(p_json, "exp"),
+    nbf: get_i64_field(p_json, "nbf"),
+    iat: get_i64_field(p_json, "iat"),
+    jti: get_str_field(p_json, "jti"),
+    role: get_str_field(p_json, "role")
+  }
+}
+
+pub fn is_expired(claims: JwtClaims, now_unix: i64) -> bool {
+  if claims.exp > 0 and now_unix >= claims.exp { return true }
+  return false
+}
+
+pub fn is_not_yet_valid(claims: JwtClaims, now_unix: i64) -> bool {
+  if claims.nbf > 0 and now_unix < claims.nbf { return true }
+  return false
+}
+
+pub fn header_alg(token: str) -> str? {
+  let parts = token.split(".")
+  if parts.len() != 3 { return .None }
+  let h_raw = base64url_decode(parts[0]) else { return .None }
+  if h_raw.len() == 0 { return .None }
+  let h_str = sys.bytes_to_str(h_raw) ?? ""
+  let h_json = json.parse(h_str) catch _ { return .None }
+  return get_str_field(h_json, "alg")
+}
+
+pub fn empty_verify() -> JwtVerify {
+  return JwtVerify { ok: false, error: "", claims: empty_claims() }
+}

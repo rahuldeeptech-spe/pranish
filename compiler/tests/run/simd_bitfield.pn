@@ -1,0 +1,69 @@
+import std.simd
+
+@bitfield
+struct PacketHeader {
+  version: u8
+  flags: u8
+  seq: u16
+  payload_len: u32
+}
+
+fn main() {
+  let isa = simd.isa()
+  print(isa.len() > 0)
+  let hdr = PacketHeader { version: 4, flags: 0x1A, seq: 513, payload_len: 1024 }
+  print(size_of<PacketHeader>())
+  print(hdr.version)
+  print(hdr.flags)
+  print(hdr.seq)
+  print(hdr.payload_len)
+  var bf: u64 = 0
+  bf = simd.set_bits_u64(bf, 0, 4, 9)
+  bf = simd.set_bits_u64(bf, 4, 6, 45)
+  bf = simd.set_bits_u64(bf, 10, 12, 3001)
+  print(simd.get_bits_u64(bf, 0, 4))
+  print(simd.get_bits_u64(bf, 4, 6))
+  print(simd.get_bits_u64(bf, 10, 12))
+  var a: [f64] = []
+  var b: [f64] = []
+  var i: i64 = 0
+  while i < 1025 {
+    a.push((f64.from(i % 7) ?? 0.0) + 1.0)
+    b.push((f64.from(i % 5) ?? 0.0) + 0.5)
+    i = i + 1
+  }
+  let d = simd.dot_f64(a, b)
+  var ref_dot: f64 = 0.0
+  i = 0
+  while i < 1025 {
+    ref_dot = ref_dot + a[i] * b[i]
+    i = i + 1
+  }
+  let diff = if d > ref_dot { d - ref_dot } else { ref_dot - d }
+  print(diff < 0.0001)
+  let sum = simd.add_f64(a, b)
+  let prod = simd.mul_f64(a, b)
+  let axpy = simd.axpy_f64(2.5, a, b)
+  print(sum.len())
+  print(sum[0] == 1.5)
+  print(prod[0] == 0.5)
+  print(axpy[0] == 3.0)
+  print(axpy[1024] == 2.5 * a[1024] + b[1024])
+  var x: [u8] = []
+  var y: [u8] = []
+  i = 0
+  while i < 257 {
+    x.push(u8.from(i % 251) ?? 0)
+    y.push(u8.from((i * 7 + 13) % 256) ?? 0)
+    i = i + 1
+  }
+  let z = simd.xor_bytes(x, y)
+  let back = simd.xor_bytes(z, y)
+  var xor_ok = z.len() == 257
+  i = 0
+  while i < 257 {
+    if back[i] != x[i] { xor_ok = false }
+    i = i + 1
+  }
+  print(xor_ok)
+}

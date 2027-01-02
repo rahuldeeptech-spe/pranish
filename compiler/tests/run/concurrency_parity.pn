@@ -1,0 +1,108 @@
+enum Bad { Odd(i64) }
+
+struct Pt { x: i64, name: str }
+
+fn half(n: i64) -> i64 fails Bad {
+  if n % 2 != 0 {
+    fail Bad.Odd(n)
+  }
+  return n / 2
+}
+
+fn first<T>(from: Channel<T>) -> i64 {
+  var count = 0
+  while true {
+    let item = from.recv() else { break }
+    print(item)
+    count += 1
+  }
+  return count
+}
+
+fn sum(xs: [i64]) -> i64 {
+  var total = 0
+  for x in xs {
+    total += x
+  }
+  return total
+}
+
+fn early(m: Mutex<i64>) -> i64 {
+  scope {
+    spawn {
+      m.with(fn(mut v) => {
+        v += 1
+      })
+    }
+  }
+  for i in 0..5 {
+    scope {
+      spawn {
+        m.set(i)
+      }
+      if i == 2 {
+        break
+      }
+    }
+  }
+  return m.get()
+}
+
+fn main() {
+  var xs = [1, 2, 3]
+  scope {
+    let a = spawn sum(xs)
+    let b = spawn {
+      print(xs.len())
+    }
+    b.wait()
+    xs.push(100)
+    print(a.wait(), xs)
+  }
+  let words: Channel<str> = Channel.new(3)
+  words.send("a")
+  words.send("")
+  words.close()
+  print(first(words))
+  let zeros: Channel<i64> = Channel.new(3)
+  zeros.send(0)
+  zeros.close()
+  print(zeros.recv(), zeros.recv())
+  let pts: Channel<Pt> = Channel.new(1)
+  scope {
+    spawn {
+      for i in 0..3 {
+        pts.send(Pt { x: i, name: "p${i}" })
+      }
+      pts.close()
+    }
+    while true {
+      let p = pts.recv() else { break }
+      print(p.x, p.name, p)
+    }
+  }
+  let m = Mutex.new(7)
+  print(early(m), m)
+  let text = Mutex.new("start")
+  text.with(fn(mut t) => { t = "${t}!" })
+  print(text.get())
+  scope {
+    let t = spawn half(3)
+    print(t.wait() ?? 41)
+    let u = spawn half(8)
+    let v = u.wait() catch e {
+      print("no ${e}")
+      return
+    }
+    print(v)
+  }
+  for round in 0..3000 {
+    scope {
+      let r = spawn sum([round, 1])
+      if round % 1000 == 0 {
+        print(r.wait())
+      }
+    }
+  }
+  print("done")
+}

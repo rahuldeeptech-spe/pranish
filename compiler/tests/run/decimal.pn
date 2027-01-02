@@ -1,0 +1,33 @@
+import std.decimal
+
+fn show(text: str) {
+  let d = decimal.parse(text) catch _e {
+    print("bad ${text}")
+    return
+  }
+  print("${d.to_str()}")
+}
+
+fn main() {
+  let price = decimal.new(19999, 2)
+  let qty = decimal.from_int(3)
+  let total = price.mul(qty)
+  let tax = total.mul(decimal.new(18, 2)).round(2)
+  print("${total.to_str()} ${tax.to_str()} ${total.add(tax).to_str()}")
+  let a = decimal.new(1, 1)
+  let b = decimal.new(2, 1)
+  print("${a.add(b).to_str()} ${a.add(b).compare(decimal.new(3, 1))}")
+  print("${decimal.from_int(100).div(decimal.from_int(3), 2).to_str()}")
+  print("${decimal.from_int(-100).div(decimal.from_int(3), 2).to_str()}")
+  print("${decimal.new(2675, 3).round(2).to_str()} ${decimal.new(-2675, 3).round(2).to_str()}")
+  print("${decimal.new(5, 3).to_str()} ${decimal.new(-5, 3).to_str()} ${decimal.new(-5, 3).neg().to_str()}")
+  show("0")
+  show("-0.05")
+  show("1234567.890")
+  show("007.5")
+  show("1.")
+  show(".5")
+  show("abc")
+  show("")
+  show("1234567890123456789")
+}

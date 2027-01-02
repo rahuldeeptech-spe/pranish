@@ -1,0 +1,21 @@
+import bill
+import money
+
+fn main() {
+  var b = bill.new("Asha")
+  b.add("Notebook", 2, 4500)
+  b.add("Pen", 5, 1000)
+  print(b.text())
+}
+
+test "tax is rounded to the nearest paisa" {
+  assert money.tax(1003) == 181
+  assert money.show(118055) == "Rs 1180.55"
+  assert money.show(5) == "Rs 0.05"
+}
+
+test "a bill adds up" {
+  var b = bill.new("Ravi")
+  b.add("Pen", 3, 1000)
+  assert b.total() == 3540
+}

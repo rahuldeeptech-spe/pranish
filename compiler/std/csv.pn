@@ -1,0 +1,123 @@
+pub enum CsvError {
+  Invalid(str)
+}
+
+fn char_at(text: str, i: i64) -> str {
+  let n = text.byte_len()
+  var j = i + 1
+  while j < n {
+    let b = text.byte_at(j)
+    if b < 128 or b >= 192 { break }
+    j += 1
+  }
+  return text.slice(i, j)
+}
+
+fn quote_field(field: str) -> str {
+  if field.contains(",") or field.contains("\"") or field.contains("\n") or field.contains("\r") {
+    let escaped = field.replace("\"", "\"\"")
+    return "\"${escaped}\""
+  }
+  return field
+}
+
+pub fn parse(text: str) -> [[str]] fails CsvError {
+  if text.is_empty() { return [] }
+  var rows: [[str]] = []
+  var row: [str] = []
+  var field = ""
+  var quoted = false
+  var closed = false
+  var fresh = true
+  var field_start = true
+  var i = 0
+  let n = text.byte_len()
+  while i < n {
+    let b = text.byte_at(i)
+    if quoted {
+      if b == 34 {
+        if i + 1 < n and text.byte_at(i + 1) == 34 {
+          field = "${field}\""
+          i += 2
+          continue
+        }
+        quoted = false
+        closed = true
+        i += 1
+        continue
+      }
+      let ch = char_at(text, i)
+      field = "${field}${ch}"
+      i += ch.byte_len()
+      continue
+    }
+    if field_start and b == 34 {
+      quoted = true
+      field_start = false
+      fresh = false
+      i += 1
+      continue
+    }
+    if b == 44 {
+      row.push(field)
+      field = ""
+      closed = false
+      field_start = true
+      fresh = false
+      i += 1
+      continue
+    }
+    if b == 10 or b == 13 {
+      if b == 13 and i + 1 < n and text.byte_at(i + 1) == 10 { i += 1 }
+      i += 1
+      if not fresh {
+        row.push(field)
+        field = ""
+      } else {
+        row.push("")
+      }
+      rows.push(take row)
+      row = []
+      closed = false
+      field_start = true
+      fresh = true
+      continue
+    }
+    if closed {
+      fail .Invalid("text after a closing quote")
+    }
+    if b == 34 {
+      fail .Invalid("a quote must wrap a whole field")
+    }
+    let ch = char_at(text, i)
+    field = "${field}${ch}"
+    field_start = false
+    fresh = false
+    i += ch.byte_len()
+  }
+  if quoted {
+    fail .Invalid("a quoted field was not closed")
+  }
+  if not fresh {
+    row.push(field)
+    rows.push(take row)
+  }
+  return rows
+}
+
+pub fn write(rows: [[str]]) -> str {
+  if rows.is_empty() { return "" }
+  var lines: [str] = []
+  for row in rows {
+    var cells: [str] = []
+    for field in row { cells.push(quote_field(field)) }
+    lines.push(cells.join(","))
+  }
+  let body = lines.join("\n")
+  return "${body}\n"
+}
+
+
+pub fn quote(field: str) -> str {
+  return quote_field(field)
+}

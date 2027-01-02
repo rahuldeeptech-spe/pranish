@@ -1,0 +1,25 @@
+enum DbError { Full(str) }
+
+fn save(items: [str], room: i64) fails DbError {
+  if items.len() > room { fail .Full("no room for ${items.len()}") }
+}
+
+fn main() {
+  var tries = 0
+  save(["a"], 5) catch e {
+    print("never", e)
+  }
+  save(["a", "b"], 1) catch e {
+    tries += 1
+    print("caught", e)
+  }
+  print("after", tries)
+  for i in 0..3 {
+    var held = ["x", "y"]
+    save(held, i) catch _e {
+      held.push("z")
+      continue
+    }
+    print(i, held)
+  }
+}

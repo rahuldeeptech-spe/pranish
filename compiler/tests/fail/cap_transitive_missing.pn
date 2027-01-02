@@ -1,0 +1,13 @@
+import std.fs
+
+fn leaf() -> bool needs Fs {
+  return fs.exists("missing.txt")
+}
+
+fn middle() -> bool {
+  return leaf()
+}
+
+fn main() {
+  let _ = middle()
+}

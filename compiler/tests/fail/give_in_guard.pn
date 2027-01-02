@@ -1,0 +1,7 @@
+fn eat(take xs: [str]) -> bool { return xs.is_empty() }
+fn main() {
+  match ["q"] {
+    v if eat(take v) => print("1")
+    _ => print("2")
+  }
+}

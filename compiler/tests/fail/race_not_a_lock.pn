@@ -1,0 +1,6 @@
+fn main() {
+  let xs = [1]
+  xs.with(fn(mut n) => {
+    n.push(2)
+  })
+}

@@ -1,0 +1,11 @@
+enum Bad { No }
+
+fn read() -> i64 fails Bad {
+  return 1
+}
+
+fn main() {
+  read() catch e {
+    print(e)
+  }
+}

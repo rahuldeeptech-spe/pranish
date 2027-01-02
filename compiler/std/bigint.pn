@@ -1,0 +1,388 @@
+const BASE: i64 = 1000000000
+
+pub enum BigIntError {
+  Invalid(str)
+  DivisionByZero
+}
+
+pub struct BigInt {
+  sign: i64
+  digits: [i64]
+}
+
+pub struct DivMod {
+  pub quotient: BigInt
+  pub remainder: BigInt
+}
+
+fn trim(mut digits: [i64]) {
+  while not digits.is_empty() and digits[digits.len() - 1] == 0 {
+    let _gone = digits.pop()
+  }
+}
+
+fn make(sign: i64, take digits: [i64]) -> BigInt {
+  var d = digits
+  trim(mut d)
+  if d.is_empty() or sign == 0 {
+    return BigInt { sign: 0, digits: [] }
+  }
+  let s = if sign < 0 { -1 } else { 1 }
+  return BigInt { sign: s, digits: d }
+}
+
+fn cmp_abs(a: [i64], b: [i64]) -> i64 {
+  if a.len() != b.len() {
+    return if a.len() < b.len() { -1 } else { 1 }
+  }
+  var i = a.len() - 1
+  while i >= 0 {
+    if a[i] < b[i] { return -1 }
+    if a[i] > b[i] { return 1 }
+    i -= 1
+  }
+  return 0
+}
+
+fn add_abs(a: [i64], b: [i64]) -> [i64] {
+  var out: [i64] = []
+  var carry = 0
+  var i = 0
+  let na = a.len()
+  let nb = b.len()
+  while i < na or i < nb or carry > 0 {
+    var sum = carry
+    if i < na { sum += a[i] }
+    if i < nb { sum += b[i] }
+    if sum >= BASE {
+      out.push(sum - BASE)
+      carry = 1
+    } else {
+      out.push(sum)
+      carry = 0
+    }
+    i += 1
+  }
+  return out
+}
+
+fn sub_abs(a: [i64], b: [i64]) -> [i64] {
+  var out: [i64] = []
+  var borrow = 0
+  var i = 0
+  let na = a.len()
+  let nb = b.len()
+  while i < na {
+    var diff = a[i] - borrow
+    if i < nb { diff -= b[i] }
+    if diff < 0 {
+      out.push(diff + BASE)
+      borrow = 1
+    } else {
+      out.push(diff)
+      borrow = 0
+    }
+    i += 1
+  }
+  trim(mut out)
+  return out
+}
+
+fn mul_small(a: [i64], k: i64) -> [i64] {
+  if k == 0 or a.is_empty() { return [] }
+  var out: [i64] = []
+  var carry = 0
+  for d in a {
+    let cur = d * k + carry
+    out.push(cur % BASE)
+    carry = cur / BASE
+  }
+  if carry > 0 { out.push(carry) }
+  return out
+}
+
+fn pad9(n: i64) -> str {
+  let s = "${n}"
+  let pad = 9 - s.byte_len()
+  if pad <= 0 { return s }
+  let zeros = "0".repeat(pad)
+  return "${zeros}${s}"
+}
+
+impl BigInt {
+  pub fn zero() -> BigInt {
+    return BigInt { sign: 0, digits: [] }
+  }
+
+  pub fn from_i64(n: i64) -> BigInt {
+    if n == 0 { return BigInt.zero() }
+    let sign = if n < 0 { -1 } else { 1 }
+    var v = n
+    var digits: [i64] = []
+    while v != 0 {
+      let rem = v % BASE
+      let d = if rem < 0 { 0 - rem } else { rem }
+      digits.push(d)
+      v = v / BASE
+    }
+    return make(sign, take digits)
+  }
+
+  pub fn from_str(text: str) -> BigInt fails BigIntError {
+    let n = text.byte_len()
+    if n == 0 { fail .Invalid(text) }
+    var idx = 0
+    var sign = 1
+    let first = text.byte_at(0)
+    if first == 45 {
+      sign = -1
+      idx = 1
+    } else if first == 43 {
+      idx = 1
+    }
+    if idx >= n { fail .Invalid(text) }
+    for i in idx..n {
+      let b = text.byte_at(i)
+      if b < 48 or b > 57 { fail .Invalid(text) }
+    }
+    while idx < n and text.byte_at(idx) == 48 {
+      idx += 1
+    }
+    if idx == n { return BigInt.zero() }
+    var digits: [i64] = []
+    var end = n
+    while end > idx {
+      let start = if end - 9 > idx { end - 9 } else { idx }
+      var val = 0
+      for j in start..end {
+        val = val * 10 + (text.byte_at(j) as i64 - 48)
+      }
+      digits.push(val)
+      end = start
+    }
+    return make(sign, take digits)
+  }
+
+  pub fn is_zero(self) -> bool {
+    return self.sign == 0
+  }
+
+  pub fn signum(self) -> i64 {
+    return self.sign
+  }
+
+  pub fn neg(self) -> BigInt {
+    return BigInt { sign: 0 - self.sign, digits: self.digits.clone() }
+  }
+
+  pub fn abs(self) -> BigInt {
+    let s = if self.sign == 0 { 0 } else { 1 }
+    return BigInt { sign: s, digits: self.digits.clone() }
+  }
+
+  pub fn cmp(self, o: BigInt) -> i64 {
+    if self.sign != o.sign {
+      return if self.sign < o.sign { -1 } else { 1 }
+    }
+    if self.sign == 0 { return 0 }
+    let c = cmp_abs(self.digits, o.digits)
+    return if self.sign > 0 { c } else { 0 - c }
+  }
+
+  pub fn eq(self, o: BigInt) -> bool {
+    return self.cmp(o) == 0
+  }
+
+  pub fn lt(self, o: BigInt) -> bool {
+    return self.cmp(o) < 0
+  }
+
+  pub fn le(self, o: BigInt) -> bool {
+    return self.cmp(o) <= 0
+  }
+
+  pub fn gt(self, o: BigInt) -> bool {
+    return self.cmp(o) > 0
+  }
+
+  pub fn ge(self, o: BigInt) -> bool {
+    return self.cmp(o) >= 0
+  }
+
+  pub fn add(self, o: BigInt) -> BigInt {
+    if self.sign == 0 { return o.clone() }
+    if o.sign == 0 { return self.clone() }
+    if self.sign == o.sign {
+      return make(self.sign, add_abs(self.digits, o.digits))
+    }
+    let c = cmp_abs(self.digits, o.digits)
+    if c == 0 { return BigInt.zero() }
+    if c > 0 {
+      return make(self.sign, sub_abs(self.digits, o.digits))
+    }
+    return make(o.sign, sub_abs(o.digits, self.digits))
+  }
+
+  pub fn sub(self, o: BigInt) -> BigInt {
+    return self.add(o.neg())
+  }
+
+  pub fn mul(self, o: BigInt) -> BigInt {
+    if self.sign == 0 or o.sign == 0 { return BigInt.zero() }
+    let na = self.digits.len()
+    let nb = o.digits.len()
+    var out: [i64] = []
+    for _i in 0..na + nb { out.push(0) }
+    for i in 0..na {
+      var carry = 0
+      let ai = self.digits[i]
+      for j in 0..nb {
+        let cur = out[i + j] + ai * o.digits[j] + carry
+        out[i + j] = cur % BASE
+        carry = cur / BASE
+      }
+      if carry > 0 { out[i + nb] += carry }
+    }
+    return make(self.sign * o.sign, take out)
+  }
+
+  pub fn div_mod(self, o: BigInt) -> DivMod fails BigIntError {
+    if o.sign == 0 { fail .DivisionByZero }
+    if self.sign == 0 {
+      return DivMod { quotient: BigInt.zero(), remainder: BigInt.zero() }
+    }
+    let c = cmp_abs(self.digits, o.digits)
+    if c < 0 {
+      return DivMod { quotient: BigInt.zero(), remainder: self.clone() }
+    }
+    if c == 0 {
+      return DivMod { quotient: make(self.sign * o.sign, [1]), remainder: BigInt.zero() }
+    }
+    let na = self.digits.len()
+    var q_digits: [i64] = []
+    for _i in 0..na { q_digits.push(0) }
+    var rem: [i64] = []
+    var i = na - 1
+    while i >= 0 {
+      let d = self.digits[i]
+      if not rem.is_empty() or d > 0 {
+        rem.insert(0, d)
+      }
+      if cmp_abs(rem, o.digits) >= 0 {
+        var lo = 1
+        var hi = BASE - 1
+        var best = 1
+        while lo <= hi {
+          let mid = lo + (hi - lo) / 2
+          let prod = mul_small(o.digits, mid)
+          if cmp_abs(prod, rem) <= 0 {
+            best = mid
+            lo = mid + 1
+          } else {
+            hi = mid - 1
+          }
+        }
+        q_digits[i] = best
+        let sub_prod = mul_small(o.digits, best)
+        rem = sub_abs(rem, sub_prod)
+      }
+      i -= 1
+    }
+    let q = make(self.sign * o.sign, take q_digits)
+    let r = make(self.sign, take rem)
+    return DivMod { quotient: q, remainder: r }
+  }
+
+  pub fn div(self, o: BigInt) -> BigInt fails BigIntError {
+    let dm = self.div_mod(o)?
+    return dm.quotient.clone()
+  }
+
+  pub fn rem(self, o: BigInt) -> BigInt fails BigIntError {
+    let dm = self.div_mod(o)?
+    return dm.remainder.clone()
+  }
+
+  pub fn to_text(self) -> str {
+    if self.sign == 0 or self.digits.is_empty() { return "0" }
+    var parts: [str] = []
+    if self.sign < 0 { parts.push("-") }
+    var i = self.digits.len() - 1
+    parts.push("${self.digits[i]}")
+    i -= 1
+    while i >= 0 {
+      parts.push(pad9(self.digits[i]))
+      i -= 1
+    }
+    return parts.join("")
+  }
+
+  pub fn is_even(self) -> bool {
+    let r = self.rem(BigInt.from_i64(2)) catch _e { return false }
+    return r.is_zero()
+  }
+
+  pub fn is_odd(self) -> bool {
+    return not self.is_even()
+  }
+
+  pub fn pow(self, exp: i64) -> BigInt {
+    if exp < 0 { return BigInt.zero() }
+    var result = BigInt.from_i64(1)
+    var base = self.clone()
+    var e = exp
+    while e > 0 {
+      if (e & 1) == 1 { result = result.mul(base) }
+      base = base.mul(base)
+      e = e >> 1
+    }
+    return result
+  }
+
+  pub fn mod(self, o: BigInt) -> BigInt fails BigIntError {
+    let r = self.rem(o)?
+    if r.sign < 0 {
+      return r.add(o.abs())
+    }
+    return r
+  }
+
+  pub fn gcd(self, o: BigInt) -> BigInt {
+    var a = self.abs()
+    var b = o.abs()
+    while not b.is_zero() {
+      let dm = a.div_mod(b) catch _e { return BigInt.zero() }
+      a = b
+      b = dm.remainder.abs()
+    }
+    return a
+  }
+
+  pub fn lcm(self, o: BigInt) -> BigInt {
+    if self.is_zero() or o.is_zero() { return BigInt.zero() }
+    let g = self.gcd(o)
+    let prod = self.abs().mul(o.abs())
+    let res = prod.div(g) catch _e { return BigInt.zero() }
+    return res
+  }
+
+  pub fn bit_length(self) -> i64 {
+    if self.is_zero() { return 0 }
+    let a = self.abs()
+    var bits = (a.digits.len() - 1) * 30
+    var v = a.digits[a.digits.len() - 1]
+    while v > 0 {
+      bits += 1
+      v = v >> 1
+    }
+    return bits
+  }
+
+  pub fn to_i64(self) -> i64 fails BigIntError {
+    let maxv = BigInt.from_i64(i64.max_value())
+    let minv = BigInt.from_i64(i64.min_value())
+    if self.lt(minv) or self.gt(maxv) { fail .Invalid("out of range") }
+    let v = i64.parse(self.to_text()) catch _e { fail .Invalid("out of range") }
+    return v
+  }
+}

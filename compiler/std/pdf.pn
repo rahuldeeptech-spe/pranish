@@ -1,0 +1,197 @@
+import std.sys
+import std.filetype
+pub struct PdfPage {
+  pub width: i64
+  pub height: i64
+  pub ops: [str]
+}
+
+pub struct PdfDoc {
+  pub title: str
+  pub pages: [PdfPage]
+}
+
+pub fn new(title: str) -> PdfDoc {
+  return PdfDoc { title: title, pages: [] }
+}
+
+pub fn a4_page() -> PdfPage {
+  return PdfPage { width: 595, height: 842, ops: [] }
+}
+
+pub fn letter_page() -> PdfPage {
+  return PdfPage { width: 612, height: 792, ops: [] }
+}
+
+fn esc_pdf(s: str) -> str {
+  return s.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+}
+
+fn pad10(n: i64) -> str {
+  var s = "${n}"
+  while s.len() < 10 {
+    s = "0${s}"
+  }
+  return s
+}
+
+fn str_bytes(s: str) -> [u8] {
+  var out: [u8] = []
+  var i: i64 = 0
+  let n = s.byte_len()
+  while i < n {
+    out.push(s.byte_at(i))
+    i = i + 1
+  }
+  return out
+}
+
+impl PdfPage {
+  pub fn text(mut self, x: i64, y: i64, size: i64, msg: str) {
+    self.ops.push("BT /F1 ${size} Tf ${x} ${y} Td (${esc_pdf(msg)}) Tj ET")
+  }
+
+  pub fn bold_text(mut self, x: i64, y: i64, size: i64, msg: str) {
+    self.ops.push("BT /F2 ${size} Tf ${x} ${y} Td (${esc_pdf(msg)}) Tj ET")
+  }
+
+  pub fn mono_text(mut self, x: i64, y: i64, size: i64, msg: str) {
+    self.ops.push("BT /F3 ${size} Tf ${x} ${y} Td (${esc_pdf(msg)}) Tj ET")
+  }
+
+  pub fn line(mut self, x1: i64, y1: i64, x2: i64, y2: i64, width: f64) {
+    self.ops.push("${width} w ${x1} ${y1} m ${x2} ${y2} l S")
+  }
+
+  pub fn rect_stroke(mut self, x: i64, y: i64, w: i64, h: i64, line_w: f64) {
+    self.ops.push("${line_w} w ${x} ${y} ${w} ${h} re S")
+  }
+
+  pub fn rect_fill(mut self, x: i64, y: i64, w: i64, h: i64, r: f64, g: f64, b: f64) {
+    self.ops.push("${r} ${g} ${b} rg ${x} ${y} ${w} ${h} re f 0 0 0 rg")
+  }
+
+  pub fn table(mut self, x: i64, y: i64, col_w: i64, row_h: i64, rows: [[str]]) {
+    var r_idx: i64 = 0
+    while r_idx < rows.len() {
+      let ry = y - r_idx * row_h
+      let row = rows[r_idx].clone()
+      var c_idx: i64 = 0
+      while c_idx < row.len() {
+        let cx = x + c_idx * col_w
+        self.rect_stroke(cx, ry - row_h, col_w, row_h, 0.5)
+        if r_idx == 0 {
+          self.bold_text(cx + 4, ry - row_h + 6, 10, row[c_idx])
+        } else {
+          self.text(cx + 4, ry - row_h + 6, 10, row[c_idx])
+        }
+        c_idx = c_idx + 1
+      }
+      r_idx = r_idx + 1
+    }
+  }
+}
+
+impl PdfDoc {
+  pub fn add_page(mut self, page: PdfPage) {
+    self.pages.push(page.clone())
+  }
+
+  pub fn render_str(self) -> str {
+    let np = self.pages.len()
+    var objs: [str] = []
+    var kids: [str] = []
+    var i: i64 = 0
+    while i < np {
+      let page_obj_id = 6 + i * 2
+      kids.push("${page_obj_id} 0 R")
+      i = i + 1
+    }
+    objs.push("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    objs.push("2 0 obj\n<< /Type /Pages /Kids [${kids.join(" ")}] /Count ${np} >>\nendobj\n")
+    objs.push("3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n")
+    objs.push("4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n")
+    objs.push("5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>\nendobj\n")
+    i = 0
+    while i < np {
+      let pg = self.pages[i].clone()
+      let page_id = 6 + i * 2
+      let stream_id = page_id + 1
+      let stream = pg.ops.join("\n")
+      let slen = stream.byte_len()
+      objs.push("${page_id} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pg.width} ${pg.height}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents ${stream_id} 0 R >>\nendobj\n")
+      objs.push("${stream_id} 0 obj\n<< /Length ${slen} >>\nstream\n${stream}\nendstream\nendobj\n")
+      i = i + 1
+    }
+    let total_objs = objs.len()
+    var parts: [str] = []
+    let hdr = "%PDF-1.4\n"
+    parts.push(hdr)
+    var offset: i64 = hdr.byte_len()
+    var offsets: [i64] = []
+    for o in objs {
+      offsets.push(offset)
+      parts.push(o)
+      offset = offset + o.byte_len()
+    }
+    let xref_pos = offset
+    var xref: [str] = []
+    xref.push("xref\n0 ${total_objs + 1}\n0000000000 65535 f \n")
+    for off in offsets {
+      xref.push("${pad10(off)} 00000 n \n")
+    }
+    parts.push(xref.join(""))
+    parts.push("trailer\n<< /Size ${total_objs + 1} /Root 1 0 R >>\nstartxref\n${xref_pos}\n%%EOF\n")
+    return parts.join("")
+  }
+
+  pub fn render_bytes(self) -> [u8] {
+    return str_bytes(self.render_str())
+  }
+}
+
+pub enum PdfError {
+  InvalidFormat
+  ParseFailed
+}
+
+pub fn add_heading(mut page: PdfPage, text: str, x: i64, y: i64, size: i64) {
+  let esc = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+  page.ops.push("BT /F2 ${size} Tf ${x} ${y} Td (${esc}) Tj ET")
+}
+
+pub fn add_text(mut page: PdfPage, text: str, x: i64, y: i64, size: i64) {
+  let esc = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+  page.ops.push("BT /F1 ${size} Tf ${x} ${y} Td (${esc}) Tj ET")
+}
+
+pub fn add_line(mut page: PdfPage, x1: i64, y1: i64, x2: i64, y2: i64) {
+  page.ops.push("${x1} ${y1} m ${x2} ${y2} l S")
+}
+
+pub fn add_rect(mut page: PdfPage, x: i64, y: i64, w: i64, h: i64) {
+  page.ops.push("${x} ${y} ${w} ${h} re S")
+}
+
+pub fn open_bytes(bytes: [u8]) -> [str] fails PdfError {
+  let ft = filetype.detect(bytes)
+  match ft.kind {
+    .Pdf => {}
+    _ => { fail .InvalidFormat }
+  }
+  let raw = sys.bytes_to_str(bytes) catch _e { fail .ParseFailed }
+  var out: [str] = []
+  let parts = raw.split(") Tj")
+  var i = 0
+  while i + 1 < parts.len() {
+    let seg = parts[i]
+    let open = seg.split("(")
+    if open.len() >= 2 {
+      let txt = open[open.len() - 1]
+      if txt.len() > 0 { out.push(txt) }
+    }
+    i += 1
+  }
+  return out
+}
+

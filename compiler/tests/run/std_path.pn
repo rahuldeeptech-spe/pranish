@@ -1,0 +1,10 @@
+import std.path
+
+fn main() {
+  print([path.join([]), path.join([""]), path.join(["a"]), path.join(["a", "b", "c"])])
+  print([path.join(["a/", "b"]), path.join(["a\\", "b"]), path.join(["a", "/b", "c"]), path.join(["a", ""])])
+  print([path.join(["C:/docs", "a"]), path.join(["rel", "D:\\b"]), path.join(["x", "\\b"]), path.join(["डेटा", "फ़ाइल.txt"])])
+  print([path.name(""), path.name("a"), path.name("a/b"), path.name("/a/b/"), path.name("/"), path.name("a\\b\\c.txt"), path.name("डेटा/फ़ाइल.txt"), path.name("C:/docs/a.txt")])
+  print([path.extension(""), path.extension("a"), path.extension("a.txt"), path.extension("a.tar.gz"), path.extension(".gitignore"), path.extension("a."), path.extension("dir/a.b"), path.extension("a.b/c"), path.extension("फ़ाइल.पाठ"), path.extension(".a.b"), path.extension("..")])
+  print(path.parent(""), path.parent("a"), path.parent("a/b"), path.parent("a/b/"), path.parent("/a"), path.parent("/"), path.parent("/a/b"), path.parent("a\\b\\c"), path.parent("डेटा/फ़ाइल.txt"), path.parent("C:/docs/a"))
+}

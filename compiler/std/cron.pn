@@ -1,0 +1,105 @@
+pub struct CronExpr {
+  pub minute: str
+  pub hour: str
+  pub dom: str
+  pub month: str
+  pub dow: str
+}
+
+pub fn parse(expr: str) -> CronExpr? {
+  let raw = expr.trim().split(" ")
+  var parts: [str] = []
+  for p in raw {
+    let t = p.trim()
+    if t != "" { parts.push(t) }
+  }
+  if parts.len() != 5 { return .None }
+  return CronExpr { minute: parts[0], hour: parts[1], dom: parts[2], month: parts[3], dow: parts[4] }
+}
+
+pub fn field_matches(spec: str, val: i64, lo: i64, hi: i64) -> bool {
+  if val < lo or val > hi { return false }
+  let items = spec.split(",")
+  for item in items {
+    let t = item.trim()
+    if t == "*" { return true }
+    let slash = t.split("/")
+    var step: i64 = 1
+    var range_part = t
+    if slash.len() == 2 {
+      range_part = slash[0]
+      step = i64.parse(slash[1]) ?? 0
+      if step <= 0 { continue }
+    } else if slash.len() > 2 {
+      continue
+    }
+    if range_part == "*" {
+      if ((val - lo) % step) == 0 { return true }
+      continue
+    }
+    let dash = range_part.split("-")
+    if dash.len() == 2 {
+      let a = i64.parse(dash[0]) ?? -1
+      let b = i64.parse(dash[1]) ?? -1
+      if a < lo or a > hi or b < lo or b > hi { continue }
+      if a > b { continue }
+      if val >= a and val <= b and ((val - a) % step) == 0 { return true }
+    } else if dash.len() == 1 {
+      let exact = i64.parse(dash[0]) ?? -1
+      if exact < lo or exact > hi { continue }
+      if val == exact { return true }
+    }
+  }
+  return false
+}
+
+impl CronExpr {
+  pub fn matches(self, minute: i64, hour: i64, dom: i64, month: i64, dow: i64) -> bool {
+    return field_matches(self.minute, minute, 0, 59) and field_matches(self.hour, hour, 0, 23) and field_matches(self.dom, dom, 1, 31) and field_matches(self.month, month, 1, 12) and field_matches(self.dow, dow, 0, 6)
+  }
+}
+
+pub fn valid_field(spec: str, lo: i64, hi: i64) -> bool {
+  let items = spec.split(",")
+  for item in items {
+    let t = item.trim()
+    if t == "" { return false }
+    if t == "*" { continue }
+    let slash = t.split("/")
+    var step: i64 = 1
+    var range_part = t
+    if slash.len() == 2 {
+      step = i64.parse(slash[1]) ?? 0
+      if step <= 0 { return false }
+      range_part = slash[0]
+    } else if slash.len() > 2 {
+      return false
+    }
+    if range_part == "*" { continue }
+    let dash = range_part.split("-")
+    if dash.len() == 1 {
+      let v = i64.parse(dash[0]) ?? -1
+      if v < lo or v > hi { return false }
+    } else if dash.len() == 2 {
+      let a = i64.parse(dash[0]) ?? -1
+      let b = i64.parse(dash[1]) ?? -1
+      if a < lo or a > hi or b < lo or b > hi { return false }
+      if a > b { return false }
+    } else {
+      return false
+    }
+  }
+  return true
+}
+
+pub fn is_valid(c: CronExpr) -> bool {
+  return valid_field(c.minute, 0, 59) and valid_field(c.hour, 0, 23) and valid_field(c.dom, 1, 31) and valid_field(c.month, 1, 12) and valid_field(c.dow, 0, 6)
+}
+
+pub fn parse_valid(expr: str) -> CronExpr? {
+  let c = parse(expr)
+  if c == .None { return .None }
+  let cc = c ?? CronExpr { minute: "", hour: "", dom: "", month: "", dow: "" }
+  if not is_valid(cc) { return .None }
+  return cc
+}

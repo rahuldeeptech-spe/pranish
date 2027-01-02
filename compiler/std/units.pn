@@ -1,0 +1,458 @@
+pub enum UnitError {
+  DimensionMismatch(str)
+  DivideByZero
+}
+
+pub struct Meters {
+  pub val: f64
+}
+
+pub struct Seconds {
+  pub val: f64
+}
+
+pub struct Kilograms {
+  pub val: f64
+}
+
+pub struct MetersPerSec {
+  pub val: f64
+}
+
+pub struct MetersPerSec2 {
+  pub val: f64
+}
+
+pub struct Newtons {
+  pub val: f64
+}
+
+pub struct Joules {
+  pub val: f64
+}
+
+pub struct Watts {
+  pub val: f64
+}
+
+pub struct Kelvin {
+  pub val: f64
+}
+
+pub struct DimQty {
+  pub val: f64
+  pub m: i64
+  pub kg: i64
+  pub s: i64
+  pub k: i64
+}
+
+impl Meters {
+  pub fn new(val: f64) -> Meters {
+    return Meters { val: val }
+  }
+
+  pub fn from_km(km: f64) -> Meters {
+    return Meters { val: km * 1000.0 }
+  }
+
+  pub fn from_cm(cm: f64) -> Meters {
+    return Meters { val: cm / 100.0 }
+  }
+
+  pub fn from_mm(mm: f64) -> Meters {
+    return Meters { val: mm / 1000.0 }
+  }
+
+  pub fn from_miles(miles: f64) -> Meters {
+    return Meters { val: miles * 1609.344 }
+  }
+
+  pub fn from_feet(feet: f64) -> Meters {
+    return Meters { val: feet * 0.3048 }
+  }
+
+  pub fn to_km(self) -> f64 {
+    return self.val / 1000.0
+  }
+
+  pub fn to_cm(self) -> f64 {
+    return self.val * 100.0
+  }
+
+  pub fn to_mm(self) -> f64 {
+    return self.val * 1000.0
+  }
+
+  pub fn to_miles(self) -> f64 {
+    return self.val / 1609.344
+  }
+
+  pub fn to_feet(self) -> f64 {
+    return self.val / 0.3048
+  }
+
+  pub fn add(self, other: Meters) -> Meters {
+    return Meters { val: self.val + other.val }
+  }
+
+  pub fn sub(self, other: Meters) -> Meters {
+    return Meters { val: self.val - other.val }
+  }
+
+  pub fn scale(self, factor: f64) -> Meters {
+    return Meters { val: self.val * factor }
+  }
+
+  pub fn per(self, t: Seconds) -> MetersPerSec {
+    return MetersPerSec { val: self.val / t.val }
+  }
+
+  pub fn to_dim(self) -> DimQty {
+    return DimQty { val: self.val, m: 1, kg: 0, s: 0, k: 0 }
+  }
+}
+
+impl Seconds {
+  pub fn new(val: f64) -> Seconds {
+    return Seconds { val: val }
+  }
+
+  pub fn from_ms(ms: f64) -> Seconds {
+    return Seconds { val: ms / 1000.0 }
+  }
+
+  pub fn from_minutes(min: f64) -> Seconds {
+    return Seconds { val: min * 60.0 }
+  }
+
+  pub fn from_hours(hr: f64) -> Seconds {
+    return Seconds { val: hr * 3600.0 }
+  }
+
+  pub fn to_ms(self) -> f64 {
+    return self.val * 1000.0
+  }
+
+  pub fn to_minutes(self) -> f64 {
+    return self.val / 60.0
+  }
+
+  pub fn to_hours(self) -> f64 {
+    return self.val / 3600.0
+  }
+
+  pub fn add(self, other: Seconds) -> Seconds {
+    return Seconds { val: self.val + other.val }
+  }
+
+  pub fn sub(self, other: Seconds) -> Seconds {
+    return Seconds { val: self.val - other.val }
+  }
+
+  pub fn scale(self, factor: f64) -> Seconds {
+    return Seconds { val: self.val * factor }
+  }
+
+  pub fn to_dim(self) -> DimQty {
+    return DimQty { val: self.val, m: 0, kg: 0, s: 1, k: 0 }
+  }
+}
+
+impl Kilograms {
+  pub fn new(val: f64) -> Kilograms {
+    return Kilograms { val: val }
+  }
+
+  pub fn from_grams(g: f64) -> Kilograms {
+    return Kilograms { val: g / 1000.0 }
+  }
+
+  pub fn from_pounds(lb: f64) -> Kilograms {
+    return Kilograms { val: lb * 0.45359237 }
+  }
+
+  pub fn to_grams(self) -> f64 {
+    return self.val * 1000.0
+  }
+
+  pub fn to_pounds(self) -> f64 {
+    return self.val / 0.45359237
+  }
+
+  pub fn add(self, other: Kilograms) -> Kilograms {
+    return Kilograms { val: self.val + other.val }
+  }
+
+  pub fn sub(self, other: Kilograms) -> Kilograms {
+    return Kilograms { val: self.val - other.val }
+  }
+
+  pub fn scale(self, factor: f64) -> Kilograms {
+    return Kilograms { val: self.val * factor }
+  }
+
+  pub fn times_accel(self, a: MetersPerSec2) -> Newtons {
+    return Newtons { val: self.val * a.val }
+  }
+
+  pub fn to_dim(self) -> DimQty {
+    return DimQty { val: self.val, m: 0, kg: 1, s: 0, k: 0 }
+  }
+}
+
+impl MetersPerSec {
+  pub fn new(val: f64) -> MetersPerSec {
+    return MetersPerSec { val: val }
+  }
+
+  pub fn from_kmh(kmh: f64) -> MetersPerSec {
+    return MetersPerSec { val: kmh / 3.6 }
+  }
+
+  pub fn to_kmh(self) -> f64 {
+    return self.val * 3.6
+  }
+
+  pub fn add(self, other: MetersPerSec) -> MetersPerSec {
+    return MetersPerSec { val: self.val + other.val }
+  }
+
+  pub fn sub(self, other: MetersPerSec) -> MetersPerSec {
+    return MetersPerSec { val: self.val - other.val }
+  }
+
+  pub fn scale(self, factor: f64) -> MetersPerSec {
+    return MetersPerSec { val: self.val * factor }
+  }
+
+  pub fn distance(self, t: Seconds) -> Meters {
+    return Meters { val: self.val * t.val }
+  }
+
+  pub fn per(self, t: Seconds) -> MetersPerSec2 {
+    return MetersPerSec2 { val: self.val / t.val }
+  }
+
+  pub fn to_dim(self) -> DimQty {
+    return DimQty { val: self.val, m: 1, kg: 0, s: -1, k: 0 }
+  }
+}
+
+impl MetersPerSec2 {
+  pub fn new(val: f64) -> MetersPerSec2 {
+    return MetersPerSec2 { val: val }
+  }
+
+  pub fn add(self, other: MetersPerSec2) -> MetersPerSec2 {
+    return MetersPerSec2 { val: self.val + other.val }
+  }
+
+  pub fn sub(self, other: MetersPerSec2) -> MetersPerSec2 {
+    return MetersPerSec2 { val: self.val - other.val }
+  }
+
+  pub fn scale(self, factor: f64) -> MetersPerSec2 {
+    return MetersPerSec2 { val: self.val * factor }
+  }
+
+  pub fn velocity_change(self, t: Seconds) -> MetersPerSec {
+    return MetersPerSec { val: self.val * t.val }
+  }
+
+  pub fn to_dim(self) -> DimQty {
+    return DimQty { val: self.val, m: 1, kg: 0, s: -2, k: 0 }
+  }
+}
+
+impl Newtons {
+  pub fn new(val: f64) -> Newtons {
+    return Newtons { val: val }
+  }
+
+  pub fn add(self, other: Newtons) -> Newtons {
+    return Newtons { val: self.val + other.val }
+  }
+
+  pub fn sub(self, other: Newtons) -> Newtons {
+    return Newtons { val: self.val - other.val }
+  }
+
+  pub fn scale(self, factor: f64) -> Newtons {
+    return Newtons { val: self.val * factor }
+  }
+
+  pub fn work(self, d: Meters) -> Joules {
+    return Joules { val: self.val * d.val }
+  }
+
+  pub fn to_dim(self) -> DimQty {
+    return DimQty { val: self.val, m: 1, kg: 1, s: -2, k: 0 }
+  }
+}
+
+impl Joules {
+  pub fn new(val: f64) -> Joules {
+    return Joules { val: val }
+  }
+
+  pub fn from_kwh(kwh: f64) -> Joules {
+    return Joules { val: kwh * 3600000.0 }
+  }
+
+  pub fn to_kwh(self) -> f64 {
+    return self.val / 3600000.0
+  }
+
+  pub fn add(self, other: Joules) -> Joules {
+    return Joules { val: self.val + other.val }
+  }
+
+  pub fn sub(self, other: Joules) -> Joules {
+    return Joules { val: self.val - other.val }
+  }
+
+  pub fn scale(self, factor: f64) -> Joules {
+    return Joules { val: self.val * factor }
+  }
+
+  pub fn power_over(self, t: Seconds) -> Watts {
+    return Watts { val: self.val / t.val }
+  }
+
+  pub fn to_dim(self) -> DimQty {
+    return DimQty { val: self.val, m: 2, kg: 1, s: -2, k: 0 }
+  }
+}
+
+impl Watts {
+  pub fn new(val: f64) -> Watts {
+    return Watts { val: val }
+  }
+
+  pub fn from_kw(kw: f64) -> Watts {
+    return Watts { val: kw * 1000.0 }
+  }
+
+  pub fn to_kw(self) -> f64 {
+    return self.val / 1000.0
+  }
+
+  pub fn add(self, other: Watts) -> Watts {
+    return Watts { val: self.val + other.val }
+  }
+
+  pub fn sub(self, other: Watts) -> Watts {
+    return Watts { val: self.val - other.val }
+  }
+
+  pub fn scale(self, factor: f64) -> Watts {
+    return Watts { val: self.val * factor }
+  }
+
+  pub fn energy_over(self, t: Seconds) -> Joules {
+    return Joules { val: self.val * t.val }
+  }
+
+  pub fn to_dim(self) -> DimQty {
+    return DimQty { val: self.val, m: 2, kg: 1, s: -3, k: 0 }
+  }
+}
+
+impl Kelvin {
+  pub fn new(val: f64) -> Kelvin {
+    return Kelvin { val: val }
+  }
+
+  pub fn from_celsius(c: f64) -> Kelvin {
+    return Kelvin { val: c + 273.15 }
+  }
+
+  pub fn from_fahrenheit(f: f64) -> Kelvin {
+    return Kelvin { val: (f - 32.0) * 5.0 / 9.0 + 273.15 }
+  }
+
+  pub fn to_celsius(self) -> f64 {
+    return self.val - 273.15
+  }
+
+  pub fn to_fahrenheit(self) -> f64 {
+    return (self.val - 273.15) * 9.0 / 5.0 + 32.0
+  }
+
+  pub fn plus_delta(self, delta_k: f64) -> Kelvin {
+    return Kelvin { val: self.val + delta_k }
+  }
+
+  pub fn to_dim(self) -> DimQty {
+    return DimQty { val: self.val, m: 0, kg: 0, s: 0, k: 1 }
+  }
+}
+
+impl DimQty {
+  pub fn new(val: f64, m: i64, kg: i64, s: i64, k: i64) -> DimQty {
+    return DimQty { val: val, m: m, kg: kg, s: s, k: k }
+  }
+
+  pub fn scalar(val: f64) -> DimQty {
+    return DimQty { val: val, m: 0, kg: 0, s: 0, k: 0 }
+  }
+
+  pub fn same_dim(self, other: DimQty) -> bool {
+    return self.m == other.m and self.kg == other.kg and self.s == other.s and self.k == other.k
+  }
+
+  pub fn add(self, other: DimQty) -> DimQty fails UnitError {
+    if not self.same_dim(other) {
+      fail .DimensionMismatch("cannot add (${self.m},${self.kg},${self.s},${self.k}) and (${other.m},${other.kg},${other.s},${other.k})")
+    }
+    return DimQty { val: self.val + other.val, m: self.m, kg: self.kg, s: self.s, k: self.k }
+  }
+
+  pub fn sub(self, other: DimQty) -> DimQty fails UnitError {
+    if not self.same_dim(other) {
+      fail .DimensionMismatch("cannot subtract (${self.m},${self.kg},${self.s},${self.k}) and (${other.m},${other.kg},${other.s},${other.k})")
+    }
+    return DimQty { val: self.val - other.val, m: self.m, kg: self.kg, s: self.s, k: self.k }
+  }
+
+  pub fn mul(self, other: DimQty) -> DimQty {
+    return DimQty {
+      val: self.val * other.val,
+      m: self.m + other.m,
+      kg: self.kg + other.kg,
+      s: self.s + other.s,
+      k: self.k + other.k,
+    }
+  }
+
+  pub fn div(self, other: DimQty) -> DimQty fails UnitError {
+    if other.val == 0.0 {
+      fail .DivideByZero
+    }
+    return DimQty {
+      val: self.val / other.val,
+      m: self.m - other.m,
+      kg: self.kg - other.kg,
+      s: self.s - other.s,
+      k: self.k - other.k,
+    }
+  }
+
+  pub fn scale(self, factor: f64) -> DimQty {
+    return DimQty { val: self.val * factor, m: self.m, kg: self.kg, s: self.s, k: self.k }
+  }
+
+  pub fn abs(self) -> DimQty {
+    let v = if self.val < 0.0 { -self.val } else { self.val }
+    return DimQty { val: v, m: self.m, kg: self.kg, s: self.s, k: self.k }
+  }
+
+  pub fn negate(self) -> DimQty {
+    return DimQty { val: -self.val, m: self.m, kg: self.kg, s: self.s, k: self.k }
+  }
+
+  pub fn is_zero(self) -> bool {
+    return self.val == 0.0
+  }
+}

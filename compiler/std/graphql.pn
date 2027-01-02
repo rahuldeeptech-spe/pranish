@@ -1,0 +1,183 @@
+import std.sys
+
+pub struct GqlArg {
+  pub name: str
+  pub value: str
+}
+
+pub struct GqlField {
+  pub name: str
+  pub args: [GqlArg]
+  pub subfields: [str]
+}
+
+pub struct GqlDoc {
+  pub op: str
+  pub name: str
+  pub fields: [GqlField]
+}
+
+fn is_ws(c: u8) -> bool {
+  return c == 32 or c == 9 or c == 10 or c == 13 or c == 44
+}
+
+fn is_ident(c: u8) -> bool {
+  return (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 95 or c == 45 or c == 36
+}
+
+pub fn tokenize(src: str) -> [str] {
+  var out: [str] = []
+  var i: i64 = 0
+  let n = src.byte_len()
+  while i < n {
+    let c = src.byte_at(i)
+    if c == 35 {
+      while i < n and src.byte_at(i) != 10 { i = i + 1 }
+      continue
+    }
+    if is_ws(c) {
+      i = i + 1
+      continue
+    }
+    if c == 123 or c == 125 or c == 40 or c == 41 or c == 58 {
+      let b: [u8] = [c]
+      out.push(sys.bytes_to_str(b) ?? "")
+      i = i + 1
+      continue
+    }
+    if c == 34 {
+      i = i + 1
+      var buf: [u8] = []
+      while i < n and src.byte_at(i) != 34 {
+        if src.byte_at(i) == 92 and i + 1 < n {
+          buf.push(src.byte_at(i + 1))
+          i = i + 2
+          continue
+        }
+        buf.push(src.byte_at(i))
+        i = i + 1
+      }
+      if i < n { i = i + 1 }
+      out.push(sys.bytes_to_str(buf) ?? "")
+      continue
+    }
+    if is_ident(c) {
+      var buf: [u8] = []
+      while i < n and is_ident(src.byte_at(i)) {
+        buf.push(src.byte_at(i))
+        i = i + 1
+      }
+      out.push(sys.bytes_to_str(buf) ?? "")
+      continue
+    }
+    i = i + 1
+  }
+  return out
+}
+
+pub fn parse(src: str) -> GqlDoc? {
+  let toks = tokenize(src)
+  let n = toks.len()
+  var pos: i64 = 0
+  var op = "query"
+  var op_name = ""
+  if pos < n and (toks[pos] == "query" or toks[pos] == "mutation") {
+    op = toks[pos]
+    pos = pos + 1
+    if pos < n and toks[pos] != "{" and toks[pos] != "(" {
+      op_name = toks[pos]
+      pos = pos + 1
+    }
+  }
+  if pos < n and toks[pos] == "(" {
+    var depth: i64 = 0
+    while pos < n {
+      if toks[pos] == "(" { depth = depth + 1 }
+      if toks[pos] == ")" { depth = depth - 1 }
+      pos = pos + 1
+      if depth <= 0 { break }
+    }
+  }
+  if pos >= n or toks[pos] != "{" { return .None }
+  pos = pos + 1
+  var fields: [GqlField] = []
+  while pos < n and toks[pos] != "}" {
+    let fname = toks[pos]
+    if fname == "{" or fname == "}" or fname == "(" or fname == ")" or fname == ":" { return .None }
+    pos = pos + 1
+    var args: [GqlArg] = []
+    if pos < n and toks[pos] == "(" {
+      pos = pos + 1
+      while pos < n and toks[pos] != ")" {
+        let aname = toks[pos]
+        pos = pos + 1
+        if pos < n and toks[pos] == ":" { pos = pos + 1 }
+        var aval = ""
+        if pos < n {
+          aval = toks[pos]
+          pos = pos + 1
+        }
+        args.push(GqlArg { name: aname, value: aval })
+      }
+      if pos >= n or toks[pos] != ")" { return .None }
+      pos = pos + 1
+    }
+    var subs: [str] = []
+    if pos < n and toks[pos] == "{" {
+      pos = pos + 1
+      var bdepth: i64 = 1
+      var pdepth: i64 = 0
+      while pos < n and bdepth > 0 {
+        let t = toks[pos]
+        if t == "{" {
+          bdepth = bdepth + 1
+          pos = pos + 1
+          continue
+        }
+        if t == "}" {
+          bdepth = bdepth - 1
+          pos = pos + 1
+          continue
+        }
+        if t == "(" {
+          pdepth = pdepth + 1
+          pos = pos + 1
+          continue
+        }
+        if t == ")" {
+          if pdepth > 0 { pdepth = pdepth - 1 }
+          pos = pos + 1
+          continue
+        }
+        if bdepth == 1 and pdepth == 0 and t != ":" {
+          subs.push(t)
+        }
+        pos = pos + 1
+      }
+    }
+    fields.push(GqlField { name: fname, args: args, subfields: subs })
+  }
+  if pos >= n or toks[pos] != "}" { return .None }
+  pos = pos + 1
+  return GqlDoc { op: op, name: op_name, fields: fields }
+}
+
+pub fn is_valid(src: str) -> bool {
+  return parse(src) != .None
+}
+
+pub fn field_names(doc: GqlDoc) -> [str] {
+  var out: [str] = []
+  for f in doc.fields { out.push(f.name) }
+  return out
+}
+
+pub fn has_field(doc: GqlDoc, name: str) -> bool {
+  for f in doc.fields { if f.name == name { return true } }
+  return false
+}
+
+pub fn arg_value(f: GqlField, name: str) -> str {
+  for a in f.args { if a.name == name { return a.value } }
+  return ""
+}

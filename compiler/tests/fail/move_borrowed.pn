@@ -1,0 +1,7 @@
+fn keep(xs: [i64]) -> [i64] {
+  return xs
+}
+
+fn main() {
+  print(keep([1]))
+}

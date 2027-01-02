@@ -1,0 +1,13 @@
+crc cbf43926
+adler 11e60398
+empty 0300
+round short true
+round repeat true 12 900
+round binary true 261 256
+round prose true 115 369
+round text true
+round mixed true
+system true
+err InvalidHeader InvalidHeader UnexpectedEof UnexpectedEof InvalidData ChecksumMismatch
+cross-gzip 1f8b08000000000000ffcb48cdc9c9574022018088f9e511000000
+cross-zlib 789ccb48cdc9c9574022013a2e067d

@@ -1,0 +1,21 @@
+{"a":[1,-2.5,1000,true,null],"b":{"c":"d\u000aन😀/"}}
+[]
+{}
+bad Invalid("expected a value", 0)
+bad Invalid("expected a value", 3)
+bad Invalid("expected `:`", 4)
+bad Invalid("expected a value", 0)
+bad Invalid("expected a value", 0)
+bad Invalid("expected a value", 0)
+bad Invalid("unknown word", 0)
+bad Invalid("the text has no closing quote", 0)
+bad Invalid("unknown escape", 1)
+bad Invalid("half of a character pair", 7)
+bad Invalid("extra text after the value", 4)
+bad Invalid("this number is too large", 0)
+bad Invalid("a name in quotes is needed here", 7)
+bad Invalid("nested too deeply", 200)
+Asha 30.0 None
+x
+y
+"a\"b\\\u0009"

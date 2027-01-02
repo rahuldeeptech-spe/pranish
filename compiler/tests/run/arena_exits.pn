@@ -1,0 +1,62 @@
+struct Item { name: str, count: i64 }
+
+enum Bad { Oops }
+
+fn check(ok: bool) -> i64 fails Bad {
+  if not ok { fail Bad.Oops }
+  return 1
+}
+
+fn fill(mut items: Arena<Item>, n: i64) -> Handle<Item> {
+  var last = items.add(Item { name: "first", count: 0 })
+  var k = 0
+  while k < n {
+    k += 1
+    last = items.add(Item { name: "item${k}", count: k })
+  }
+  return last
+}
+
+fn pick(stop: i64) -> str fails Bad {
+  arena outer {
+    let h = outer.add("outer${stop}")
+    var i = 0
+    while i < 6 {
+      i += 1
+      arena inner {
+        let g = inner.add(i * 10)
+        if i == 2 { continue }
+        if i == stop { fail Bad.Oops }
+        if i == 4 { break }
+        print(outer[h], inner[g], inner.len())
+      }
+    }
+    let t = check(stop != 5)?
+    return "${outer[h]} ${t}"
+  }
+}
+
+fn main() {
+  arena items {
+    let last = fill(mut items, 40)
+    print(items.len(), items[last].name, items[last].count)
+    items[last].count += 2
+    print(items[last].count)
+  }
+  print(pick(0) ?? "failed")
+  print(pick(3) ?? "failed")
+  print(pick(5) ?? "failed")
+  var round = 0
+  while round < 100 {
+    round += 1
+    arena scratch {
+      var n = 0
+      while n < 20 {
+        let h = scratch.add(n)
+        n += 1
+        if scratch[h] + 1 != n { print("wrong") }
+      }
+    }
+  }
+  print(round)
+}

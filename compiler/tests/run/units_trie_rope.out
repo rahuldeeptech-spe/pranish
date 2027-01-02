@@ -1,0 +1,34 @@
+trie_empty 0 true false false []
+trie_count 6 false
+trie_contains true true false false
+trie_starts true true false true
+trie_prefix_app ["app", "apple", "application"]
+trie_prefix_ban ["banana", "band"]
+trie_prefix_all ["app", "apple", "application", "apt", "banana", "band"]
+trie_remove1 true false 5 false true ["apple", "application"]
+trie_remove2 true true false [] 3
+trie_unicode true true ["नमन", "नमस्ते"] true ["नमस्ते"]
+trie_empty_word true true false
+trie_prune true false true
+rope_empty 0 true true true
+rope_base 80 true 0 A * true true
+rope_concat true true
+rope_slice stuvwxyzABCDEFGH $%^&*_[TAIL_CHU true true
+rope_insert true true [ yz[MIDDLE_IN
+rope_delete true true 567890123456789!@#$%
+rope_persistent true true
+rope_unicode 50 न नमस्ते प्यारी प्यारी दुनिया
+rope_rebalance true true true true
+meters true true true true true true
+meters_ops true true true
+seconds true true true true true
+kilograms true true true true
+mechanics true true true true
+force_energy_power true true true true true true
+temp true true true true true true
+dimqty_ok true 2 1 -2 0 true true
+dimqty_err true true true
+t44_linear true true
+t44_ode true true
+t44_stats true true true true
+t44_bigint 15511210043330985984000000 1267650600228229401496703205376 true true

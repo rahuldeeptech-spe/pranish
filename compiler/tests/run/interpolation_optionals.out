@@ -1,0 +1,22 @@
+None false Kid { ok: false }
+None false None
+q None Kid { ok: None }
+true false None
+x None
+false None false true
+some false
+None
+false false
+eq some
+num 2.0 2.0
+num 3.0 3.0
+num None 7.0
+flag false false
+flag None true
+text t t
+text None d
+int 0 0
+int None 8
+plain 2.0 3.0
+true false true
+else false

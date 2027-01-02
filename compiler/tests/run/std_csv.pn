@@ -1,0 +1,39 @@
+import std.csv
+
+fn show(text: str) {
+  let rows = csv.parse(text) catch e {
+    print("bad", e)
+    return
+  }
+  print(rows)
+}
+
+fn main() {
+  show("")
+  show("\n")
+  show("\r\n")
+  show("a,b")
+  show("a,b\n")
+  show("a,b\r\nc,d")
+  show("a\rb")
+  show("a,,b")
+  show(",")
+  show(" a, b")
+  show("\"a,b\",c")
+  show("\"say \"\"hi\"\"\"")
+  show("\"a\nb\",c")
+  show("\"नमस्ते\"")
+  show("\"\"")
+  show("\"\"\"\"")
+  show("a\n\nb")
+  show("\"ab")
+  show("\"ab\"c")
+  show("a\"b")
+  let rows = [["a", "b"], ["नमस्ते", "x,y"], ["say \"hi\""]]
+  let back = csv.parse(csv.write(rows)) catch e {
+    print("bad", e)
+    return
+  }
+  print(back)
+  print([csv.write([])], [csv.write([[""]])], [csv.write([[]])], [csv.write([["a,b", "c\nd"]])], [csv.write([["a\rb"]])])
+}

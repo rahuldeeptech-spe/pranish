@@ -1,0 +1,11 @@
+fn main() {
+  var x = 0
+  scope {
+    for _ in 0..2 {
+      spawn {
+        x += 1
+      }
+    }
+  }
+  print(x)
+}

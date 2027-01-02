@@ -1,0 +1,37 @@
+fn escaped_line(name: str) -> str {
+  return "line1\nline2\t\"${name}\"\\$end"
+}
+
+fn quoted_inside(name: str) -> str {
+  return "outer \"inner 'quote'\" ${name}"
+}
+
+fn card(name: str) -> str {
+  return """
+    Hello, "${name}"!
+      Welcome.
+    \tTabbed
+    """
+}
+
+fn blank_line() -> str {
+  return """
+    first
+
+    third
+    """
+}
+
+fn main() {
+  print(escaped_line("Asha"))
+  print(quoted_inside("Ravi"))
+  print(card("Meera"))
+  print(blank_line())
+}
+
+test "escapes and multiline text" {
+  assert escaped_line("A") == "line1\nline2\t\"A\"\\$end"
+  assert quoted_inside("R") == "outer \"inner 'quote'\" R"
+  assert card("Asha") == "Hello, \"Asha\"!\n  Welcome.\n\tTabbed\n"
+  assert blank_line() == "first\n\nthird\n"
+}

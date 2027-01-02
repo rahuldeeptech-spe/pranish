@@ -1,0 +1,27 @@
+bhasha roman
+
+dhancha Saman {
+  naam: paath
+  daam: poornank
+}
+
+falan jod(list: [Saman]) -> poornank {
+  char kul = 0
+  har s mein list { kul += s.daam }
+  lautao kul
+}
+
+falan main() {
+  maan list = [Saman { naam: "aata", daam: 260 }, Saman { naam: "dal", daam: 140 }]
+  char i = 0
+  jabtak i < list.len() {
+    agar list[i].daam > 200 {
+      likho("mehanga ${list[i].naam}")
+    } warna agar sahi aur nahi galat {
+      likho("sasta ${list[i].naam}")
+    }
+    i += 1
+  }
+  likho("kul ${jod(list)}")
+  likho("shart ${agar jod(list) > 100 ya galat { 1 } warna { 2 }}")
+}

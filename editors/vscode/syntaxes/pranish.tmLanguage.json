@@ -1,0 +1,130 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Pranish",
+  "scopeName": "source.pranish",
+  "patterns": [
+    {
+      "name": "comment.line.double-slash.pranish",
+      "match": "//.*$"
+    },
+    {
+      "name": "string.quoted.double.pranish",
+      "begin": "(?:\\b(sql|html|b))?(\")",
+      "beginCaptures": {
+        "1": {
+          "name": "storage.type.string.pranish"
+        }
+      },
+      "end": "\"|$",
+      "patterns": [
+        {
+          "name": "constant.character.escape.pranish",
+          "match": "\\\\."
+        },
+        {
+          "name": "meta.interpolation.pranish",
+          "begin": "\\$\\{",
+          "end": "\\}",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.section.embedded.pranish"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.section.embedded.pranish"
+            }
+          },
+          "patterns": [
+            {
+              "include": "$self"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "entity.other.attribute-name.pranish",
+      "match": "@[a-z_][a-z0-9_]*"
+    },
+    {
+      "match": "\\b(fn)\\s+([a-z_][a-z0-9_]*)",
+      "captures": {
+        "1": {
+          "name": "keyword.declaration.pranish"
+        },
+        "2": {
+          "name": "entity.name.function.pranish"
+        }
+      }
+    },
+    {
+      "name": "keyword.declaration.pranish",
+      "match": "\\b(import|as|pub|const|struct|enum|interface|impl|extern|fn|test|let|var)\\b"
+    },
+    {
+      "name": "keyword.control.pranish",
+      "match": "\\b(if|else|for|in|while|match|return|fail|break|continue|catch|scope|spawn|arena|defer|assert|unsafe)\\b"
+    },
+    {
+      "name": "storage.modifier.pranish",
+      "match": "\\b(mut|take|fails|needs)\\b"
+    },
+    {
+      "name": "keyword.operator.word.pranish",
+      "match": "\\b(and|or|not)\\b"
+    },
+    {
+      "name": "constant.language.pranish",
+      "match": "\\b(true|false|self)\\b"
+    },
+    {
+      "name": "entity.name.function.pranish",
+      "match": "(?<![\\p{L}\\p{M}\\p{N}_])(छापो|बताओ|नवीन)(?=\\s*\\()"
+    },
+    {
+      "name": "storage.type.pranish",
+      "match": "\\b(i8|i16|i32|i64|u8|u16|u32|u64|usize|f32|f64|bool|str|never)\\b"
+    },
+    {
+      "name": "constant.numeric.pranish",
+      "match": "\\b(0x[0-9A-Fa-f_]+|0b[01_]+|[0-9][0-9_]*(\\.[0-9][0-9_]*)?)\\b"
+    },
+    {
+      "name": "variable.other.constant.pranish",
+      "match": "\\b[A-Z][A-Z0-9_]+\\b"
+    },
+    {
+      "name": "entity.name.type.pranish",
+      "match": "\\b[A-Z][A-Za-z0-9]*\\b"
+    },
+    {
+      "name": "keyword.operator.pranish",
+      "match": "\\?\\?|->|=>|\\.\\.|[-+*]%|[-+]\\||==|!=|<=|>=|<<|>>|[-+*/]=|[-+*/%=<>&|^~?]"
+    },
+    {
+      "name": "keyword.declaration.pranish",
+      "match": "(?<![\\p{L}\\p{M}\\p{N}_])(परीक्षा|विकल्प|अनुबंध|अस्तु|बाहरी|स्थिर|बाह्य|नित्य|सन्धि|ढाँचा|प्रकट|रचना|लागू|जाँच|साधय|विधि|खुला|जैसे|मान|लाओ|फलन|आनय|चल|चर|इव|आयात|बतौर|सार्वजनिक|अचर|किस्म|संरचना|समझौता|कार्यान्वयन|फ़ंक्शन|परीक्षण|परख)(?![\\p{L}\\p{M}\\p{N}_])"
+    },
+    {
+      "name": "keyword.control.pranish",
+      "match": "(?<![\\p{L}\\p{M}\\p{N}_])(प्रतिज्ञा|असुरक्षित|प्रतिदेहि|अनुवर्त|क्षेत्र|पश्चात्|अन्यथा|बादमें|अखाड़ा|कच्चा|पकड़ो|प्रति|अन्तः|पक्का|यावत्|अन्वय|गृहाण|मिलाओ|दायरा|लौटाओ|वरना|रङ्ग|रुको|जबतक|स्खल|विफल|विरम|शुरू|में|यदि|सृज|अगर|आगे|हर|पकड़|वापस|लौटा|चूक|असफल|बस|रोक|अगला|जारी|जो|भीतर|सुनिश्चित|आरंभ|मिलान|प्रत्येक)(?![\\p{L}\\p{M}\\p{N}_])"
+    },
+    {
+      "name": "storage.modifier.pranish",
+      "match": "(?<![\\p{L}\\p{M}\\p{N}_])(विकार्य|अपेक्षा|विफलता|ज़रूरत|स्खलति|सौंपो|आदान|बदल|असफलता|आवश्यकता)(?![\\p{L}\\p{M}\\p{N}_])"
+    },
+    {
+      "name": "keyword.operator.word.pranish",
+      "match": "(?<![\\p{L}\\p{M}\\p{N}_])(अथवा|नहीं|नहि|तथा|और|या|एवं)(?![\\p{L}\\p{M}\\p{N}_])"
+    },
+    {
+      "name": "constant.language.pranish",
+      "match": "(?<![\\p{L}\\p{M}\\p{N}_])(असत्य|सत्य|स्व|गलत|सही|खुद|सच|झूठ|स्वयं)(?![\\p{L}\\p{M}\\p{N}_])"
+    },
+    {
+      "name": "storage.type.pranish",
+      "match": "(?<![\\p{L}\\p{M}\\p{N}_])(पूर्णाङ्क|पूर्णांक|धनाङ्क64|धनाङ्क16|सूचकाङ्क|धनाङ्क32|दशांश32|पूर्ण16|धनाङ्क8|तार्किक|सूचकांक|दशमलव32|पूर्ण32|पूर्ण8|अङ्क32|अङ्क16|दशांश|दशमलव|वाक्य|अङ्क8|तर्क|धन64|धन16|धन32|धन8|पाठ)(?![\\p{L}\\p{M}\\p{N}_])"
+    }
+  ]
+}

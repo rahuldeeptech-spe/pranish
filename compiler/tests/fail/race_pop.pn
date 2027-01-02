@@ -1,0 +1,9 @@
+fn main() {
+  var xs = [1]
+  scope {
+    spawn {
+      let _last = xs.pop()
+    }
+  }
+  print(xs)
+}

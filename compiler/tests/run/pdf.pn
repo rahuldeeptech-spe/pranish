@@ -1,0 +1,29 @@
+import std.pdf
+
+fn main() {
+  var doc = pdf.new("Pranish Report")
+  var p1 = pdf.a4_page()
+  p1.rect_fill(40, 780, 515, 36, 0.1, 0.2, 0.45)
+  p1.bold_text(50, 792, 18, "Pranish Native PDF Generator")
+  p1.text(50, 750, 12, "Zero-dependency pure-Pranish PDF 1.4 output")
+  p1.mono_text(50, 730, 10, "fn main() { print(42) }")
+  p1.line(50, 720, 545, 720, 1.0)
+  p1.table(50, 700, 140, 22, [
+    ["Module", "Status", "Deps"],
+    ["std.pdf", "LIVE", "0"],
+    ["std.tls", "LIVE", "0"]
+  ])
+  doc.add_page(p1)
+  var p2 = pdf.letter_page()
+  p2.text(50, 740, 14, "Page 2: Multi-page verified (ok)")
+  doc.add_page(p2)
+  let out = doc.render_str()
+  let bytes = doc.render_bytes()
+  print(out.starts_with("%PDF-1.4"))
+  print(out.contains("/Count 2"))
+  print(out.contains("Pranish Native PDF Generator"))
+  print(out.contains("\\(ok\\)"))
+  print(out.contains("xref"))
+  print(out.contains("%%EOF"))
+  print(bytes.len() == out.byte_len() and bytes.len() > 800)
+}

@@ -1,0 +1,18 @@
+fn keep<T>(x: T) {
+  scope {
+    spawn {
+      print()
+    }
+  }
+}
+
+fn count(x: i64, mut y: [i64]) -> i64 {
+  return 1
+}
+
+fn main() {
+  keep(1)
+  keep("a")
+  var a: [i64] = []
+  print(count(2, mut a))
+}

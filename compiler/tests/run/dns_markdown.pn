@@ -1,0 +1,35 @@
+import std.dns
+import std.markdown
+
+fn main() {
+  let q = dns.encode_query(4660, "api.pranish.dev", 1)
+  let qp = dns.decode_packet(q) catch _e { return }
+  print("q:${qp.id}:${qp.questions[0].name}:${qp.questions[0].qtype}")
+  let resp = dns.encode_a_response(4660, "api.pranish.dev", 300, [93, 184, 216, 34])
+  let rp = dns.decode_packet(resp) catch _e { return }
+  let ip = dns.format_ipv4(rp.answers[0].rdata)
+  print("a:${rp.answers[0].name}:${rp.answers[0].ttl}:${ip}")
+
+  let md = "# Pranish\n\nHello **world** and *Bharat* with `code` and [site](https://pranish.dev) and [bad](javascript:alert(1)).\n\n- one\n- two\n\n> quote\n\n```pn\nlet x = 1 < 2\n```\n---"
+  let html = markdown.to_html(md)
+  let c1 = html.contains("<h1>Pranish</h1>")
+  let c2 = html.contains("<strong>world</strong>")
+  let c3 = html.contains("<em>Bharat</em>")
+  let c4 = html.contains("<code>code</code>")
+  let c5 = html.contains("href=\"https://pranish.dev\"")
+  let c6 = not html.contains("javascript:")
+  let c7 = html.contains("<ul>\n<li>one</li>\n<li>two</li>\n</ul>")
+  let c8 = html.contains("<blockquote>quote</blockquote>")
+  let c9 = html.contains("let x = 1 &lt; 2")
+  let c10 = html.contains("<hr>")
+  print("${c1}")
+  print("${c2}")
+  print("${c3}")
+  print("${c4}")
+  print("${c5}")
+  print("${c6}")
+  print("${c7}")
+  print("${c8}")
+  print("${c9}")
+  print("${c10}")
+}

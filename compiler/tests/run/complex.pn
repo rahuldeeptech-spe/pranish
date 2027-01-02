@@ -1,0 +1,62 @@
+import std.complex
+import std.math
+
+fn c6(x: f64) -> str {
+  if math.abs(x) < 0.0000005 { return "0.000000" }
+  return x.fixed(6)
+}
+
+fn main() {
+  let a = complex.Complex.new(3.0, 4.0)
+  let b = complex.Complex { re: 1.0, im: -2.0 }
+  let z0 = complex.Complex.new(0.0, 0.0)
+  print(a.to_text(), b.to_text(), z0.to_text())
+
+  let s = a.add(b)
+  let d = a.sub(b)
+  let m = a.mul(b)
+  let q = a.div(b)
+  print("${s.to_text()} | ${d.to_text()} | ${m.to_text()} | ${q.to_text()}")
+  print("${a.conjugate().to_text()} | ${b.conjugate().to_text()} | ${z0.conjugate().to_text()}")
+
+  let c = complex.Complex.new(2.0, 11.0)
+  let w = complex.Complex.new(4.0, 2.0)
+  print(c.div(w).to_text())
+
+  let u1 = complex.Complex.new(1.0, 0.0)
+  let u2 = complex.Complex.new(0.0, 1.0)
+  let u3 = complex.Complex.new(-1.0, 0.0)
+  let u4 = complex.Complex.new(0.0, -1.0)
+  let u5 = complex.Complex.new(1.0, 1.0)
+  print(a.abs(), z0.abs(), u1.arg(), u2.arg().fixed(6), u3.arg().fixed(6), u4.arg().fixed(6), u5.arg().fixed(6))
+
+  let e0 = z0.exp()
+  let e1 = complex.Complex.new(1.0, 0.0).exp()
+  let e_pi = complex.Complex.new(0.0, math.pi()).exp()
+  let e_half = complex.Complex.new(0.0, math.pi() / 2.0).exp()
+  print("${e0.to_text()} | ${e1.re.fixed(6)} ${e1.im} | ${e_pi.re.fixed(6)} ${c6(e_pi.im)} | ${c6(e_half.re)} ${e_half.im.fixed(6)}")
+
+  let r0 = complex.Complex.new(0.0, 0.0).sqrt()
+  let r1 = complex.Complex.new(4.0, 0.0).sqrt()
+  let r2 = complex.Complex.new(-4.0, 0.0).sqrt()
+  let r3 = complex.Complex.new(3.0, 4.0).sqrt()
+  let r4 = complex.Complex.new(3.0, -4.0).sqrt()
+  let r5 = complex.Complex.new(-3.0, 4.0).sqrt()
+  let r6 = complex.Complex.new(-3.0, -4.0).sqrt()
+  let r7 = complex.Complex.new(0.0, 2.0).sqrt()
+  print("${r0.to_text()} | ${r1.to_text()} | ${r2.to_text()} | ${r3.to_text()}")
+  print("${r4.to_text()} | ${r5.to_text()} | ${r6.to_text()} | ${r7.to_text()}")
+}
+
+test "complex operations" {
+  let a = complex.Complex.new(3.0, 4.0)
+  let b = complex.Complex.new(1.0, -2.0)
+  assert a.add(b) == complex.Complex.new(4.0, 2.0)
+  assert a.sub(b) == complex.Complex.new(2.0, 6.0)
+  assert a.mul(b) == complex.Complex.new(11.0, -2.0)
+  assert a.div(b) == complex.Complex.new(-1.0, 2.0)
+  assert a.abs() == 5.0
+  assert a.conjugate() == complex.Complex.new(3.0, -4.0)
+  assert complex.Complex.new(-3.0, -4.0).sqrt() == complex.Complex.new(1.0, -2.0)
+  assert complex.Complex.new(0.0, 0.0).exp() == complex.Complex.new(1.0, 0.0)
+}

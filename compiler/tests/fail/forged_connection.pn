@@ -1,0 +1,6 @@
+import std.net
+
+fn main() {
+  let fake = net.Conn { id: 1 }
+  fake.close()
+}

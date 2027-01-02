@@ -1,0 +1,222 @@
+import std.crypto
+import std.tls
+
+fn hex_str(s: str) -> [u8] fails tls.TlsError {
+  return tls.hex_decode(s)?
+}
+
+fn str_to_bytes(s: str) -> [u8] {
+  var out: [u8] = []
+  for i in 0..s.byte_len() {
+    out.push(s.byte_at(i))
+  }
+  return out
+}
+
+fn decrypt_record_fails(suite: i64, key: [u8], iv: [u8], seq: u64, rec: [u8]) -> bool {
+  let _d = tls.decrypt_record(suite, key, iv, seq, rec) catch _e {
+    return true
+  }
+  return false
+}
+
+fn test_hkdf() fails tls.TlsError {
+  let ikm = hex_str("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")?
+  let salt = hex_str("000102030405060708090a0b0c")?
+  let info = hex_str("f0f1f2f3f4f5f6f7f8f9")?
+  let prk = tls.hkdf_extract(salt, ikm)
+  let okm = tls.hkdf_expand(prk, info, 42)?
+  print("hkdf_prk=${tls.hex_encode(prk)}")
+  print("hkdf_okm=${tls.hex_encode(okm)}")
+
+  let zeros32 = hex_str("0000000000000000000000000000000000000000000000000000000000000000")?
+  let early = tls.hkdf_extract(zeros32, zeros32)
+  let derived = tls.derive_secret(early, "derived", crypto.sha256_bytes([]))?
+  print("tls13_derived_len=${derived.len()}")
+  print("tls13_derived=${tls.hex_encode(derived)}")
+}
+
+fn test_x25519() fails tls.TlsError {
+  let alice_priv = hex_str("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")?
+  let bob_priv = hex_str("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")?
+  let alice_pub = tls.x25519_public(alice_priv)?
+  let bob_pub = tls.x25519_public(bob_priv)?
+  let s1 = tls.x25519(alice_priv, bob_pub)?
+  let s2 = tls.x25519(bob_priv, alice_pub)?
+  print("x25519_alice_pub=${tls.hex_encode(alice_pub)}")
+  print("x25519_bob_pub=${tls.hex_encode(bob_pub)}")
+  print("x25519_shared_match=${tls.ct_equal(s1, s2)}")
+  print("x25519_shared=${tls.hex_encode(s1)}")
+}
+
+fn test_chacha20_poly1305() fails tls.TlsError {
+  let key = hex_str("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")?
+  let nonce = hex_str("070000004041424344454647")?
+  let aad = hex_str("50515253c0c1c2c3c4c5c6c7")?
+  let pt = str_to_bytes("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.")
+  let ct_tag = tls.chacha20_poly1305_encrypt(key, nonce, aad, pt)?
+  print("cc_ct_tag=${tls.hex_encode(ct_tag)}")
+  let dec = tls.chacha20_poly1305_decrypt(key, nonce, aad, ct_tag)?
+  print("cc_roundtrip=${tls.ct_equal(dec, pt)}")
+
+  var tampered = ct_tag.clone()
+  tampered[0] = u8.from(((tampered[0] as u64) ^ 1) & 0xFF) ?? 0
+  let bad = tls.chacha20_poly1305_decrypt(key, nonce, aad, tampered) catch _e {
+    print("cc_tamper_rejected=true")
+    return
+  }
+  print("cc_tamper_rejected=false:${bad.len()}")
+}
+
+fn test_aes128_gcm() fails tls.TlsError {
+  let key = hex_str("feffe9928665731c6d6a8f9467308308")?
+  let iv = hex_str("cafebabefacedbaddecaf888")?
+  let aad = hex_str("feedfacedeadbeeffeedfacedeadbeefabaddad2")?
+  let pt = hex_str("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")?
+  let ct_tag = tls.aes128_gcm_encrypt(key, iv, aad, pt)?
+  print("gcm_ct_tag=${tls.hex_encode(ct_tag)}")
+  let dec = tls.aes128_gcm_decrypt(key, iv, aad, ct_tag)?
+  print("gcm_roundtrip=${tls.ct_equal(dec, pt)}")
+
+  var tampered = ct_tag.clone()
+  tampered[ct_tag.len() - 1] = u8.from(((tampered[ct_tag.len() - 1] as u64) ^ 1) & 0xFF) ?? 0
+  let bad = tls.aes128_gcm_decrypt(key, iv, aad, tampered) catch _e {
+    print("gcm_tamper_rejected=true")
+    return
+  }
+  print("gcm_tamper_rejected=false:${bad.len()}")
+}
+
+fn test_x509() fails tls.TlsError {
+  let c1_der = hex_str("3082011a3081cda00302010202023039300506032b6570301d311b301906035504030c12756e757365642e6578616d706c652e636f6d301e170d3234303130313030303030305a170d3330313233313233353935395a301d311b301906035504030c12756e757365642e6578616d706c652e636f6d302a300506032b6570032100a4352294e997b5447e870e3f5cb861ae4ec68faa1104560fab72acd2e238cd03a331302f302d0603551d1104263024820f6170692e6578616d706c652e6f726782112a2e7376632e6578616d706c652e636f6d300506032b6570034100f5f4b65b1432cedbb8f9f5b4144541df75db96866e6bca384f5f7f730f4e7300f485d84d29c9582c50a61e4a83510071ce3f35d4f25210f86bab7af5654b7e04")?
+  let c1 = tls.parse_x509(c1_der)?
+  print("x509_c1_cn=${c1.subject_cn}")
+  print("x509_c1_san=${c1.san_dns.join(",")}")
+  print("x509_c1_oid=${c1.spki_oid}")
+  print("x509_c1_pub=${tls.hex_encode(c1.public_key)}")
+  let valid_t: i64 = 1770000000
+  let early_t: i64 = 1700000000
+  let late_t: i64 = 1950000000
+  print("x509_c1_api=${tls.verify_cert(c1, "API.Example.org", valid_t)}")
+  print("x509_c1_wild=${tls.verify_cert(c1, "foo.svc.example.com", valid_t)}")
+  print("x509_c1_bare_fail=${tls.verify_cert(c1, "svc.example.com", valid_t)}")
+  print("x509_c1_deep_fail=${tls.verify_cert(c1, "a.b.svc.example.com", valid_t)}")
+  print("x509_c1_cn_ignored=${tls.verify_cert(c1, "unused.example.com", valid_t)}")
+  print("x509_c1_early_fail=${tls.verify_cert(c1, "api.example.org", early_t)}")
+  print("x509_c1_late_fail=${tls.verify_cert(c1, "api.example.org", late_t)}")
+
+  let c2_der = hex_str("3081d930818ca00302010202023039300506032b657030163114301206035504030c0b2a2e77696c642e74657374301e170d3234303130313030303030305a170d3330313233313233353935395a30163114301206035504030c0b2a2e77696c642e74657374302a300506032b65700321002ae34a3f25a5248fd0eb8c886fc02cc64c3abc838421e7e12ef4aca7eecd3945300506032b6570034100c195a126a3a9c237015fedd2890f2c30e5f55fbeb406e092131b109452cac4e4ddf0a8d6d848777e6f7196490ba782696f1a4e979401430b31d984bcaebb5509")?
+  let c2 = tls.parse_x509(c2_der)?
+  print("x509_c2_cn_match=${tls.verify_cert(c2, "edge.wild.test", valid_t)}")
+  print("x509_c2_cn_miss=${tls.verify_cert(c2, "wild.test", valid_t)}")
+}
+
+fn run_tls13_handshake_suite(suite: i64, label: str) fails tls.TlsError {
+  let c_priv = hex_str("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")?
+  let s_priv = hex_str("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")?
+  let c_pub = tls.x25519_public(c_priv)?
+  let s_pub = tls.x25519_public(s_priv)?
+  let c_rand = hex_str("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")?
+  let s_rand = hex_str("202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f")?
+  let sid = hex_str("aa00bb11cc22dd33ee44ff5566778899aa00bb11cc22dd33ee44ff5566778899")?
+
+  let ch_msg = tls.build_client_hello(c_rand, sid, c_pub, "api.example.org")?
+  let ch_rec = tls.wrap_plaintext_record(tls.CT_HANDSHAKE, ch_msg)
+  var ch_wire: [u8] = []
+  for i in 5..ch_rec.len() {
+    ch_wire.push(ch_rec[i])
+  }
+  let ch_parsed = tls.parse_client_hello(ch_wire)?
+
+  let sh_msg = tls.build_server_hello(s_rand, ch_parsed.session_id, suite, s_pub)?
+  let sh_parsed = tls.parse_server_hello(sh_msg)?
+
+  let shared_c = tls.x25519(c_priv, sh_parsed.key_share)?
+  let shared_s = tls.x25519(s_priv, ch_parsed.key_share)?
+
+  var tr_sh = ch_msg.clone()
+  for b in sh_msg { tr_sh.push(b) }
+  let ch_sh_hash = crypto.sha256_bytes(tr_sh)
+
+  let ee_msg = tls.build_encrypted_extensions()
+  let c1_der = hex_str("3082011a3081cda00302010202023039300506032b6570301d311b301906035504030c12756e757365642e6578616d706c652e636f6d301e170d3234303130313030303030305a170d3330313233313233353935395a301d311b301906035504030c12756e757365642e6578616d706c652e636f6d302a300506032b6570032100a4352294e997b5447e870e3f5cb861ae4ec68faa1104560fab72acd2e238cd03a331302f302d0603551d1104263024820f6170692e6578616d706c652e6f726782112a2e7376632e6578616d706c652e636f6d300506032b6570034100f5f4b65b1432cedbb8f9f5b4144541df75db96866e6bca384f5f7f730f4e7300f485d84d29c9582c50a61e4a83510071ce3f35d4f25210f86bab7af5654b7e04")?
+  let cert_msg = tls.build_certificate_msg(c1_der)
+
+  var tr_cert = tr_sh.clone()
+  for b in ee_msg { tr_cert.push(b) }
+  for b in cert_msg { tr_cert.push(b) }
+  let ch_cert_hash = crypto.sha256_bytes(tr_cert)
+
+  let pre_secrets = tls.compute_handshake_secrets(shared_s, ch_sh_hash, ch_cert_hash)?
+  let sf_verify = tls.finished_verify_data(pre_secrets.server_hs_secret, ch_cert_hash)?
+  let sf_msg = tls.build_finished_msg(sf_verify)
+
+  var tr_sf = tr_cert.clone()
+  for b in sf_msg { tr_sf.push(b) }
+  let ch_sf_hash = crypto.sha256_bytes(tr_sf)
+
+  let c_secrets = tls.compute_handshake_secrets(shared_c, ch_sh_hash, ch_sf_hash)?
+  let s_secrets = tls.compute_handshake_secrets(shared_s, ch_sh_hash, ch_sf_hash)?
+
+  let s_hs = tls.make_traffic_keys(s_secrets.server_hs_secret, suite)?
+  let c_hs = tls.make_traffic_keys(c_secrets.client_hs_secret, suite)?
+
+  let enc_ee = tls.encrypt_record(suite, s_hs.key, s_hs.iv, 0, tls.CT_HANDSHAKE, ee_msg)?
+  let enc_cert = tls.encrypt_record(suite, s_hs.key, s_hs.iv, 1, tls.CT_HANDSHAKE, cert_msg)?
+  let enc_sf = tls.encrypt_record(suite, s_hs.key, s_hs.iv, 2, tls.CT_HANDSHAKE, sf_msg)?
+
+  let dec_ee = tls.decrypt_record(suite, s_hs.key, s_hs.iv, 0, enc_ee)?
+  let dec_cert = tls.decrypt_record(suite, s_hs.key, s_hs.iv, 1, enc_cert)?
+  let dec_sf = tls.decrypt_record(suite, s_hs.key, s_hs.iv, 2, enc_sf)?
+
+  let parsed_certs = tls.parse_certificate_msg(dec_cert.payload)?
+  let parsed_x509 = tls.parse_x509(parsed_certs[0])?
+  let cert_ok = tls.verify_cert(parsed_x509, ch_parsed.sni, 1770000000)
+
+  var sf_body: [u8] = []
+  for i in 4..dec_sf.payload.len() { sf_body.push(dec_sf.payload[i]) }
+  let expected_sf = tls.finished_verify_data(c_secrets.server_hs_secret, ch_cert_hash)?
+  let sf_ok = tls.ct_equal(sf_body, expected_sf)
+
+  let cf_verify = tls.finished_verify_data(c_secrets.client_hs_secret, ch_sf_hash)?
+  let cf_msg = tls.build_finished_msg(cf_verify)
+  let enc_cf = tls.encrypt_record(suite, c_hs.key, c_hs.iv, 0, tls.CT_HANDSHAKE, cf_msg)?
+  let dec_cf = tls.decrypt_record(suite, c_hs.key, c_hs.iv, 0, enc_cf)?
+  var cf_body: [u8] = []
+  for i in 4..dec_cf.payload.len() { cf_body.push(dec_cf.payload[i]) }
+  let expected_cf = tls.finished_verify_data(s_secrets.client_hs_secret, ch_sf_hash)?
+  let cf_ok = tls.ct_equal(cf_body, expected_cf)
+
+  let c_app = tls.make_traffic_keys(c_secrets.client_app_secret, suite)?
+  let s_app = tls.make_traffic_keys(s_secrets.server_app_secret, suite)?
+
+  let req = str_to_bytes("GET /hello HTTP/1.1\r\nHost: api.example.org\r\n\r\n")
+  let enc_req = tls.encrypt_record(suite, c_app.key, c_app.iv, 0, tls.CT_APPLICATION_DATA, req)?
+  let dec_req = tls.decrypt_record(suite, c_app.key, c_app.iv, 0, enc_req)?
+
+  let resp = str_to_bytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+  let enc_resp = tls.encrypt_record(suite, s_app.key, s_app.iv, 0, tls.CT_APPLICATION_DATA, resp)?
+  let dec_resp = tls.decrypt_record(suite, s_app.key, s_app.iv, 0, enc_resp)?
+
+  var bad_rec = enc_resp.clone()
+  bad_rec[10] = u8.from(((bad_rec[10] as u64) ^ 0xFF) & 0xFF) ?? 0
+  let tamper_ok = decrypt_record_fails(suite, s_app.key, s_app.iv, 0, bad_rec)
+
+  let all_ok = (ch_parsed.sni == "api.example.org") and
+    tls.ct_equal(dec_ee.payload, ee_msg) and
+    cert_ok and sf_ok and cf_ok and
+    tls.ct_equal(dec_req.payload, req) and
+    tls.ct_equal(dec_resp.payload, resp) and
+    tamper_ok
+  print("tls13_${label}=${all_ok}")
+}
+
+fn main() fails {
+  test_hkdf()?
+  test_x25519()?
+  test_chacha20_poly1305()?
+  test_aes128_gcm()?
+  test_x509()?
+  run_tls13_handshake_suite(tls.TLS_CHACHA20_POLY1305_SHA256, "chacha20")?
+  run_tls13_handshake_suite(tls.TLS_AES_128_GCM_SHA256, "aes128gcm")?
+}

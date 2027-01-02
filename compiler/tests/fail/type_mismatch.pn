@@ -1,0 +1,5 @@
+fn main() {
+  let a: i64 = "x"
+  let b: str = 5
+  print(a, b, "a" + "b")
+}

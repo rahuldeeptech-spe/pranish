@@ -1,0 +1,220 @@
+import std.collections
+import std.units
+import std.linear
+import std.ode
+import std.stats
+import std.bigint
+import std.math
+
+fn bigint_pow(base: i64, exp: i64) -> bigint.BigInt {
+  var res = bigint.BigInt.from_i64(1)
+  var b = bigint.BigInt.from_i64(base)
+  var e = exp
+  while e > 0 {
+    if e % 2 == 1 {
+      res = res.mul(b)
+    }
+    b = b.mul(b)
+    e = e / 2
+  }
+  return res
+}
+
+fn bigint_factorial(n: i64) -> bigint.BigInt {
+  var res = bigint.BigInt.from_i64(1)
+  var i = 2
+  while i <= n {
+    res = res.mul(bigint.BigInt.from_i64(i))
+    i += 1
+  }
+  return res
+}
+
+fn near(a: f64, b: f64, tol: f64) -> bool {
+  return math.abs(a - b) <= tol
+}
+
+fn catch_dim_add(a: units.DimQty, b: units.DimQty) -> bool {
+  let _r = a.add(b) catch e {
+    match e {
+      units.UnitError.DimensionMismatch(_msg) => return true
+      _ => return false
+    }
+  }
+  return false
+}
+
+fn catch_dim_sub(a: units.DimQty, b: units.DimQty) -> bool {
+  let _r = a.sub(b) catch e {
+    match e {
+      units.UnitError.DimensionMismatch(_msg) => return true
+      _ => return false
+    }
+  }
+  return false
+}
+
+fn catch_dim_div_zero(a: units.DimQty) -> bool {
+  let _r = a.div(units.DimQty.scalar(0.0)) catch e {
+    match e {
+      units.UnitError.DivideByZero => return true
+      _ => return false
+    }
+  }
+  return false
+}
+
+fn osc(_t: f64, y: [f64]) -> [f64] {
+  return [y[1], 0.0 - y[0]]
+}
+
+fn test_trie() {
+  var t = collections.Trie.new()
+  print("trie_empty", t.len(), t.is_empty(), t.contains("a"), t.starts_with(""), t.words_with_prefix("a"))
+  t.insert("apple")
+  t.insert("app")
+  t.insert("application")
+  t.insert("apt")
+  t.insert("banana")
+  t.insert("band")
+  t.insert("apple")
+  print("trie_count", t.len(), t.is_empty())
+  print("trie_contains", t.contains("app"), t.contains("apple"), t.contains("ap"), t.contains("bat"))
+  print("trie_starts", t.starts_with("ap"), t.starts_with("ban"), t.starts_with("cat"), t.starts_with(""))
+  print("trie_prefix_app", t.words_with_prefix("app"))
+  print("trie_prefix_ban", t.words_with_prefix("ban"))
+  print("trie_prefix_all", t.words_with_prefix(""))
+  let r1 = t.remove("app")
+  let r2 = t.remove("missing")
+  print("trie_remove1", r1, r2, t.len(), t.contains("app"), t.contains("apple"), t.words_with_prefix("app"))
+  let r3 = t.remove("banana")
+  let r4 = t.remove("band")
+  print("trie_remove2", r3, r4, t.starts_with("ban"), t.words_with_prefix("b"), t.len())
+  t.insert("नमस्ते")
+  t.insert("नमन")
+  print("trie_unicode", t.contains("नमस्ते"), t.starts_with("नम"), t.words_with_prefix("नम"), t.remove("नमन"), t.words_with_prefix("नम"))
+  t.insert("")
+  print("trie_empty_word", t.contains(""), t.remove(""), t.contains(""))
+  t.insert("ab")
+  t.insert("abc")
+  print("trie_prune", t.remove("abc"), t.starts_with("abc"), t.contains("ab"))
+}
+
+fn test_rope() {
+  let empty = collections.Rope.new()
+  print("rope_empty", empty.len(), empty.is_empty(), empty.to_str() == "", empty.char_at(0) == .None)
+  let base = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*"
+  let r1 = collections.Rope.from_str(base)
+  print("rope_base", r1.len(), r1.to_str() == base, r1.char_at(0) ?? "-", r1.char_at(36) ?? "-", r1.char_at(79) ?? "-", r1.char_at(80) == .None, r1.char_at(-1) == .None)
+  let tail = "_[TAIL_CHUNK_0123456789_EXTRA_TEXT]"
+  let r2 = collections.Rope.from_str(tail)
+  let r3 = r1.concat(r2)
+  let expected3 = "${base}${tail}"
+  print("rope_concat", r3.len() == expected3.len(), r3.to_str() == expected3)
+  print("rope_slice", r3.slice(28, 44), r3.slice(75, 90), r3.slice(10, 10) == "", r3.slice(50, 10) == "")
+  let ins = "[MIDDLE_INSERTION_0123456789]"
+  let r4 = r3.insert(36, ins)
+  let expected4 = "${base.slice(0, 36)}${ins}${base.slice(36, 80)}${tail}"
+  print("rope_insert", r4.len() == expected4.len(), r4.to_str() == expected4, r4.char_at(36) ?? "-", r4.slice(34, 46))
+  let r5 = r4.delete_range(10, 91)
+  let expected5 = "${expected4.slice(0, 10)}${expected4.slice(91, expected4.len())}"
+  print("rope_delete", r5.len() == expected5.len(), r5.to_str() == expected5, r5.slice(5, 25))
+  print("rope_persistent", r1.to_str() == base, r3.to_str() == expected3)
+  let u = collections.Rope.from_str("नमस्ते दुनिया 0123456789abcdefghijklmnopqrstuvwxyz")
+  let u2 = u.insert(7, "प्यारी ")
+  let u3 = u2.delete_range(0, 7)
+  print("rope_unicode", u.len(), u.char_at(0) ?? "-", u2.slice(0, 13), u3.slice(0, 13))
+  var rloop = collections.Rope.new()
+  var sloop = ""
+  var k = 0
+  while k < 40 {
+    let chunk = "k${k % 10}_"
+    rloop = rloop.insert(rloop.len() / 2, chunk)
+    let mid = sloop.len() / 2
+    sloop = "${sloop.slice(0, mid)}${chunk}${sloop.slice(mid, sloop.len())}"
+    k += 1
+  }
+  let rloop_del = rloop.delete_range(15, 75)
+  let sloop_del = "${sloop.slice(0, 15)}${sloop.slice(75, sloop.len())}"
+  print("rope_rebalance", rloop.len() == sloop.len(), rloop.to_str() == sloop, rloop_del.to_str() == sloop_del, rloop.slice(20, 50) == sloop.slice(20, 50))
+}
+
+fn test_units() fails units.UnitError {
+  let d1 = units.Meters.from_km(2.5)
+  let d2 = units.Meters.from_cm(250.0)
+  let d3 = units.Meters.from_mm(1500.0)
+  let d4 = units.Meters.from_miles(1.0)
+  let d5 = units.Meters.from_feet(10.0)
+  print("meters", near(d1.val, 2500.0, 0.000000001), near(d1.to_km(), 2.5, 0.000000001), near(d2.val, 2.5, 0.000000001), near(d3.val, 1.5, 0.000000001), near(d4.val, 1609.344, 0.000000001), near(d5.val, 3.048, 0.000000001))
+  print("meters_ops", near(d2.add(d3).val, 4.0, 0.000000001), near(d2.sub(d3).val, 1.0, 0.000000001), near(d3.scale(4.0).val, 6.0, 0.000000001))
+
+  let t1 = units.Seconds.from_ms(2500.0)
+  let t2 = units.Seconds.from_minutes(2.0)
+  let t3 = units.Seconds.from_hours(1.5)
+  print("seconds", near(t1.val, 2.5, 0.000000001), near(t2.to_minutes(), 2.0, 0.000000001), near(t3.to_hours(), 1.5, 0.000000001), near(t2.add(units.Seconds.new(30.0)).val, 150.0, 0.000000001), near(t2.sub(units.Seconds.new(20.0)).val, 100.0, 0.000000001))
+
+  let m1 = units.Kilograms.from_grams(750.0)
+  let m2 = units.Kilograms.from_pounds(10.0)
+  print("kilograms", near(m1.to_grams(), 750.0, 0.000000001), near(m2.val, 4.5359237, 0.000000001), near(m1.add(units.Kilograms.new(1.25)).val, 2.0, 0.000000001), near(m1.sub(units.Kilograms.new(0.25)).val, 0.5, 0.000000001))
+
+  let v_kmh = units.MetersPerSec.from_kmh(72.0)
+  let v_dist = units.Meters.new(100.0).per(units.Seconds.new(5.0))
+  let accel = v_dist.per(units.Seconds.new(4.0))
+  let force = units.Kilograms.new(10.0).times_accel(accel)
+  let work = force.work(units.Meters.new(12.0))
+  let power = work.power_over(units.Seconds.new(4.0))
+  let kw = units.Watts.from_kw(2.5)
+  let kwh_j = kw.energy_over(units.Seconds.from_hours(1.0))
+  print("mechanics", near(v_kmh.val, 20.0, 0.000000001), near(v_kmh.to_kmh(), 72.0, 0.000000001), near(v_dist.distance(units.Seconds.new(3.0)).val, 60.0, 0.000000001), near(accel.velocity_change(units.Seconds.new(2.0)).val, 10.0, 0.000000001))
+  print("force_energy_power", near(force.val, 50.0, 0.000000001), near(work.val, 600.0, 0.000000001), near(power.val, 150.0, 0.000000001), near(kw.to_kw(), 2.5, 0.000000001), near(kwh_j.to_kwh(), 2.5, 0.000000001), near(units.Joules.from_kwh(1.0).val, 3600000.0, 0.000000001))
+
+  let tc0 = units.Kelvin.from_celsius(0.0)
+  let tc100 = units.Kelvin.from_celsius(100.0)
+  let tf_m40 = units.Kelvin.from_fahrenheit(-40.0)
+  let tc20_plus = units.Kelvin.from_celsius(20.0).plus_delta(15.0)
+  print("temp", near(tc0.val, 273.15, 0.000000001), near(tc0.to_celsius(), 0.0, 0.000000001), near(tc0.to_fahrenheit(), 32.0, 0.000000001), near(tc100.to_fahrenheit(), 212.0, 0.000000001), near(tf_m40.to_celsius(), -40.0, 0.000000001), near(tc20_plus.to_celsius(), 35.0, 0.000000001))
+
+  let dm = units.Meters.new(10.0).to_dim()
+  let dt = units.Seconds.new(2.0).to_dim()
+  let dkg = units.Kilograms.new(5.0).to_dim()
+  let dv = dm.div(dt)?
+  let da = dv.div(dt)?
+  let df = dkg.mul(da)
+  let dw = df.mul(dm)
+  let dw_sum = dw.add(units.Joules.new(25.0).to_dim())?
+  let dw_diff = dw.sub(units.Joules.new(25.0).to_dim())?
+  print("dimqty_ok", near(dw.val, 125.0, 0.000000001), dw.m, dw.kg, dw.s, dw.k, near(dw_sum.val, 150.0, 0.000000001), near(dw_diff.val, 100.0, 0.000000001))
+  print("dimqty_err", catch_dim_add(dm, dt), catch_dim_sub(dm, dkg), catch_dim_div_zero(dm))
+}
+
+fn test_t44_numerical() fails bigint.BigIntError {
+  let a = [[3.0, 2.0, -1.0], [2.0, -2.0, 4.0], [-1.0, 0.5, -1.0]]
+  let b = [1.0, -2.0, 0.0]
+  let x = linear.solve(a, b) ?? []
+  let det = linear.determinant(a) ?? 0.0
+  print("t44_linear", x.len() == 3 and near(x[0], 1.0, 0.000000000001) and near(x[1], -2.0, 0.000000000001) and near(x[2], -2.0, 0.000000000001), near(det, -3.0, 0.000000000001))
+
+  let y1 = ode.rk4(osc, 0.0, [1.0, 0.0], 1.0, 100) ?? []
+  let ypi = ode.rk4(osc, 0.0, [1.0, 0.0], math.pi(), 200) ?? []
+  print("t44_ode", y1.len() == 2 and near(y1[0], math.cos(1.0), 0.0000001) and near(y1[1], 0.0 - math.sin(1.0), 0.0000001), ypi.len() == 2 and near(ypi[0], -1.0, 0.0000001) and near(ypi[1], 0.0, 0.0000001))
+
+  let xs = [10.0, 20.0, 30.0, 40.0, 50.0]
+  let mu = stats.mean(xs) ?? 0.0
+  let vr = stats.variance(xs) ?? 0.0
+  let sv = stats.sample_variance(xs) ?? 0.0
+  let sd = stats.deviation(xs) ?? 0.0
+  print("t44_stats", near(mu, 30.0, 0.000000000001), near(vr, 200.0, 0.000000000001), near(sv, 250.0, 0.000000000001), near(sd, math.sqrt(200.0), 0.000000000001))
+
+  let f25 = bigint_factorial(25)
+  let p2_100 = bigint_pow(2, 100)
+  let p2_50 = bigint_pow(2, 50)
+  let dm = p2_100.div_mod(p2_50)?
+  print("t44_bigint", f25.to_text(), p2_100.to_text(), dm.quotient.eq(p2_50), dm.remainder.is_zero())
+}
+
+fn main() fails {
+  test_trie()
+  test_rope()
+  test_units()?
+  test_t44_numerical()?
+}

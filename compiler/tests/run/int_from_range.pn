@@ -1,0 +1,23 @@
+fn zero() -> u64 {
+  return 0
+}
+
+fn show(v: i64) {
+  let a = i64.from(v) ?? -7
+  let b = u8.from(v) ?? 7
+  let c = i8.from(v) ?? 7
+  let d = u64.from(v) ?? 7
+  print("${a} ${b} ${c} ${d}")
+}
+
+fn main() {
+  show(0)
+  show(-1)
+  show(-128)
+  show(-129)
+  show(127)
+  show(255)
+  show(256)
+  let z = i64.from(zero()) ?? -7
+  print("${z}")
+}

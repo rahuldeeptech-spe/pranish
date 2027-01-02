@@ -1,0 +1,17 @@
+import std.decimal
+
+fn pair(a: i64, ap: i64, b: i64, bp: i64) {
+  print(decimal.new(a, ap).compare(decimal.new(b, bp)))
+}
+
+fn main() {
+  pair(5000000000000000000, 0, -5000000000000000000, 0)
+  pair(-5000000000000000000, 0, 5000000000000000000, 0)
+  pair(5000000000000000000, 0, 1, 18)
+  pair(-15, 1, -5, 1)
+  pair(-5, 1, 5, 1)
+  pair(-5, 1, -50, 2)
+  pair(125, 2, 13, 1)
+  pair(130, 2, 13, 1)
+  pair(0, 0, -1, 18)
+}

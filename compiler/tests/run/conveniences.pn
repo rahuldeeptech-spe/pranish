@@ -1,0 +1,43 @@
+struct Shop { stock: Map<str, i64> }
+
+fn size(n: i64) -> str {
+  return if n > 100 { "big" } else if n > 10 { "medium" } else { "small" }
+}
+
+fn count(m: Map<str, i64>) -> i64 { return m.len() }
+
+fn main() {
+  let prices = {"chai": 10, "kaju": 90}
+  print(prices["chai"] + prices["kaju"], prices.len())
+
+  var more: Map<str, i64> = {}
+  more.set("pani", 5)
+  print(more, count({"a": 1, "b": 2}))
+
+  let shop = Shop { stock: {
+    "chai": 4,
+    "kaju": 0
+  } }
+  print(shop.stock.keys())
+
+  let nested = {1: ["one".clone()], 2: []}
+  print(nested)
+
+  for i in 0..3 {
+    let word = "item${i}"
+    let held = {word.clone(): word.clone()}
+    print(held)
+  }
+
+  print(size(5), size(50), size(500))
+  let n = 7
+  let parity = if n % 2 == 0 { "even" } else { "odd" }
+  print("${n} is ${parity}", (if n > 0 { n } else { -n }) * 2)
+  let pick = fn(x: i64) => if x > 0 { x } else { 0 }
+  print(pick(-4), pick(4))
+
+  let names = ["a", "b"]
+  print("${names.join(", ")} and ${"x".repeat(3)}")
+  print("len ${"a}b{".len()} ${prices["chai"]} \${kept}")
+  print("${if n > 3 { "yes {}" } else { "no" }}")
+}

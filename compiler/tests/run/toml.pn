@@ -1,0 +1,159 @@
+import std.toml
+
+fn show_err(label: str, text: str) {
+  let _v = toml.parse(text) catch e {
+    print(label, e)
+    return
+  }
+  print(label, "unexpected ok")
+}
+
+fn must_fail(text: str) -> bool {
+  let _v = toml.parse(text) catch _e {
+    return true
+  }
+  return false
+}
+
+fn main() fails {
+  let empty = toml.parse("")?
+  let only_comments = toml.parse("  # header\n\t# second\r\n  ")?
+  print(empty.keys().len(), only_comments.keys().len())
+
+  let doc = [
+    "# top comment",
+    "title = \"Pranish \\\"v0.2\\\"\\\\ \\u0928 \\U0001F600\"",
+    "path = 'C:\\tools\\bin'",
+    "app-name_2 = \"cfg\" # inline comment",
+    "\"a.b\" = 1",
+    "'spaced key' = true",
+    "zero = 0",
+    "neg = -42",
+    "pos = +1_000_000",
+    "min_i = -9223372036854775808",
+    "max_i = 9223372036854775807",
+    "pi = 3.14",
+    "small = -0.5",
+    "exp = 1.5e2",
+    "big_f = 1_000.25_0",
+    "flag = false",
+    "empty_list = []",
+    "mix = [1, \"two\", 'three', 4.5, true, false,]",
+    "",
+    "[server]",
+    "host = \"127.0.0.1\"",
+    "port = 8080 # port",
+    "",
+    "[server.tls]",
+    "enabled = true",
+    "",
+    "[x.y]",
+    "z = 9",
+    "",
+    "[x]",
+    "w = \"parent\"",
+    "",
+    "[site.\"a.b\"]",
+    "ok = false"
+  ].join("\r\n")
+
+  let v = toml.parse(doc)?
+  print(v.keys().len())
+  print((v.field("title") ?? toml.Toml.Bool(false)).text() ?? "-")
+  print((v.field("path") ?? toml.Toml.Bool(false)).text() ?? "-")
+  print((v.field("app-name_2") ?? toml.Toml.Bool(false)).text() ?? "-")
+  print((v.field("a.b") ?? toml.Toml.Bool(false)).int() ?? -1, (v.field("spaced key") ?? toml.Toml.Int(0)).bool() ?? false)
+  print(
+    (v.field("zero") ?? toml.Toml.Bool(false)).int() ?? -1,
+    (v.field("neg") ?? toml.Toml.Bool(false)).int() ?? -1,
+    (v.field("pos") ?? toml.Toml.Bool(false)).int() ?? -1,
+    (v.field("min_i") ?? toml.Toml.Bool(false)).int() ?? 0,
+    (v.field("max_i") ?? toml.Toml.Bool(false)).int() ?? 0
+  )
+  print(
+    (v.field("pi") ?? toml.Toml.Bool(false)).float() ?? 0.0,
+    (v.field("small") ?? toml.Toml.Bool(false)).float() ?? 0.0,
+    (v.field("exp") ?? toml.Toml.Bool(false)).float() ?? 0.0,
+    (v.field("big_f") ?? toml.Toml.Bool(false)).float() ?? 0.0,
+    (v.field("flag") ?? toml.Toml.Int(0)).bool() ?? true
+  )
+  print((v.field("empty_list") ?? toml.Toml.Bool(false)).items().len())
+  print((v.field("mix") ?? toml.Toml.Bool(false)).items())
+
+  let server = v.field("server") ?? toml.Toml.Bool(false)
+  let tls = server.field("tls") ?? toml.Toml.Bool(false)
+  print(
+    (server.field("host") ?? toml.Toml.Bool(false)).text() ?? "-",
+    (server.field("port") ?? toml.Toml.Bool(false)).int() ?? -1,
+    (tls.field("enabled") ?? toml.Toml.Int(0)).bool() ?? false
+  )
+
+  let x_tbl = v.field("x") ?? toml.Toml.Bool(false)
+  let y_tbl = x_tbl.field("y") ?? toml.Toml.Bool(false)
+  let site = v.field("site") ?? toml.Toml.Bool(false)
+  let ab = site.field("a.b") ?? toml.Toml.Bool(false)
+  print(
+    (x_tbl.field("w") ?? toml.Toml.Bool(false)).text() ?? "-",
+    (y_tbl.field("z") ?? toml.Toml.Bool(false)).int() ?? -1,
+    (ab.field("ok") ?? toml.Toml.Int(0)).bool() ?? true
+  )
+
+  print(
+    v.field("missing"),
+    (v.field("zero") ?? toml.Toml.Bool(false)).text(),
+    (v.field("pi") ?? toml.Toml.Bool(false)).int(),
+    (v.field("zero") ?? toml.Toml.Bool(false)).float()
+  )
+
+  show_err("missing_eq", "key 1")
+  show_err("empty_key", "= 1")
+  show_err("dotted_key", "a.b = 1")
+  show_err("dup_key", "a = 1\na = 2")
+  show_err("dup_table", "[a]\nx = 1\n[a]\ny = 2")
+  show_err("scalar_as_table", "a = 1\n[a]")
+  show_err("table_as_scalar", "[a.b]\nx = 1\n[a]\nb = 2")
+  show_err("subtable_on_scalar", "[a]\nb = 1\n[a.b]")
+  show_err("array_table", "[[items]]")
+  show_err("inline_table", "a = { x = 1 }")
+  show_err("multi_str", "a = \"\"\"hi\"\"\"")
+  show_err("multi_lit", "a = '''hi'''")
+  show_err("multi_arr", "a = [\n1,\n2\n]")
+  show_err("nested_arr", "a = [[1, 2]]")
+  show_err("arr_comment", "a = [1, # c\n2]")
+  show_err("date", "d = 2024-01-15")
+  show_err("time", "t = 12:30:00")
+  show_err("hex_int", "h = 0x10")
+  show_err("inf_val", "x = inf")
+  show_err("neg_nan", "y = -nan")
+  show_err("lead_zero", "n = 01")
+  show_err("bad_dot", "f = 1.")
+  show_err("lead_dot", "f = .5")
+  show_err("bad_under", "n = 1_")
+  show_err("unclosed_str", "s = \"abc")
+  show_err("bad_escape", "s = \"\\q\"")
+  show_err("surrogate", "s = \"\\uD800\"")
+  show_err("extra_text", "a = 1 2")
+  show_err("bare_cr", "a = 1\r")
+  show_err("unclosed_arr", "a = [1, 2")
+  show_err("empty_table", "[]")
+  show_err("int_overflow", "n = 99999999999999999999")
+  show_err("deep_table", "[${"a.".repeat(205)}x]")
+}
+
+test "toml escapes and bad inputs" {
+  let parsed = toml.parse("s = \"a\\b\\t\\n\\f\\r\\\"\\\\\"")?
+  let s = (parsed.field("s") ?? toml.Toml.Bool(false)).text() ?? ""
+  assert s.byte_len() == 8
+  assert s.byte_at(1) == 8
+  assert s.byte_at(2) == 9
+  assert s.byte_at(3) == 10
+  assert s.byte_at(4) == 12
+  assert s.byte_at(5) == 13
+  assert s.byte_at(6) == 34
+  assert s.byte_at(7) == 92
+  assert must_fail("a = 1e999")
+  assert must_fail("a = 0o77")
+  assert must_fail("a = 0b101")
+  assert must_fail("a = \"\\U00110000\"")
+  assert must_fail("a = 'bad\nline'")
+}

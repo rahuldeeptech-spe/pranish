@@ -1,0 +1,11 @@
+struct Point { n: i64 }
+
+fn main() {
+  var p = Point { n: 0 }
+  scope {
+    spawn {
+      p.n = 1
+    }
+  }
+  print(p.n)
+}

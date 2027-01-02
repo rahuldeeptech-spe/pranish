@@ -1,0 +1,35 @@
+import std.cache
+import std.graphql
+
+fn main() {
+  var lru = cache.lru_new(2)
+  lru.set("a", "1", 1000, 500)
+  lru.set("b", "2", 1010, 500)
+  print((lru.get("a", 1020) ?? "") == "1")
+  lru.set("c", "3", 1030, 500)
+  print(lru.get("b", 1040) == .None)
+  print((lru.get("c", 1040) ?? "") == "3")
+  print(lru.get("a", 1600) == .None)
+
+  var tb = cache.bucket_new(2.0, 1.0, 0)
+  print(tb.allow(1.0, 0))
+  print(tb.allow(1.0, 0))
+  print(not tb.allow(1.0, 100))
+  print(tb.allow(1.0, 1200))
+
+  var cb = cache.breaker_new(2, 500)
+  print(cb.allow(0))
+  cb.record_failure(100)
+  cb.record_failure(200)
+  print(cb.state == cache.CB_OPEN and not cb.allow(400))
+  print(cb.allow(800) and cb.state == cache.CB_HALF_OPEN)
+  cb.record_success()
+  print(cb.state == cache.CB_CLOSED)
+
+  let q = "query GetUser { user(id: \"42\", active: true) { id name role } ping }"
+  let doc = graphql.parse(q) ?? graphql.GqlDoc { op: "", name: "", fields: [] }
+  print(doc.op == "query" and doc.name == "GetUser")
+  print(doc.fields.len() == 2 and doc.fields[0].name == "user")
+  print(doc.fields[0].args.len() == 2 and doc.fields[0].args[0].value == "42")
+  print(doc.fields[0].subfields.len() == 3 and doc.fields[1].name == "ping")
+}

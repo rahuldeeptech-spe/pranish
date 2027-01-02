@@ -1,0 +1,17 @@
+__pycache__/
+*.vsix
+target/
+compiler/fuzz/found/
+.DS_Store
+reviews/
+node_modules/
+docs/blueprint/doc.html
+docs/blueprint/package-lock.json
+.venv/
+*.zip
+/Pranish_*.pdf
+._*
+reviews/
+dist/
+pyghidra_mcp_projects/
+*.dSYM/

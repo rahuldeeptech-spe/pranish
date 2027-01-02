@@ -1,0 +1,9 @@
+fn grow(mut xs: [i64]) -> i64 {
+  xs.push(1)
+  return xs.len()
+}
+
+fn main() {
+  var xs = [1]
+  print("${xs} ${grow(mut xs)}")
+}

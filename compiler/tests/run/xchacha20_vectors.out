@@ -1,0 +1,12 @@
+hchacha20_subkey: true
+
+xchacha20_aead_seal: true
+
+xchacha20_aead_open: true
+
+xchacha20_ct_tamper_rejected: true
+
+xchacha20_aad_tamper_rejected: true
+
+xchacha20_roundtrip: true
+

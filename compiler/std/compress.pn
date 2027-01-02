@@ -1,0 +1,686 @@
+import std.sys
+
+const HASH_SIZE: i64 = 32768
+const WINDOW: i64 = 32768
+const MAX_CHAIN: i64 = 64
+const MAX_MATCH: i64 = 258
+const LEN_BASE: [i64] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+const LEN_EXTRA: [i64] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+const DIST_BASE: [i64] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+const DIST_EXTRA: [i64] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+const CLEN_ORDER: [i64] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+pub enum CompressError {
+  InvalidHeader
+  InvalidData
+  ChecksumMismatch
+  UnexpectedEof
+}
+
+struct WBits {
+  buf: i64
+  n: i64
+}
+
+struct Bits {
+  pos: i64
+  stop: i64
+  buf: i64
+  n: i64
+}
+
+struct Huff {
+  counts: [i64]
+  symbols: [i64]
+}
+
+fn fill_i64(n: i64, value: i64) -> [i64] {
+  var out: [i64] = []
+  var i = 0
+  while i < n {
+    out.push(value)
+    i += 1
+  }
+  return out
+}
+
+fn rev_bits(value: i64, nbits: i64) -> i64 {
+  var v = value
+  var out = 0
+  var i = 0
+  while i < nbits {
+    out = (out << 1) | (v & 1)
+    v = v >> 1
+    i += 1
+  }
+  return out
+}
+
+fn put_bits(mut bytes: [u8], mut w: WBits, value: i64, nbits: i64) {
+  var i = 0
+  var v = value
+  while i < nbits {
+    let bit = v & 1
+    w.buf = w.buf | (bit << w.n)
+    w.n += 1
+    v = v >> 1
+    if w.n == 8 {
+      bytes.push(u8.from(w.buf & 255) ?? 0)
+      w.buf = 0
+      w.n = 0
+    }
+    i += 1
+  }
+}
+
+fn flush_bits(mut bytes: [u8], mut w: WBits) {
+  if w.n > 0 {
+    bytes.push(u8.from(w.buf & 255) ?? 0)
+    w.buf = 0
+    w.n = 0
+  }
+}
+
+fn put_fixed_lit(mut bytes: [u8], mut w: WBits, sym: i64) {
+  if sym <= 143 {
+    put_bits(mut bytes, mut w, rev_bits(0x30 + sym, 8), 8)
+  } else if sym <= 255 {
+    put_bits(mut bytes, mut w, rev_bits(0x190 + (sym - 144), 9), 9)
+  } else if sym <= 279 {
+    put_bits(mut bytes, mut w, rev_bits(sym - 256, 7), 7)
+  } else {
+    put_bits(mut bytes, mut w, rev_bits(0xC0 + (sym - 280), 8), 8)
+  }
+}
+
+fn put_fixed_dist(mut bytes: [u8], mut w: WBits, sym: i64) {
+  put_bits(mut bytes, mut w, rev_bits(sym, 5), 5)
+}
+
+fn length_index(length: i64) -> i64 {
+  if length >= 258 { return 28 }
+  var idx = 0
+  while idx < 28 {
+    if LEN_BASE[idx + 1] > length { return idx }
+    idx += 1
+  }
+  return 28
+}
+
+fn distance_index(dist: i64) -> i64 {
+  var idx = 0
+  while idx < 29 {
+    if DIST_BASE[idx + 1] > dist { return idx }
+    idx += 1
+  }
+  return 29
+}
+
+fn put_length(mut bytes: [u8], mut w: WBits, length: i64) {
+  let idx = length_index(length)
+  put_fixed_lit(mut bytes, mut w, 257 + idx)
+  let extra = LEN_EXTRA[idx]
+  if extra > 0 {
+    put_bits(mut bytes, mut w, length - LEN_BASE[idx], extra)
+  }
+}
+
+fn put_distance(mut bytes: [u8], mut w: WBits, dist: i64) {
+  let idx = distance_index(dist)
+  put_fixed_dist(mut bytes, mut w, idx)
+  let extra = DIST_EXTRA[idx]
+  if extra > 0 {
+    put_bits(mut bytes, mut w, dist - DIST_BASE[idx], extra)
+  }
+}
+
+fn hash3(a: i64, b: i64, c: i64) -> i64 {
+  return ((a << 10) ^ (b << 5) ^ c) & (HASH_SIZE - 1)
+}
+
+fn deflate_fixed(data: [u8]) -> [u8] {
+  var bytes: [u8] = []
+  var w = WBits { buf: 0, n: 0 }
+  put_bits(mut bytes, mut w, 1, 1)
+  put_bits(mut bytes, mut w, 1, 2)
+  let n = data.len()
+  if n == 0 {
+    put_fixed_lit(mut bytes, mut w, 256)
+    flush_bits(mut bytes, mut w)
+    return bytes
+  }
+  var head = fill_i64(HASH_SIZE, -1)
+  var prev = fill_i64(n, -1)
+  var i = 0
+  while i < n {
+    var matched = 0
+    var mdist = 0
+    if i + 2 < n {
+      let h = hash3(data[i] as i64, data[i + 1] as i64, data[i + 2] as i64)
+      var chain = head[h]
+      var steps = 0
+      let limit = if i > WINDOW { i - WINDOW } else { 0 }
+      while steps < MAX_CHAIN {
+        if chain < limit or chain >= i { break }
+        var length = 0
+        let maxn = if n - i < MAX_MATCH { n - i } else { MAX_MATCH }
+        while length < maxn {
+          if data[chain + length] != data[i + length] { break }
+          length += 1
+        }
+        if length > matched {
+          matched = length
+          mdist = i - chain
+          if matched >= maxn { break }
+        }
+        chain = prev[chain]
+        steps += 1
+      }
+      prev[i] = head[h]
+      head[h] = i
+    }
+    if matched >= 3 and mdist > 0 {
+      put_length(mut bytes, mut w, matched)
+      put_distance(mut bytes, mut w, mdist)
+      var k = 1
+      while k < matched and i + k + 2 < n {
+        let h2 = hash3(data[i + k] as i64, data[i + k + 1] as i64, data[i + k + 2] as i64)
+        prev[i + k] = head[h2]
+        head[h2] = i + k
+        k += 1
+      }
+      i += matched
+    } else {
+      put_fixed_lit(mut bytes, mut w, data[i] as i64)
+      i += 1
+    }
+  }
+  put_fixed_lit(mut bytes, mut w, 256)
+  flush_bits(mut bytes, mut w)
+  return bytes
+}
+
+fn deflate_stored(data: [u8]) -> [u8] {
+  let n = data.len()
+  if n == 0 {
+    let block: [u8] = [1, 0, 0, 255, 255]
+    return block
+  }
+  var out: [u8] = []
+  var i = 0
+  while i < n {
+    let left = n - i
+    let chunk = if left > 65535 { 65535 } else { left }
+    let last = if i + chunk >= n { 1 } else { 0 }
+    out.push(u8.from(last) ?? 0)
+    out.push(u8.from(chunk & 255) ?? 0)
+    out.push(u8.from((chunk >> 8) & 255) ?? 0)
+    let nlen = chunk ^ 65535
+    out.push(u8.from(nlen & 255) ?? 0)
+    out.push(u8.from((nlen >> 8) & 255) ?? 0)
+    var k = 0
+    while k < chunk {
+      out.push(data[i + k])
+      k += 1
+    }
+    i += chunk
+  }
+  return out
+}
+
+pub fn crc32(data: [u8]) -> u32 {
+  var crc: u64 = 0xFFFFFFFF
+  for b in data {
+    crc = crc ^ (b as u64)
+    var k = 0
+    while k < 8 {
+      if (crc & 1) == 1 {
+        crc = (crc >> 1) ^ 0xEDB88320
+      } else {
+        crc = crc >> 1
+      }
+      k += 1
+    }
+  }
+  crc = crc ^ 0xFFFFFFFF
+  return u32.from(crc) ?? 0
+}
+
+pub fn adler32(data: [u8]) -> u32 {
+  var s1: u64 = 1
+  var s2: u64 = 0
+  for b in data {
+    s1 = (s1 + (b as u64)) % 65521
+    s2 = (s2 + s1) % 65521
+  }
+  return u32.from((s2 << 16) | s1) ?? 0
+}
+
+pub fn deflate_raw(data: [u8]) -> [u8] {
+  let coded = deflate_fixed(data)
+  let stored = deflate_stored(data)
+  if coded.len() < stored.len() { return coded }
+  return stored
+}
+
+fn read_bits(mut b: Bits, data: [u8], nbits: i64) -> i64 fails CompressError {
+  if nbits == 0 { return 0 }
+  if nbits < 0 or nbits > 16 { fail .InvalidData }
+  while b.n < nbits {
+    if b.pos >= b.stop or b.pos < 0 { fail .UnexpectedEof }
+    let byte = data[b.pos] as i64
+    b.buf = b.buf | (byte << b.n)
+    b.n += 8
+    b.pos += 1
+  }
+  let mask = (1 << nbits) - 1
+  let v = b.buf & mask
+  b.buf = b.buf >> nbits
+  b.n -= nbits
+  return v
+}
+
+fn align_byte(mut b: Bits, data: [u8]) fails CompressError {
+  let extra = b.n % 8
+  if extra != 0 {
+    let dropped = read_bits(mut b, data, extra)?
+    if dropped < 0 { fail .InvalidData }
+  }
+}
+
+fn build_huff(lengths: [i64]) -> Huff fails CompressError {
+  var counts = fill_i64(16, 0)
+  var i = 0
+  while i < lengths.len() {
+    let n = lengths[i]
+    if n < 0 or n > 15 { fail .InvalidData }
+    if n > 0 {
+      counts[n] = counts[n] + 1
+    }
+    i += 1
+  }
+  var left = 1
+  var bits = 1
+  while bits <= 15 {
+    left = (left * 2) - counts[bits]
+    if left < 0 { fail .InvalidData }
+    bits += 1
+  }
+  var symbols: [i64] = []
+  var length = 1
+  while length <= 15 {
+    var s = 0
+    while s < lengths.len() {
+      if lengths[s] == length {
+        symbols.push(s)
+      }
+      s += 1
+    }
+    length += 1
+  }
+  return Huff { counts: counts, symbols: symbols }
+}
+
+fn decode_sym(mut b: Bits, data: [u8], h: Huff) -> i64 fails CompressError {
+  var code = 0
+  var first = 0
+  var index = 0
+  var length = 1
+  while length <= 15 {
+    let bit = read_bits(mut b, data, 1)?
+    code = (code << 1) | bit
+    let count = h.counts[length]
+    if code < first + count {
+      return h.symbols[index + (code - first)]
+    }
+    index += count
+    first = (first + count) << 1
+    length += 1
+  }
+  fail .InvalidData
+}
+
+fn copy_match(mut out: [u8], dist: i64, length: i64) fails CompressError {
+  if dist <= 0 or dist > out.len() or length < 0 { fail .InvalidData }
+  var c = 0
+  while c < length {
+    let idx = out.len() - dist
+    let byte = out[idx]
+    out.push(byte)
+    c += 1
+  }
+}
+
+fn inflate_stored(mut b: Bits, data: [u8], mut out: [u8]) fails CompressError {
+  align_byte(mut b, data)?
+  if b.pos + 4 > b.stop { fail .UnexpectedEof }
+  let ln = (data[b.pos] as i64) | ((data[b.pos + 1] as i64) << 8)
+  let nl = (data[b.pos + 2] as i64) | ((data[b.pos + 3] as i64) << 8)
+  b.pos += 4
+  if nl != (ln ^ 65535) { fail .InvalidData }
+  if b.pos + ln > b.stop { fail .UnexpectedEof }
+  var k = 0
+  while k < ln {
+    out.push(data[b.pos])
+    b.pos += 1
+    k += 1
+  }
+}
+
+fn fixed_lit_lengths() -> [i64] {
+  var lens: [i64] = []
+  var s = 0
+  while s < 288 {
+    if s <= 143 {
+      lens.push(8)
+    } else if s <= 255 {
+      lens.push(9)
+    } else if s <= 279 {
+      lens.push(7)
+    } else {
+      lens.push(8)
+    }
+    s += 1
+  }
+  return lens
+}
+
+fn fixed_dist_lengths() -> [i64] {
+  return fill_i64(32, 5)
+}
+
+fn inflate_codes(mut b: Bits, data: [u8], mut out: [u8], lit: Huff, dist: Huff) fails CompressError {
+  while true {
+    let sym = decode_sym(mut b, data, lit)?
+    if sym < 256 {
+      out.push(u8.from(sym) ?? 0)
+    } else if sym == 256 {
+      return
+    } else if sym <= 285 {
+      let li = sym - 257
+      if li < 0 or li > 28 { fail .InvalidData }
+      var length = LEN_BASE[li]
+      let extra = LEN_EXTRA[li]
+      if extra > 0 {
+        length += read_bits(mut b, data, extra)?
+      }
+      let ds = decode_sym(mut b, data, dist)?
+      if ds < 0 or ds > 29 { fail .InvalidData }
+      var away = DIST_BASE[ds]
+      let db = DIST_EXTRA[ds]
+      if db > 0 {
+        away += read_bits(mut b, data, db)?
+      }
+      copy_match(mut out, away, length)?
+    } else {
+      fail .InvalidData
+    }
+  }
+}
+
+fn inflate_fixed(mut b: Bits, data: [u8], mut out: [u8]) fails CompressError {
+  let lit = build_huff(fixed_lit_lengths())?
+  let dist = build_huff(fixed_dist_lengths())?
+  inflate_codes(mut b, data, mut out, lit, dist)?
+}
+
+fn push_many(mut lens: [i64], value: i64, rep: i64) {
+  var r = 0
+  while r < rep {
+    lens.push(value)
+    r += 1
+  }
+}
+
+fn inflate_dynamic(mut b: Bits, data: [u8], mut out: [u8]) fails CompressError {
+  let hlit = read_bits(mut b, data, 5)? + 257
+  let hdist = read_bits(mut b, data, 5)? + 1
+  let hclen = read_bits(mut b, data, 4)? + 4
+  var cl_len = fill_i64(19, 0)
+  var c = 0
+  while c < hclen {
+    let slot = CLEN_ORDER[c]
+    let n = read_bits(mut b, data, 3)?
+    cl_len[slot] = n
+    c += 1
+  }
+  let cl = build_huff(cl_len)?
+  let total = hlit + hdist
+  var lens: [i64] = []
+  while lens.len() < total {
+    let sym = decode_sym(mut b, data, cl)?
+    if sym < 16 {
+      lens.push(sym)
+    } else if sym == 16 {
+      if lens.is_empty() { fail .InvalidData }
+      let prev = lens[lens.len() - 1]
+      let rep = 3 + read_bits(mut b, data, 2)?
+      push_many(mut lens, prev, rep)
+    } else if sym == 17 {
+      let rep = 3 + read_bits(mut b, data, 3)?
+      push_many(mut lens, 0, rep)
+    } else if sym == 18 {
+      let rep = 11 + read_bits(mut b, data, 7)?
+      push_many(mut lens, 0, rep)
+    } else {
+      fail .InvalidData
+    }
+    if lens.len() > total { fail .InvalidData }
+  }
+  if hlit < 257 or lens[256] == 0 { fail .InvalidData }
+  var lit_len: [i64] = []
+  var dist_len: [i64] = []
+  var i = 0
+  while i < hlit {
+    lit_len.push(lens[i])
+    i += 1
+  }
+  while i < lens.len() {
+    dist_len.push(lens[i])
+    i += 1
+  }
+  let lit = build_huff(lit_len)?
+  let dist = build_huff(dist_len)?
+  inflate_codes(mut b, data, mut out, lit, dist)?
+}
+
+fn inflate_range(data: [u8], begin: i64, stop: i64) -> [u8] fails CompressError {
+  if begin < 0 or stop > data.len() or begin > stop { fail .UnexpectedEof }
+  var b = Bits { pos: begin, stop: stop, buf: 0, n: 0 }
+  var out: [u8] = []
+  while true {
+    let bfinal = read_bits(mut b, data, 1)?
+    let btype = read_bits(mut b, data, 2)?
+    if btype == 0 {
+      inflate_stored(mut b, data, mut out)?
+    } else if btype == 1 {
+      inflate_fixed(mut b, data, mut out)?
+    } else if btype == 2 {
+      inflate_dynamic(mut b, data, mut out)?
+    } else {
+      fail .InvalidData
+    }
+    if bfinal == 1 { break }
+  }
+  if b.pos != b.stop { fail .InvalidData }
+  return out
+}
+
+pub fn inflate_raw(data: [u8]) -> [u8] fails CompressError {
+  return inflate_range(data, 0, data.len())?
+}
+
+fn push_u32_le(mut out: [u8], v: u32) {
+  let n = v as i64
+  out.push(u8.from(n & 255) ?? 0)
+  out.push(u8.from((n >> 8) & 255) ?? 0)
+  out.push(u8.from((n >> 16) & 255) ?? 0)
+  out.push(u8.from((n >> 24) & 255) ?? 0)
+}
+
+fn push_u32_be(mut out: [u8], v: u32) {
+  let n = v as i64
+  out.push(u8.from((n >> 24) & 255) ?? 0)
+  out.push(u8.from((n >> 16) & 255) ?? 0)
+  out.push(u8.from((n >> 8) & 255) ?? 0)
+  out.push(u8.from(n & 255) ?? 0)
+}
+
+fn read_u32_le(data: [u8], at: i64) -> u32 fails CompressError {
+  if at < 0 or at + 4 > data.len() { fail .UnexpectedEof }
+  let b0 = data[at] as i64
+  let b1 = data[at + 1] as i64
+  let b2 = data[at + 2] as i64
+  let b3 = data[at + 3] as i64
+  return u32.from(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) ?? 0
+}
+
+fn read_u32_be(data: [u8], at: i64) -> u32 fails CompressError {
+  if at < 0 or at + 4 > data.len() { fail .UnexpectedEof }
+  let b0 = data[at] as i64
+  let b1 = data[at + 1] as i64
+  let b2 = data[at + 2] as i64
+  let b3 = data[at + 3] as i64
+  return u32.from((b0 << 24) | (b1 << 16) | (b2 << 8) | b3) ?? 0
+}
+
+fn append_bytes(mut out: [u8], extra: [u8]) {
+  for b in extra {
+    out.push(b)
+  }
+}
+
+fn u32_size(n: i64) -> u32 {
+  return u32.from(n & 0xFFFFFFFF) ?? 0
+}
+
+pub fn zlib_compress(data: [u8]) -> [u8] {
+  var out: [u8] = [0x78, 0x9c]
+  append_bytes(mut out, deflate_raw(data))
+  push_u32_be(mut out, adler32(data))
+  return out
+}
+
+pub fn zlib_decompress(data: [u8]) -> [u8] fails CompressError {
+  if data.len() < 8 { fail .UnexpectedEof }
+  let cmf = data[0] as i64
+  let flg = data[1] as i64
+  if (cmf & 15) != 8 { fail .InvalidHeader }
+  if (cmf >> 4) > 7 { fail .InvalidHeader }
+  if ((cmf * 256) + flg) % 31 != 0 { fail .InvalidHeader }
+  if (flg & 32) != 0 { fail .InvalidHeader }
+  let body_end = data.len() - 4
+  let out = inflate_range(data, 2, body_end)?
+  let got = read_u32_be(data, body_end)?
+  if got != adler32(out) { fail .ChecksumMismatch }
+  return out
+}
+
+fn skip_zero(data: [u8], at: i64) -> i64 fails CompressError {
+  var i = at
+  while i < data.len() {
+    if data[i] == 0 { return i + 1 }
+    i += 1
+  }
+  fail .UnexpectedEof
+}
+
+fn crc_prefix(data: [u8], n: i64) -> u32 {
+  var tmp: [u8] = []
+  var i = 0
+  while i < n and i < data.len() {
+    tmp.push(data[i])
+    i += 1
+  }
+  return crc32(tmp)
+}
+
+pub fn gzip_compress(data: [u8]) -> [u8] {
+  var out: [u8] = [0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff]
+  append_bytes(mut out, deflate_raw(data))
+  push_u32_le(mut out, crc32(data))
+  push_u32_le(mut out, u32_size(data.len()))
+  return out
+}
+
+pub fn gzip_decompress(data: [u8]) -> [u8] fails CompressError {
+  if data.len() < 10 { fail .UnexpectedEof }
+  if data[0] != 0x1f or data[1] != 0x8b or data[2] != 8 { fail .InvalidHeader }
+  let flg = data[3] as i64
+  if (flg & 0xE0) != 0 { fail .InvalidHeader }
+  var i = 10
+  if (flg & 4) != 0 {
+    if i + 2 > data.len() { fail .UnexpectedEof }
+    let xlen = (data[i] as i64) | ((data[i + 1] as i64) << 8)
+    if xlen < 0 or i + 2 + xlen > data.len() { fail .UnexpectedEof }
+    i += 2 + xlen
+  }
+  if (flg & 8) != 0 {
+    i = skip_zero(data, i)?
+  }
+  if (flg & 16) != 0 {
+    i = skip_zero(data, i)?
+  }
+  if (flg & 2) != 0 {
+    if i + 2 > data.len() { fail .UnexpectedEof }
+    let want = (data[i] as i64) | ((data[i + 1] as i64) << 8)
+    let got = (crc_prefix(data, i) as i64) & 65535
+    if got != want { fail .ChecksumMismatch }
+    i += 2
+  }
+  if i + 8 > data.len() { fail .UnexpectedEof }
+  let body_end = data.len() - 8
+  if body_end < i { fail .UnexpectedEof }
+  let out = inflate_range(data, i, body_end)?
+  let crc = read_u32_le(data, body_end)?
+  let isize = read_u32_le(data, body_end + 4)?
+  if crc != crc32(out) { fail .ChecksumMismatch }
+  if isize != u32_size(out.len()) { fail .ChecksumMismatch }
+  return out
+}
+
+pub fn str_bytes(text: str) -> [u8] {
+  var out: [u8] = []
+  for i in 0..text.byte_len() {
+    out.push(text.byte_at(i))
+  }
+  return out
+}
+
+pub fn gzip_compress_str(text: str) -> [u8] {
+  return gzip_compress(str_bytes(text))
+}
+
+pub fn gzip_decompress_str(data: [u8]) -> str fails CompressError {
+  let raw = gzip_decompress(data)?
+  let text = sys.bytes_to_str(raw) catch _e {
+    fail .InvalidData
+  }
+  return text
+}
+
+pub fn zlib_compress_str(text: str) -> [u8] {
+  return zlib_compress(str_bytes(text))
+}
+
+pub fn zlib_decompress_str(data: [u8]) -> str fails CompressError {
+  let raw = zlib_decompress(data)?
+  let text = sys.bytes_to_str(raw) catch _e {
+    fail .InvalidData
+  }
+  return text
+}
+pub fn is_valid_raw(data: [u8]) -> bool {
+  let _r = inflate_raw(data) catch _e { return false }
+  return true
+}
+
+pub fn is_valid_zlib(data: [u8]) -> bool {
+  let _r = zlib_decompress(data) catch _e { return false }
+  return true
+}
+
+pub fn is_valid_gzip(data: [u8]) -> bool {
+  let _r = gzip_decompress(data) catch _e { return false }
+  return true
+}

@@ -1,0 +1,5 @@
+fn main() {
+  let xs = [1]
+  let i = -1
+  print(xs[i])
+}

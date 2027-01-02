@@ -1,0 +1,48 @@
+import std.env
+import std.fs
+
+const FILE: str = "todo.txt"
+
+fn load() -> [str] fails IoError {
+  if not fs.exists(FILE) {
+    return []
+  }
+  return fs.read_text(FILE)?.lines()
+}
+
+fn save(items: [str]) fails IoError {
+  let text = items.join("\n")
+  fs.write_text(FILE, "${text}\n")?
+}
+
+fn show(items: [str]) {
+  if items.is_empty() {
+    print("Nothing to do.")
+  }
+  for i in 0..items.len() {
+    print("${i + 1}. ${items[i]}")
+  }
+}
+
+fn main() fails {
+  let args = env.args()
+  var items = load()?
+  match args.get(0) ?? "list" {
+    "add" if args.len() > 1 => items.push(args[1])
+    "done" if args.len() > 1 => {
+      let n = i64.parse(args[1])?
+      if n < 1 or n > items.len() {
+        print("There is no item ${n}.")
+        return
+      }
+      print("Done:", items.remove(n - 1))
+    }
+    "list" => {}
+    _ => {
+      print("Use: add TEXT, done NUMBER, or list")
+      return
+    }
+  }
+  save(items)?
+  show(items)
+}

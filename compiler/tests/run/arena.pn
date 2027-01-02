@@ -1,0 +1,105 @@
+struct Node { name: str, next: Handle<Node>? }
+
+enum Bad { Oops }
+
+fn build_graph() {
+  arena nodes {
+    let a = nodes.add(Node { name: "a", next: .None })
+    let b = nodes.add(Node { name: "b", next: a })
+    nodes[a].next = b
+    print(nodes[b].name)
+    let first = nodes[a].next ?? a
+    let second = nodes[first].next ?? b
+    print(nodes[first].name, nodes[second].name, nodes.len())
+  }
+}
+
+fn add_node(mut nodes: Arena<Node>, name: str, next: Handle<Node>?) -> Handle<Node> {
+  return nodes.add(Node { name: name, next: next })
+}
+
+fn read_name(nodes: Arena<Node>, h: Handle<Node>) -> str {
+  return nodes[h].name
+}
+
+fn early_return(ok: bool) -> str fails Bad {
+  arena items {
+    let a = items.add("keep ${1}")
+    let b = items.add("drop ${2}")
+    if not ok {
+      fail Bad.Oops
+    }
+    if items.len() == 2 {
+      return "${items[a]} ${items[b]}"
+    }
+    return "never"
+  }
+}
+
+fn try_helper(fail_it: bool) -> str fails Bad {
+  if fail_it { fail Bad.Oops }
+  return "ok"
+}
+
+fn early_try(fail_it: bool) -> str fails Bad {
+  arena items {
+    let h = items.add("held ${9}")
+    let tag = try_helper(fail_it)?
+    return "${items[h]} ${tag}"
+  }
+}
+
+fn show_first<T>(take a: T, take b: T) {
+  arena box {
+    let ha = box.add(take a)
+    let _hb = box.add(take b)
+    print(box[ha], box.len())
+  }
+}
+
+fn main() {
+  build_graph()
+
+  arena nodes {
+    let x = add_node(mut nodes, "x", .None)
+    let y = add_node(mut nodes, "y", x)
+    var hs: [Handle<Node>] = [x, y]
+    hs.push(nodes.add(Node { name: "z", next: y }))
+    nodes[x].name = "x2"
+    nodes[y] = Node { name: "y2", next: hs[2] }
+    print(read_name(nodes, hs[0]), read_name(nodes, hs[1]), hs[0] == x, hs[0] == y, nodes.len())
+  }
+
+  print(early_return(true) ?? "err", early_return(false) ?? "err")
+  print(early_try(false) ?? "err", early_try(true) ?? "err")
+
+  var out: [str] = []
+  var i = 0
+  while i < 5 {
+    i += 1
+    arena tmp {
+      let h = tmp.add("step-${i}")
+      if i == 2 { continue }
+      if i == 4 { break }
+      out.push(tmp[h])
+    }
+  }
+  print(out)
+
+  arena outer {
+    let h1 = outer.add(10)
+    arena inner {
+      let h2 = inner.add(20)
+      print(outer[h1] + inner[h2], outer.len(), inner.len())
+    }
+    print(outer[h1])
+  }
+
+  arena empty {
+    print(empty.len())
+  }
+
+  let l1 = [1, 2]
+  let l2 = [3, 4]
+  show_first(take l1, take l2)
+}

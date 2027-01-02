@@ -1,0 +1,8 @@
+fn main() {
+  let s = "naïve नमस्ते"
+  print(s.find("नम"), s.find("zz"), s.slice(0, 2), s.byte_at(0), s.byte_len())
+  print(s.slice(7, s.byte_len()), s.slice(4, 4).is_empty())
+  var t = ""
+  for i in 0..1000 { t = "${t}${i % 10}" }
+  print(t.len(), t.slice(990, 1000))
+}

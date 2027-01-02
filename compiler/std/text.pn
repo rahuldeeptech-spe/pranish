@@ -1,0 +1,146 @@
+fn repeat_chars(fill: str, n: i64) -> str {
+  if n <= 0 or fill.is_empty() { return "" }
+  let parts = fill.chars()
+  var out = ""
+  var i = 0
+  while i < n {
+    out = "${out}${parts[i % parts.len()]}"
+    i += 1
+  }
+  return out
+}
+
+pub fn pad_left(text: str, width: i64, fill: str) -> str {
+  if width <= text.len() or fill.is_empty() { return text }
+  let extra = repeat_chars(fill, width - text.len())
+  return "${extra}${text}"
+}
+
+pub fn pad_right(text: str, width: i64, fill: str) -> str {
+  if width <= text.len() or fill.is_empty() { return text }
+  let extra = repeat_chars(fill, width - text.len())
+  return "${text}${extra}"
+}
+
+pub fn center(text: str, width: i64, fill: str) -> str {
+  if width <= text.len() or fill.is_empty() { return text }
+  let need = width - text.len()
+  let left = need / 2
+  let right = need - left
+  let a = repeat_chars(fill, left)
+  let b = repeat_chars(fill, right)
+  return "${a}${text}${b}"
+}
+
+pub fn count(text: str, part: str) -> i64 {
+  if part.is_empty() { return 0 }
+  var n = 0
+  var rest = text
+  while rest.contains(part) {
+    let at = rest.find(part) ?? 0
+    rest = rest.slice(at + part.byte_len(), rest.byte_len())
+    n += 1
+  }
+  return n
+}
+
+fn digit(c: str) -> bool {
+  return "0123456789٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹०१२३४५६७८९０１２３４５６７８９".contains(c)
+}
+
+pub fn is_digit(text: str) -> bool {
+  if text.is_empty() { return false }
+  for c in text.chars() {
+    if not digit(c) { return false }
+  }
+  return true
+}
+
+fn space(c: str) -> bool {
+  if c.byte_len() != 1 { return false }
+  let b = c.byte_at(0)
+  return b == 32 or (b >= 9 and b <= 13)
+}
+
+pub fn words(text: str) -> [str] {
+  var out: [str] = []
+  var cur = ""
+  for c in text.chars() {
+    if space(c) {
+      if not cur.is_empty() {
+        out.push(cur)
+        cur = ""
+      }
+    } else {
+      cur = "${cur}${c}"
+    }
+  }
+  if not cur.is_empty() { out.push(cur) }
+  return out
+}
+
+fn cap(word: str) -> str {
+  if word.is_empty() { return "" }
+  let cs = word.chars()
+  var out = cs[0].upper()
+  var i = 1
+  while i < cs.len() {
+    out = "${out}${cs[i].lower()}"
+    i += 1
+  }
+  return out
+}
+
+pub fn title(text: str) -> str {
+  var parts: [str] = []
+  for w in words(text) { parts.push(cap(w)) }
+  return parts.join(" ")
+}
+
+pub fn repeat(text: str, n: i64) -> str {
+  if n <= 0 or text.is_empty() { return "" }
+  var out = ""
+  var i = 0
+  while i < n {
+    out = "${out}${text}"
+    i += 1
+  }
+  return out
+}
+
+pub fn is_blank(text: str) -> bool {
+  for c in text.chars() {
+    if not space(c) { return false }
+  }
+  return true
+}
+
+pub fn is_ascii(text: str) -> bool {
+  for c in text.chars() {
+    if c.byte_len() != 1 { return false }
+  }
+  return true
+}
+
+pub fn reverse(text: str) -> str {
+  let cs = text.chars()
+  var out = ""
+  var i = cs.len() - 1
+  while i >= 0 {
+    out = "${out}${cs[i]}"
+    i -= 1
+  }
+  return out
+}
+
+pub fn capitalize(text: str) -> str {
+  if text.is_empty() { return "" }
+  let cs = text.chars()
+  var out = cs[0].upper()
+  var i = 1
+  while i < cs.len() {
+    out = "${out}${cs[i].lower()}"
+    i += 1
+  }
+  return out
+}

@@ -1,0 +1,18 @@
+extern "C" {
+  header "stdlib.h"
+  fn abs(x: i32) -> i32
+}
+
+fn size(x: i32) -> i32 needs Ffi {
+  var r: i32 = 0
+  unsafe { r = abs(x) }
+  return r
+}
+
+fn open_size(x: i32) -> i32 {
+  unsafe { return abs(x) }
+}
+
+fn main() {
+  print("${size(-3)} ${open_size(-4)}")
+}

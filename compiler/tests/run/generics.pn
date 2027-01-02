@@ -1,0 +1,104 @@
+struct Pair<A, B> { left: A, right: B }
+
+struct Stack<T> { items: [T] }
+
+enum Tree<T> {
+  Leaf
+  Node(T, [Tree<T>])
+}
+
+impl Stack<T> {
+  fn new() -> Stack<T> { return Stack { items: [] } }
+  fn push(mut self, take x: T) { self.items.push(take x) }
+  fn pop(mut self) -> T? { return self.items.pop() }
+  fn len(self) -> i64 { return self.items.len() }
+}
+
+fn largest<T: Ord + Clone>(items: [T]) -> T? {
+  if items.is_empty() { return .None }
+  var best = items[0].clone()
+  for x in items { if x > best { best = x.clone() } }
+  return best
+}
+
+fn keep<T>(take x: T) -> T { return x }
+
+fn twice<T>(x: T) -> [T] { return [x.clone(), x.clone()] }
+
+fn both<T>(x: T) -> [[T]] { return twice(twice(x)) }
+
+fn pair_of<A, B>(a: A, b: B) -> Pair<A, B> {
+  return Pair { left: a.clone(), right: b.clone() }
+}
+
+fn flip<A, B>(p: Pair<A, B>) -> Pair<B, A> {
+  return Pair { left: p.right.clone(), right: p.left.clone() }
+}
+
+fn count<T>(t: Tree<T>) -> i64 {
+  return match t {
+    .Leaf => 0
+    .Node(_, kids) => {
+      var n = 1
+      for k in kids { n += count(k) }
+      return n
+    }
+  }
+}
+
+fn size<T>(t: Tree<T>) -> i64 {
+  var n = 0
+  match t {
+    .Leaf => {}
+    .Node(_, kids) => {
+      n = 1
+      for k in kids { n += size(k) }
+    }
+  }
+  return n
+}
+
+fn same<T>(a: T, b: T) -> bool { return a == b }
+
+fn tally<K: Key + Ord>(items: [K]) -> [str] {
+  var seen: Map<K, i64> = Map.new()
+  for x in items { seen.set(x.clone(), (seen.get(x.clone()) ?? 0) + 1) }
+  var keys = seen.keys()
+  keys.sort()
+  var out: [str] = []
+  for k in keys { out.push("${k}=${seen.get(k.clone()) ?? 0}") }
+  return out
+}
+
+fn main() {
+  print(tally(["b", "a", "b"]), tally([2, 2]))
+  print(largest([3, 9, 2]), largest(["pear", "apple"]), largest([1.5, 0.5]))
+  let empty: [i64] = []
+  print(largest(empty) ?? -1)
+
+  var numbers: Stack<i64> = Stack.new()
+  numbers.push(1)
+  numbers.push(2)
+  print(numbers.pop() ?? 0, numbers.len())
+
+  var names = Stack { items: ["a"] }
+  names.push("b")
+  var lists: Stack<[i64]> = Stack.new()
+  let one = [1]
+  lists.push(take one)
+  lists.push([2, 3])
+  print(names, lists.pop())
+
+  var kept = [5]
+  kept = keep(take kept)
+  print(kept, keep(7), keep("x"))
+  print(both(4), twice([1]))
+
+  let p = pair_of(1, "one")
+  print(p, flip(p), p.left + 1)
+
+  let leaf: Tree<str> = .Leaf
+  let tree = Tree.Node("root", [leaf.clone(), Tree.Node("kid", [])])
+  print(size(tree), tree)
+  print(same(p, pair_of(1, "one")), same([1], [2]))
+}

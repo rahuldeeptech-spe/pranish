@@ -1,0 +1,1054 @@
+import std.compress
+import std.net
+import std.sys
+import std.tls
+
+pub struct Server {
+  id: i64
+  pub port: i64
+}
+
+pub struct Request {
+  id: i64
+  pub method: str
+  pub path: str
+  pub query: Map<str, str>
+  pub headers: Map<str, str>
+  pub body: str
+}
+
+pub fn listen(host: str, port: i64) -> Server fails IoError {
+  let id = sys.serve(host, port)?
+  return Server { id: id, port: sys.local_port(id) }
+}
+
+pub fn listen_free(host: str, preferred: i64) -> Server fails IoError {
+  if preferred > 0 {
+    for port in preferred..preferred + 20 {
+      let server = listen(host, port) catch _busy {
+        continue
+      }
+      return server
+    }
+  }
+  return listen(host, 0)?
+}
+
+impl Server {
+  pub fn close(self) {
+    sys.close(self.id)
+  }
+}
+
+pub fn pairs(text: str) -> Map<str, str> {
+  var all: Map<str, str> = Map.new()
+  for part in text.split("&") {
+    if part.is_empty() { continue }
+    let at = part.find("=") ?? part.byte_len()
+    let value = if_after(part, at + 1)
+    all.set(sys.url_decode(part.slice(0, at), true), sys.url_decode(value, true))
+  }
+  return all
+}
+
+fn if_after(text: str, at: i64) -> str {
+  if at >= text.byte_len() { return "" }
+  return text.slice(at, text.byte_len())
+}
+
+fn parse_target(target: str) -> (str, Map<str, str>) {
+  let at = target.find("?") ?? target.byte_len()
+  let path = sys.url_decode(target.slice(0, at), false)
+  let query = pairs(if_after(target, at + 1))
+  return (path, query)
+}
+
+pub fn request(method: str, target: str, headers: Map<str, str>, body: str) -> Request {
+  let (path, query) = parse_target(target)
+  var clean: Map<str, str> = Map.new()
+  for k in headers.keys() {
+    let low = k.lower()
+    let val = headers[k].trim()
+    if low == "cookie" and clean.has(low) {
+      let old = clean.get(low) ?? ""
+      clean.set(low, "${old}; ${val}")
+    } else {
+      clean.set(low, val)
+    }
+  }
+  return Request {
+    id: -1
+    method: method
+    path: path
+    query: query
+    headers: clean
+    body: body
+  }
+}
+
+impl Server {
+  pub fn next(self) -> Request fails IoError {
+    let p = sys.accept(self.id)?
+    let (path, query) = parse_target(p[2])
+    var headers: Map<str, str> = Map.new()
+    for line in p[3].split("\r\n") {
+      let colon = line.find(":") ?? 0
+      if colon > 0 {
+        let name = line.slice(0, colon).lower()
+        let value = if_after(line, colon + 1).trim()
+        if name == "host" and headers.has(name) {
+          headers.set(name, "")
+        } else if name == "cookie" and headers.has(name) {
+          let old = headers.get(name) ?? ""
+          headers.set(name, "${old}; ${value}")
+        } else {
+          headers.set(name, value)
+        }
+      }
+    }
+    return Request {
+      id: i64.parse(p[0]) ?? -1
+      method: p[1]
+      path: path
+      query: query
+      headers: headers
+      body: p[4]
+    }
+  }
+}
+
+fn reason(status: i64) -> str {
+  return match status {
+    200 => "OK"
+    201 => "Created"
+    204 => "No Content"
+    303 => "See Other"
+    400 => "Bad Request"
+    401 => "Unauthorized"
+    403 => "Forbidden"
+    404 => "Not Found"
+    405 => "Method Not Allowed"
+    426 => "Upgrade Required"
+    500 => "Internal Server Error"
+    _ => "Status"
+  }
+}
+
+pub fn one_line(text: str) -> str {
+  return text.replace("\r", " ").replace("\n", " ")
+}
+
+pub fn valid_header_name(name: str) -> bool {
+  if name.is_empty() { return false }
+  for i in 0..name.byte_len() {
+    let b = name.byte_at(i)
+    let alpha = (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+    let digit = b >= 48 and b <= 57
+    let dash = b == 45 or b == 95
+    if not alpha and not digit and not dash { return false }
+  }
+  return true
+}
+
+fn format_headers(extra: [(str, str)], skip_location: bool) -> str {
+  var out = ""
+  for pair in extra {
+    let name = pair.0.trim()
+    if not valid_header_name(name) { continue }
+    let low = name.lower()
+    if low == "content-length" or low == "connection" or low == "transfer-encoding" { continue }
+    if not skip_location and (low == "content-type" or low == "x-content-type-options") { continue }
+    if skip_location and low == "location" { continue }
+    out = "${out}${name}: ${one_line(pair.1)}\r\n"
+  }
+  return out
+}
+
+impl Request {
+  pub fn header(self, name: str) -> str? {
+    return self.headers.get(name.lower())
+  }
+
+  pub fn form(self) -> Map<str, str> {
+    return pairs(self.body)
+  }
+
+  pub fn reply_with(self, status: i64, kind: str, extra: [(str, str)], body: str) {
+    let extra_head = format_headers(extra, false)
+    let head = "HTTP/1.1 ${status} ${reason(status)}\r\nContent-Type: ${one_line(kind)}\r\n${extra_head}Content-Length: ${body.byte_len()}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
+    if self.method == "HEAD" {
+      sys.reply(self.id, head, "")
+    } else {
+      sys.reply(self.id, head, body)
+    }
+  }
+
+  pub fn reply(self, status: i64, kind: str, body: str) {
+    self.reply_with(status, kind, [], body)
+  }
+
+  pub fn html(self, status: i64, body: str) {
+    self.reply(status, "text/html; charset=utf-8", body)
+  }
+
+  pub fn text(self, status: i64, body: str) {
+    self.reply(status, "text/plain; charset=utf-8", body)
+  }
+
+  pub fn json(self, status: i64, body: str) {
+    self.reply(status, "application/json", body)
+  }
+
+  pub fn redirect_with(self, to: str, extra: [(str, str)]) {
+    let extra_head = format_headers(extra, true)
+    sys.reply(self.id, "HTTP/1.1 303 See Other\r\nLocation: ${one_line(to)}\r\n${extra_head}Content-Length: 0\r\nConnection: close\r\n\r\n", "")
+  }
+
+  pub fn redirect(self, to: str) {
+    self.redirect_with(to, [])
+  }
+
+  pub fn accepts_gzip(self) -> bool {
+    return accepts_gzip(self.headers)
+  }
+
+  pub fn upgrade(self, head: str) -> i64 fails IoError {
+    return sys.upgrade(self.id, head)?
+  }
+}
+
+pub fn escape(text: str) -> str {
+  return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+pub enum HttpError {
+  Io(str)
+  Tls(str)
+  Compress(str)
+  Protocol(str)
+  Invalid(str)
+}
+
+pub struct HttpResponse {
+  pub status: i64
+  pub reason: str
+  pub headers: Map<str, str>
+  pub body: str
+  pub raw_body: [u8]
+}
+
+pub struct HttpsServer {
+  listener: net.Listener
+  cert_der: [u8]
+  cipher_suite: i64
+  pub port: i64
+}
+
+pub struct HttpsRequest {
+  conn: tls.TlsConn
+  pub method: str
+  pub path: str
+  pub target: str
+  pub query: Map<str, str>
+  pub headers: Map<str, str>
+  pub body: str
+  pub raw_body: [u8]
+}
+
+pub struct HttpsClient {
+  pub host: str
+  pub port: i64
+  pub sni: str
+  pub accept_gzip: bool
+}
+
+struct HttpStream {
+  use_tls: bool
+  tcp: net.Conn
+  tls: tls.TlsConn
+  buf: [u8]
+}
+
+fn tls_err_msg(e: tls.TlsError) -> str {
+  return match e {
+    .Invalid(msg) => msg
+    .Io(msg) => msg
+    .AuthFailed(msg) => msg
+    .Alert(msg) => msg
+  }
+}
+
+fn compress_err_msg(e: compress.CompressError) -> str {
+  return match e {
+    .InvalidHeader => "invalid gzip header"
+    .InvalidData => "invalid gzip data"
+    .ChecksumMismatch => "gzip checksum mismatch"
+    .UnexpectedEof => "unexpected EOF in gzip data"
+  }
+}
+
+fn str_bytes(s: str) -> [u8] {
+  var out: [u8] = []
+  for i in 0..s.byte_len() {
+    out.push(s.byte_at(i))
+  }
+  return out
+}
+
+fn bytes_to_str_http(data: [u8]) -> str fails HttpError {
+  let s = sys.bytes_to_str(data) catch _e {
+    fail .Protocol("invalid UTF-8 in HTTP message")
+  }
+  return s
+}
+
+fn slice_bytes(data: [u8], start: i64, end: i64) -> [u8] {
+  var out: [u8] = []
+  var i = start
+  while i < end and i < data.len() {
+    if i >= 0 {
+      out.push(data[i])
+    }
+    i += 1
+  }
+  return out
+}
+
+fn append_bytes(mut dst: [u8], src: [u8]) {
+  for b in src {
+    dst.push(b)
+  }
+}
+
+fn find_crlf(data: [u8], from: i64) -> i64 {
+  var i = from
+  while i + 1 < data.len() {
+    if data[i] == 13 and data[i + 1] == 10 {
+      return i
+    }
+    i += 1
+  }
+  return -1
+}
+
+fn find_header_end(data: [u8]) -> i64 {
+  var i = 0
+  while i + 3 < data.len() {
+    if data[i] == 13 and data[i + 1] == 10 and data[i + 2] == 13 and data[i + 3] == 10 {
+      return i
+    }
+    i += 1
+  }
+  return -1
+}
+
+fn parse_hex_i64(s: str) -> i64 fails HttpError {
+  let clean = s.trim()
+  if clean.is_empty() { fail .Protocol("empty chunk size") }
+  var out = 0
+  for i in 0..clean.byte_len() {
+    let b = clean.byte_at(i) as i64
+    var digit = -1
+    if b >= 48 and b <= 57 {
+      digit = b - 48
+    } else if b >= 97 and b <= 102 {
+      digit = b - 87
+    } else if b >= 65 and b <= 70 {
+      digit = b - 55
+    } else {
+      fail .Protocol("invalid hex chunk size: ${clean}")
+    }
+    out = (out * 16) + digit
+  }
+  return out
+}
+
+fn header_lookup_ci(headers: Map<str, str>, target: str) -> str? {
+  let want = target.lower()
+  for k in headers.keys() {
+    if k.lower() == want {
+      return headers.get(k)
+    }
+  }
+  return .None
+}
+
+fn header_has_token(value: str, token: str) -> bool {
+  let want = token.lower()
+  for part in value.split(",") {
+    let semi = part.find(";") ?? part.byte_len()
+    let enc = part.slice(0, semi).trim().lower()
+    if enc == want {
+      return true
+    }
+  }
+  return false
+}
+
+pub fn compress_gzip_body(body: str) -> [u8] {
+  return compress.gzip_compress_str(body)
+}
+
+pub fn compress_gzip_bytes(data: [u8]) -> [u8] {
+  return compress.gzip_compress(data)
+}
+
+pub fn decompress_gzip_body(data: [u8]) -> str fails HttpError {
+  let s = compress.gzip_decompress_str(data) catch e {
+    fail .Compress(compress_err_msg(e))
+  }
+  return s
+}
+
+pub fn decompress_gzip_bytes(data: [u8]) -> [u8] fails HttpError {
+  let out = compress.gzip_decompress(data) catch e {
+    fail .Compress(compress_err_msg(e))
+  }
+  return out
+}
+
+pub fn accepts_gzip(headers: Map<str, str>) -> bool {
+  let val = header_lookup_ci(headers, "accept-encoding") ?? ""
+  if val.is_empty() { return false }
+  for part in val.split(",") {
+    let semi = part.find(";") ?? part.byte_len()
+    let enc = part.slice(0, semi).trim().lower()
+    if enc != "gzip" and enc != "*" { continue }
+    var q = 1.0
+    let restp = part.slice(semi, part.byte_len())
+    let qi = restp.lower().find("q=") ?? -1
+    if qi >= 0 {
+      let afterq = restp.slice(qi + 2, restp.byte_len())
+      let qend = afterq.find(";") ?? afterq.byte_len()
+      let qstr = afterq.slice(0, qend).trim()
+      q = f64.parse(qstr) ?? 1.0
+    }
+    if q > 0.0 { return true }
+  }
+  return false
+}
+
+pub fn is_gzip_encoded(headers: Map<str, str>) -> bool {
+  let val = header_lookup_ci(headers, "content-encoding") ?? ""
+  if val.is_empty() { return false }
+  return header_has_token(val, "gzip")
+}
+
+fn extra_has_header(extra: [(str, str)], name: str) -> bool {
+  let want = name.lower()
+  for pair in extra {
+    if pair.0.trim().lower() == want {
+      return true
+    }
+  }
+  return false
+}
+
+fn format_headers_keep_encoding(extra: [(str, str)]) -> str {
+  var out = ""
+  for pair in extra {
+    let name = pair.0.trim()
+    if not valid_header_name(name) { continue }
+    let low = name.lower()
+    if low == "content-length" or low == "connection" or low == "transfer-encoding" { continue }
+    if low == "content-type" or low == "x-content-type-options" { continue }
+    out = "${out}${name}: ${one_line(pair.1)}\r\n"
+  }
+  return out
+}
+
+fn parse_header_lines(lines: [str], start: i64) -> Map<str, str> {
+  var headers: Map<str, str> = Map.new()
+  var i = start
+  while i < lines.len() {
+    let line = lines[i]
+    let colon = line.find(":") ?? 0
+    if colon > 0 {
+      let name = line.slice(0, colon).trim().lower()
+      let value = if_after(line, colon + 1).trim()
+      if name == "cookie" and headers.has(name) {
+        let old = headers.get(name) ?? ""
+        headers.set(name, "${old}; ${value}")
+      } else {
+        headers.set(name, value)
+      }
+    }
+    i += 1
+  }
+  return headers
+}
+
+fn parse_status_line(line: str) -> (i64, str) fails HttpError {
+  let sp1 = line.find(" ") ?? -1
+  if sp1 <= 0 {
+    fail .Protocol("invalid HTTP status line: ${line}")
+  }
+  let rest = if_after(line, sp1 + 1).trim()
+  let sp2 = rest.find(" ") ?? rest.byte_len()
+  let code_str = rest.slice(0, sp2)
+  let code = i64.parse(code_str) catch _e {
+    fail .Protocol("invalid HTTP status code: ${code_str}")
+  }
+  let msg = if_after(rest, sp2 + 1).trim()
+  return (code, msg)
+}
+
+fn parse_request_line(line: str) -> (str, str) fails HttpError {
+  let sp1 = line.find(" ") ?? -1
+  if sp1 <= 0 {
+    fail .Protocol("invalid HTTP request line: ${line}")
+  }
+  let method = line.slice(0, sp1).trim()
+  let rest = if_after(line, sp1 + 1).trim()
+  let sp2 = rest.find(" ") ?? rest.byte_len()
+  let target = rest.slice(0, sp2)
+  if method.is_empty() or target.is_empty() {
+    fail .Protocol("invalid HTTP request line: ${line}")
+  }
+  return (method, target)
+}
+
+impl HttpStream {
+  fn read_chunk(mut self) -> [u8] fails HttpError {
+    if self.use_tls {
+      let chunk = self.tls.recv(65536) catch e {
+        fail .Tls(tls_err_msg(e))
+      }
+      return chunk
+    }
+    let chunk = self.tcp.receive_bytes(65536) catch e {
+      fail .Io("${e}")
+    }
+    return chunk
+  }
+
+  fn write_all(mut self, data: [u8]) fails HttpError {
+    if self.use_tls {
+      self.tls.send(data) catch e {
+        fail .Tls(tls_err_msg(e))
+      }
+      return
+    }
+    self.tcp.send_bytes(data) catch e {
+      fail .Io("${e}")
+    }
+  }
+
+  fn close(mut self) {
+    if self.use_tls {
+      self.tls.close()
+    } else {
+      self.tcp.close()
+    }
+  }
+
+  fn read_until_header_end(mut self) -> i64 fails HttpError {
+    while true {
+      let idx = find_header_end(self.buf)
+      if idx >= 0 {
+        return idx
+      }
+      let chunk = self.read_chunk()?
+      if chunk.is_empty() {
+        fail .Protocol("unexpected EOF reading HTTP headers")
+      }
+      append_bytes(mut self.buf, chunk)
+      if self.buf.len() > 1048576 {
+        fail .Protocol("HTTP headers exceed 1 MiB limit")
+      }
+    }
+  }
+
+  fn read_exact_body(mut self, total: i64, start: i64) -> [u8] fails HttpError {
+    if total <= 0 { return [] }
+    while self.buf.len() - start < total {
+      let chunk = self.read_chunk()?
+      if chunk.is_empty() {
+        fail .Protocol("unexpected EOF reading HTTP body")
+      }
+      append_bytes(mut self.buf, chunk)
+    }
+    return slice_bytes(self.buf, start, start + total)
+  }
+
+  fn read_chunked_body(mut self, start: i64) -> [u8] fails HttpError {
+    var out: [u8] = []
+    var pos = start
+    while true {
+      var line_end = find_crlf(self.buf, pos)
+      while line_end < 0 {
+        let chunk = self.read_chunk()?
+        if chunk.is_empty() {
+          fail .Protocol("unexpected EOF reading HTTP chunk size")
+        }
+        append_bytes(mut self.buf, chunk)
+        line_end = find_crlf(self.buf, pos)
+      }
+      let line = bytes_to_str_http(slice_bytes(self.buf, pos, line_end))?
+      let semi = line.find(";") ?? line.byte_len()
+      let sz = parse_hex_i64(line.slice(0, semi))?
+      pos = line_end + 2
+      if sz == 0 {
+        break
+      }
+      while self.buf.len() < pos + sz + 2 {
+        let chunk = self.read_chunk()?
+        if chunk.is_empty() {
+          fail .Protocol("unexpected EOF reading HTTP chunk data")
+        }
+        append_bytes(mut self.buf, chunk)
+      }
+      append_bytes(mut out, slice_bytes(self.buf, pos, pos + sz))
+      pos = pos + sz + 2
+    }
+    return out
+  }
+
+  fn read_to_eof(mut self, start: i64) -> [u8] fails HttpError {
+    while true {
+      let chunk = self.read_chunk()?
+      if chunk.is_empty() {
+        break
+      }
+      append_bytes(mut self.buf, chunk)
+    }
+    return slice_bytes(self.buf, start, self.buf.len())
+  }
+
+  fn read_body(mut self, headers: Map<str, str>, body_start: i64, allow_eof: bool) -> [u8] fails HttpError {
+    let te = header_lookup_ci(headers, "transfer-encoding") ?? ""
+    if header_has_token(te, "chunked") {
+      return self.read_chunked_body(body_start)?
+    }
+    match header_lookup_ci(headers, "content-length") {
+      .Some(cl_str) => {
+        let cl = i64.parse(cl_str.trim()) catch _e {
+          fail .Protocol("invalid Content-Length: ${cl_str}")
+        }
+        if cl < 0 { fail .Protocol("negative Content-Length") }
+        return self.read_exact_body(cl, body_start)?
+      }
+      .None => {
+        if allow_eof {
+          return self.read_to_eof(body_start)?
+        }
+        return []
+      }
+    }
+  }
+}
+
+fn serialize_client_request(
+  host_header: str,
+  method: str,
+  target: str,
+  headers: Map<str, str>,
+  body_len: i64,
+  accept_gzip: bool
+) -> str {
+  let clean_target = if target.is_empty() { "/" } else { target }
+  var out = "${one_line(method)} ${one_line(clean_target)} HTTP/1.1\r\n"
+  var has_host = false
+  var has_accept_enc = false
+  var has_conn = false
+  for k in headers.keys() {
+    let low = k.trim().lower()
+    if not valid_header_name(low) { continue }
+    if low == "content-length" or low == "transfer-encoding" { continue }
+    if low == "host" { has_host = true }
+    if low == "accept-encoding" { has_accept_enc = true }
+    if low == "connection" { has_conn = true }
+    out = "${out}${one_line(k.trim())}: ${one_line(headers[k])}\r\n"
+  }
+  if not has_host {
+    out = "${out}Host: ${one_line(host_header)}\r\n"
+  }
+  if accept_gzip and not has_accept_enc {
+    out = "${out}Accept-Encoding: gzip\r\n"
+  }
+  if not has_conn {
+    out = "${out}Connection: close\r\n"
+  }
+  if body_len > 0 or method == "POST" or method == "PUT" or method == "PATCH" {
+    out = "${out}Content-Length: ${body_len}\r\n"
+  }
+  out = "${out}\r\n"
+  return out
+}
+
+fn send_over_stream(
+  mut stream: HttpStream,
+  host_header: str,
+  method: str,
+  target: str,
+  headers: Map<str, str>,
+  body_bytes: [u8],
+  accept_gzip: bool
+) -> HttpResponse fails HttpError {
+  let head = serialize_client_request(host_header, method, target, headers, body_bytes.len(), accept_gzip)
+  var wire = str_bytes(head)
+  if body_bytes.len() > 0 {
+    append_bytes(mut wire, body_bytes)
+  }
+  stream.write_all(wire) catch e {
+    stream.close()
+    fail e
+  }
+  let hdr_end = stream.read_until_header_end() catch e {
+    stream.close()
+    fail e
+  }
+  let head_str = bytes_to_str_http(slice_bytes(stream.buf, 0, hdr_end)) catch e {
+    stream.close()
+    fail e
+  }
+  let lines = head_str.split("\r\n")
+  if lines.is_empty() {
+    stream.close()
+    fail .Protocol("empty HTTP response")
+  }
+  let (status, reason_text) = parse_status_line(lines[0]) catch e {
+    stream.close()
+    fail e
+  }
+  let resp_headers = parse_header_lines(lines, 1)
+  var raw_body: [u8] = []
+  let no_body = method == "HEAD" or status == 204 or status == 304
+  if not no_body {
+    let rb = stream.read_body(resp_headers, hdr_end + 4, true) catch e {
+      stream.close()
+      fail e
+    }
+    raw_body = rb
+  }
+  stream.close()
+  if is_gzip_encoded(resp_headers) and not raw_body.is_empty() {
+    raw_body = decompress_gzip_bytes(raw_body)?
+  }
+  let body_str = if raw_body.is_empty() { "" } else { bytes_to_str_http(raw_body)? }
+  return HttpResponse {
+    status: status
+    reason: reason_text
+    headers: resp_headers
+    body: body_str
+    raw_body: raw_body
+  }
+}
+
+impl HttpResponse {
+  pub fn header(self, name: str) -> str? {
+    return self.headers.get(name.lower())
+  }
+}
+
+pub fn http_request(
+  host: str,
+  port: i64,
+  method: str,
+  target: str,
+  headers: Map<str, str>,
+  body: str
+) -> HttpResponse fails HttpError {
+  let conn = net.connect(host, port) catch e {
+    fail .Io("${e}")
+  }
+  let dummy_tls = tls.from_conn(conn)
+  var stream = HttpStream { use_tls: false, tcp: conn, tls: dummy_tls, buf: [] }
+  return send_over_stream(mut stream, host, method, target, headers, str_bytes(body), true)?
+}
+
+pub fn http_get(host: str, port: i64, target: str) -> HttpResponse fails HttpError {
+  let empty: Map<str, str> = Map.new()
+  return http_request(host, port, "GET", target, empty, "")?
+}
+
+pub fn https_request_sni(
+  host: str,
+  port: i64,
+  sni: str,
+  method: str,
+  target: str,
+  headers: Map<str, str>,
+  body: str
+) -> HttpResponse fails HttpError {
+  let client = HttpsClient.with_sni(host, port, sni)
+  return client.request(method, target, headers, body)?
+}
+
+pub fn https_request(
+  host: str,
+  port: i64,
+  method: str,
+  target: str,
+  headers: Map<str, str>,
+  body: str
+) -> HttpResponse fails HttpError {
+  return https_request_sni(host, port, host, method, target, headers, body)?
+}
+
+pub fn https_get_sni(host: str, port: i64, sni: str, target: str) -> HttpResponse fails HttpError {
+  let empty: Map<str, str> = Map.new()
+  return https_request_sni(host, port, sni, "GET", target, empty, "")?
+}
+
+pub fn https_get(host: str, port: i64, target: str) -> HttpResponse fails HttpError {
+  return https_get_sni(host, port, host, target)?
+}
+
+impl HttpsClient {
+  pub fn new(host: str, port: i64) -> HttpsClient {
+    return HttpsClient {
+      host: host
+      port: port
+      sni: host
+      accept_gzip: true
+    }
+  }
+
+  pub fn with_sni(host: str, port: i64, sni: str) -> HttpsClient {
+    return HttpsClient {
+      host: host
+      port: port
+      sni: sni
+      accept_gzip: true
+    }
+  }
+
+  pub fn set_accept_gzip(mut self, enabled: bool) {
+    self.accept_gzip = enabled
+  }
+
+  pub fn request_bytes(
+    self,
+    method: str,
+    target: str,
+    headers: Map<str, str>,
+    body_bytes: [u8]
+  ) -> HttpResponse fails HttpError {
+    let raw = net.connect(self.host, self.port) catch e {
+      fail .Io("${e}")
+    }
+    var tconn = tls.from_conn(raw)
+    tconn.client_handshake(self.sni) catch e {
+      tconn.close()
+      fail .Tls(tls_err_msg(e))
+    }
+    var stream = HttpStream { use_tls: true, tcp: raw, tls: tconn, buf: [] }
+    return send_over_stream(mut stream, self.sni, method, target, headers, body_bytes, self.accept_gzip)?
+  }
+
+  pub fn request(
+    self,
+    method: str,
+    target: str,
+    headers: Map<str, str>,
+    body: str
+  ) -> HttpResponse fails HttpError {
+    return self.request_bytes(method, target, headers, str_bytes(body))?
+  }
+
+  pub fn request_gzip(
+    self,
+    method: str,
+    target: str,
+    headers: Map<str, str>,
+    body: str
+  ) -> HttpResponse fails HttpError {
+    var req_headers = headers.clone()
+    req_headers.set("Content-Encoding", "gzip")
+    let gz = compress_gzip_body(body)
+    return self.request_bytes(method, target, req_headers, gz)?
+  }
+
+  pub fn get(self, target: str) -> HttpResponse fails HttpError {
+    let empty: Map<str, str> = Map.new()
+    return self.request("GET", target, empty, "")?
+  }
+
+  pub fn post(self, target: str, body: str) -> HttpResponse fails HttpError {
+    let empty: Map<str, str> = Map.new()
+    return self.request("POST", target, empty, body)?
+  }
+}
+
+pub fn listen_tls_suite(
+  host: str,
+  port: i64,
+  cert_der: [u8],
+  cipher_suite: i64
+) -> HttpsServer fails HttpError {
+  let listener = net.listen(host, port) catch e {
+    fail .Io("${e}")
+  }
+  let port = listener.port
+  return HttpsServer {
+    listener: listener
+    cert_der: cert_der.clone()
+    cipher_suite: cipher_suite
+    port: port
+  }
+}
+
+pub fn listen_tls(host: str, port: i64, cert_der: [u8]) -> HttpsServer fails HttpError {
+  return listen_tls_suite(host, port, cert_der, tls.TLS_CHACHA20_POLY1305_SHA256)?
+}
+
+impl HttpsServer {
+  pub fn next(self) -> HttpsRequest fails HttpError {
+    let raw = self.listener.accept() catch e {
+      fail .Io("${e}")
+    }
+    var tconn = tls.from_conn(raw)
+    tconn.server_handshake(self.cert_der, self.cipher_suite) catch e {
+      tconn.close()
+      fail .Tls(tls_err_msg(e))
+    }
+    var stream = HttpStream { use_tls: true, tcp: raw, tls: tconn, buf: [] }
+    let hdr_end = stream.read_until_header_end() catch e {
+      stream.close()
+      fail e
+    }
+    let head_str = bytes_to_str_http(slice_bytes(stream.buf, 0, hdr_end)) catch e {
+      stream.close()
+      fail e
+    }
+    let lines = head_str.split("\r\n")
+    if lines.is_empty() {
+      stream.close()
+      fail .Protocol("empty HTTP request")
+    }
+    let (method, target) = parse_request_line(lines[0]) catch e {
+      stream.close()
+      fail e
+    }
+    let headers = parse_header_lines(lines, 1)
+    var raw_body = stream.read_body(headers, hdr_end + 4, false) catch e {
+      stream.close()
+      fail e
+    }
+    if is_gzip_encoded(headers) and not raw_body.is_empty() {
+      let dec = decompress_gzip_bytes(raw_body) catch e {
+        stream.close()
+        fail e
+      }
+      raw_body = dec
+    }
+    var body_str = ""
+    if not raw_body.is_empty() {
+      let s = bytes_to_str_http(raw_body) catch e {
+        stream.close()
+        fail e
+      }
+      body_str = s
+    }
+    let (path, query) = parse_target(target)
+    return HttpsRequest {
+      conn: stream.tls.clone()
+      method: method
+      path: path
+      target: target
+      query: query
+      headers: headers
+      body: body_str
+      raw_body: raw_body
+    }
+  }
+
+  pub fn close(self) {
+    self.listener.close()
+  }
+}
+
+impl HttpsRequest {
+  pub fn header(self, name: str) -> str? {
+    return self.headers.get(name.lower())
+  }
+
+  pub fn form(self) -> Map<str, str> {
+    return pairs(self.body)
+  }
+
+  pub fn accepts_gzip(self) -> bool {
+    return accepts_gzip(self.headers)
+  }
+
+  pub fn reply_bytes(
+    mut self,
+    status: i64,
+    kind: str,
+    extra: [(str, str)],
+    payload: [u8]
+  ) fails HttpError {
+    let extra_head = format_headers_keep_encoding(extra)
+    let head = "HTTP/1.1 ${status} ${reason(status)}\r\nContent-Type: ${one_line(kind)}\r\n${extra_head}Content-Length: ${payload.len()}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
+    var wire = str_bytes(head)
+    if self.method != "HEAD" and not payload.is_empty() {
+      append_bytes(mut wire, payload)
+    }
+    self.conn.send(wire) catch e {
+      self.conn.close()
+      fail .Tls(tls_err_msg(e))
+    }
+    self.conn.close()
+  }
+
+  pub fn reply_plain_with(
+    mut self,
+    status: i64,
+    kind: str,
+    extra: [(str, str)],
+    body: str
+  ) fails HttpError {
+    self.reply_bytes(status, kind, extra, str_bytes(body))?
+  }
+
+  pub fn reply_with(
+    mut self,
+    status: i64,
+    kind: str,
+    extra: [(str, str)],
+    body: str
+  ) fails HttpError {
+    if self.accepts_gzip() and not extra_has_header(extra, "content-encoding") {
+      let gz = compress_gzip_body(body)
+      var gz_extra = extra.clone()
+      gz_extra.push(("Content-Encoding", "gzip"))
+      gz_extra.push(("Vary", "Accept-Encoding"))
+      self.reply_bytes(status, kind, gz_extra, gz)?
+      return
+    }
+    self.reply_plain_with(status, kind, extra, body)?
+  }
+
+  pub fn reply(mut self, status: i64, kind: str, body: str) fails HttpError {
+    self.reply_with(status, kind, [], body)?
+  }
+
+  pub fn html(mut self, status: i64, body: str) fails HttpError {
+    self.reply(status, "text/html; charset=utf-8", body)?
+  }
+
+  pub fn text(mut self, status: i64, body: str) fails HttpError {
+    self.reply(status, "text/plain; charset=utf-8", body)?
+  }
+
+  pub fn json(mut self, status: i64, body: str) fails HttpError {
+    self.reply(status, "application/json", body)?
+  }
+
+  pub fn close(mut self) {
+    self.conn.close()
+  }
+}
+
+pub fn parse_query(text: str) -> Map<str, str> {
+  return pairs(text)
+}
+
+pub fn reason_text(status: i64) -> str {
+  return reason(status)
+}
+
+pub fn one_line_text(text: str) -> str {
+  return one_line(text)
+}

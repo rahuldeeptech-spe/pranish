@@ -1,0 +1,52 @@
+import std.ffi
+
+extern "C" {
+  header "math.h"
+  header "string.h"
+  library "m"
+  fn sqrt(x: f64) -> f64
+  fn strlen(text: str) -> usize
+}
+
+extern "C" {
+  header "ffi.h"
+  source "ffi_impl.c"
+  fn counter_new(name: str) -> ffi.Ptr
+  fn counter_add(c: ffi.Ptr, by: i32)
+  fn counter_total(c: ffi.Ptr) -> i32
+  fn counter_name(c: ffi.Ptr) -> str?
+  fn counter_free(c: ffi.Ptr)
+  fn counter_open(name: str, mut out: ffi.Ptr) -> bool
+  fn split(total: i32, mut half: i32, mut rest: i32)
+  fn sum_bytes(p: [u8], n: usize) -> i64
+  fn fill(mut p: [u8], n: usize)
+}
+
+fn main() {
+  unsafe {
+    print(sqrt(16.0), strlen("नमस्ते"), strlen("a${1}b"))
+
+    let c = counter_new("chai")
+    counter_add(c, 3)
+    counter_add(c, 4)
+    print(counter_total(c), counter_name(c) ?? "?")
+    counter_free(c)
+
+    let empty = counter_new("")
+    print(empty.is_null(), counter_name(empty) ?? "no name")
+
+    var out = ffi.Ptr.null()
+    print(counter_open("doodh", mut out), out.is_null())
+    print(counter_name(out) ?? "?")
+    counter_free(out)
+
+    var half: i32 = 0
+    var rest: i32 = 0
+    split(7, mut half, mut rest)
+    print(half, rest)
+
+    var bytes: [u8] = [0, 0, 0, 0]
+    fill(mut bytes, 4)
+    print(bytes, sum_bytes(bytes, 4))
+  }
+}

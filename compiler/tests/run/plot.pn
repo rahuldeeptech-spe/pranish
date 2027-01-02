@@ -1,0 +1,63 @@
+import std.plot
+import std.vector
+
+fn valid_svg(s: str) -> bool {
+  let numbers = s.replace("dominant-baseline", "")
+  return s.starts_with("<svg") and s.ends_with("</svg>") and not numbers.contains("nan") and not numbers.contains("NaN") and not numbers.contains("inf") and not numbers.contains("Inf")
+}
+
+fn main() {
+  var style = plot.Style.default()
+  style.title = "Sales & <Growth>"
+  style.x_label = "X <axis>"
+  style.y_label = "Y \"val\""
+
+  let l_svg = plot.line([0.0, 1.0, 2.0], [10.0, 20.0, 15.0], style)
+  print(valid_svg(l_svg), l_svg.contains("Sales &amp; &lt;Growth&gt;"), not l_svg.contains("<Growth>"), l_svg.contains("<polyline"))
+
+  let b_svg = plot.bar(["A&B", "C<D", "E\"F"], [5.0, 12.0, 8.0], style)
+  print(valid_svg(b_svg), b_svg.contains("A&amp;B"), b_svg.contains("C&lt;D"), b_svg.contains("E&quot;F"), b_svg.contains("<rect"))
+
+  let sc_svg = plot.scatter([1.0, 2.0, 3.0], [2.0, 4.0, 1.0], style)
+  print(valid_svg(sc_svg), sc_svg.contains("<circle"))
+
+  let p_svg = plot.pie(["One", "Two", "Zero", "Bad"], [1.0, 3.0, 0.0, 0.0 / 0.0], style)
+  print(valid_svg(p_svg), p_svg.contains("One"), p_svg.contains("Two"), p_svg.contains("<path"))
+
+  let p_one = plot.pie(["All"], [10.0], style)
+  print(valid_svg(p_one), p_one.contains("<circle"))
+
+  let view = plot.View3d.default()
+  let pts3 = [
+    vector.Vec3.new(0.0, 0.0, 0.0),
+    vector.Vec3.new(1.0, 1.0, 1.0),
+    vector.Vec3.new(-1.0, 0.5, 0.5),
+  ]
+  let sc3_svg = plot.scatter_3d(pts3, view, style)
+  print(valid_svg(sc3_svg), sc3_svg.contains("<circle"))
+
+  let grid = [[0.0, 1.0, 0.0], [1.0, 2.0, 1.0], [0.0, 1.0, 0.0]]
+  let surf_svg = plot.surface_3d(grid, view, style)
+  print(valid_svg(surf_svg), surf_svg.contains("<polygon"))
+
+  let nan = 0.0 / 0.0
+  let inf = 1.0 / 0.0
+  let empty_f: [f64] = []
+  let empty_s: [str] = []
+  let empty_v: [vector.Vec3] = []
+  let empty_g: [[f64]] = []
+  print(
+    valid_svg(plot.line(empty_f, empty_f, style)),
+    valid_svg(plot.line([nan, inf], [1.0, 2.0], style)),
+    valid_svg(plot.bar(empty_s, empty_f, style)),
+    valid_svg(plot.bar(["a", "b"], [nan, 0.0 - inf], style)),
+    valid_svg(plot.scatter(empty_f, empty_f, style)),
+    valid_svg(plot.scatter([1.0, inf], [nan, 2.0], style)),
+    valid_svg(plot.pie(empty_s, empty_f, style)),
+    valid_svg(plot.pie(["x"], [-5.0], style)),
+    valid_svg(plot.scatter_3d(empty_v, view, style)),
+    valid_svg(plot.scatter_3d([vector.Vec3.new(nan, 1.0, 2.0)], view, style)),
+    valid_svg(plot.surface_3d(empty_g, view, style)),
+    valid_svg(plot.surface_3d([[nan, 1.0], [2.0]], view, style)),
+  )
+}

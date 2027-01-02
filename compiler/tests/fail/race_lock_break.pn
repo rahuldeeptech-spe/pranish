@@ -1,0 +1,9 @@
+fn main() {
+  let m = Mutex.new(0)
+  for _ in 0..3 {
+    m.with(fn(mut n) => {
+      n += 1
+      break
+    })
+  }
+}

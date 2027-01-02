@@ -1,0 +1,236 @@
+import std.zip
+import std.filetype
+
+pub enum DocxError {
+  InvalidFormat
+  MissingPart
+  ZipFailed
+}
+
+pub struct Run {
+  pub text: str
+  pub bold: bool
+  pub italic: bool
+}
+
+pub struct Paragraph {
+  pub style: str
+  pub runs: [Run]
+}
+
+pub struct Table {
+  pub rows: [[str]]
+}
+
+pub struct EmbeddedImage {
+  pub name: str
+  pub png_bytes: [u8]
+  pub width_emu: i64
+  pub height_emu: i64
+}
+
+pub struct DocxDoc {
+  pub title: str
+  pub blocks: [str]
+  pub paragraphs: [Paragraph]
+  pub tables: [Table]
+  pub images: [EmbeddedImage]
+}
+
+fn xml_esc(s: str) -> str {
+  var out = s.replace("&", "&amp;")
+  out = out.replace("<", "&lt;")
+  out = out.replace(">", "&gt;")
+  out = out.replace("\"", "&quot;")
+  out = out.replace("'", "&apos;")
+  return out
+}
+
+pub fn new(title: str) -> DocxDoc {
+  return DocxDoc { title: title, blocks: [], paragraphs: [], tables: [], images: [] }
+}
+
+pub fn make_run(text: str, bold: bool, italic: bool) -> Run {
+  return Run { text: text, bold: bold, italic: italic }
+}
+
+pub fn add_heading(mut doc: DocxDoc, text: str, level: i64) {
+  let lv = if level < 1 { 1 } else if level > 3 { 3 } else { level }
+  let idx = doc.paragraphs.len()
+  doc.paragraphs.push(Paragraph { style: "Heading${lv}", runs: [Run { text: text, bold: true, italic: false }] })
+  doc.blocks.push("P:${idx}")
+}
+
+pub fn add_paragraph(mut doc: DocxDoc, text: str) {
+  let idx = doc.paragraphs.len()
+  doc.paragraphs.push(Paragraph { style: "Normal", runs: [Run { text: text, bold: false, italic: false }] })
+  doc.blocks.push("P:${idx}")
+}
+
+pub fn add_styled_paragraph(mut doc: DocxDoc, runs: [Run]) {
+  let idx = doc.paragraphs.len()
+  doc.paragraphs.push(Paragraph { style: "Normal", runs: runs.clone() })
+  doc.blocks.push("P:${idx}")
+}
+
+pub fn add_table(mut doc: DocxDoc, rows: [[str]]) {
+  let idx = doc.tables.len()
+  doc.tables.push(Table { rows: rows.clone() })
+  doc.blocks.push("T:${idx}")
+}
+
+pub fn add_image_png(mut doc: DocxDoc, png_bytes: [u8], width_px: i64, height_px: i64) {
+  let idx = doc.images.len()
+  let w = if width_px <= 0 { 320 } else { width_px }
+  let h = if height_px <= 0 { 200 } else { height_px }
+  doc.images.push(EmbeddedImage {
+    name: "image${idx + 1}.png",
+    png_bytes: png_bytes.clone(),
+    width_emu: w * 9525,
+    height_emu: h * 9525
+  })
+  doc.blocks.push("I:${idx}")
+}
+
+fn render_run(r: Run) -> str {
+  var rpr: [str] = []
+  rpr.push("<w:rPr><w:rFonts w:ascii=\"Noto Sans Devanagari\" w:hAnsi=\"Noto Sans Devanagari\" w:cs=\"Noto Sans Devanagari\"/>")
+  if r.bold { rpr.push("<w:b/><w:bCs/>") }
+  if r.italic { rpr.push("<w:i/><w:iCs/>") }
+  rpr.push("</w:rPr>")
+  let props = rpr.join("")
+  let txt = xml_esc(r.text)
+  return "<w:r>${props}<w:t xml:space=\"preserve\">${txt}</w:t></w:r>"
+}
+
+fn render_paragraph(p: Paragraph) -> str {
+  var parts: [str] = []
+  parts.push("<w:p><w:pPr><w:pStyle w:val=\"${p.style}\"/></w:pPr>")
+  for r in p.runs {
+    parts.push(render_run(r))
+  }
+  parts.push("</w:p>")
+  return parts.join("")
+}
+
+fn render_table(t: Table) -> str {
+  var parts: [str] = []
+  parts.push("<w:tbl><w:tblPr><w:tblW w:w=\"9000\" w:type=\"dxa\"/><w:tblBorders><w:top w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CCCCCC\"/><w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CCCCCC\"/><w:left w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CCCCCC\"/><w:right w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CCCCCC\"/><w:insideH w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"DDDDDD\"/><w:insideV w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"DDDDDD\"/></w:tblBorders></w:tblPr>")
+  for row in t.rows {
+    parts.push("<w:tr>")
+    for cell in row {
+      let txt = xml_esc(cell)
+      parts.push("<w:tc><w:p><w:r><w:rPr><w:rFonts w:ascii=\"Noto Sans Devanagari\" w:hAnsi=\"Noto Sans Devanagari\" w:cs=\"Noto Sans Devanagari\"/></w:rPr><w:t xml:space=\"preserve\">${txt}</w:t></w:r></w:p></w:tc>")
+    }
+    parts.push("</w:tr>")
+  }
+  parts.push("</w:tbl>")
+  return parts.join("")
+}
+
+fn render_image(img: EmbeddedImage, rid: i64, doc_pr_id: i64) -> str {
+  let w = img.width_emu
+  let h = img.height_emu
+  return "<w:p><w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"${w}\" cy=\"${h}\"/><wp:docPr id=\"${doc_pr_id}\" name=\"${img.name}\"/><a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:nvPicPr><pic:cNvPr id=\"${doc_pr_id}\" name=\"${img.name}\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"rId${rid}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"${w}\" cy=\"${h}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"
+}
+
+fn parse_idx(tag: str) -> i64 {
+  let parts = tag.split(":")
+  if parts.len() < 2 { return -1 }
+  let v = i64.parse(parts[1]) catch _e { return -1 }
+  return v
+}
+
+fn build_document_xml(doc: DocxDoc) -> str {
+  var parts: [str] = []
+  parts.push("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+  parts.push("<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\"><w:body>")
+  for blk in doc.blocks {
+    let idx = parse_idx(blk)
+    if idx < 0 { continue }
+    if blk.starts_with("P:") and idx < doc.paragraphs.len() {
+      parts.push(render_paragraph(doc.paragraphs[idx]))
+    } else if blk.starts_with("T:") and idx < doc.tables.len() {
+      parts.push(render_table(doc.tables[idx]))
+    } else if blk.starts_with("I:") and idx < doc.images.len() {
+      parts.push(render_image(doc.images[idx], 2 + idx, 10 + idx))
+    }
+  }
+  parts.push("<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\"/></w:sectPr>")
+  parts.push("</w:body></w:document>")
+  return parts.join("")
+}
+
+fn build_styles_xml() -> str {
+  return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:rPr><w:rFonts w:ascii=\"Noto Sans Devanagari\" w:hAnsi=\"Noto Sans Devanagari\" w:cs=\"Noto Sans Devanagari\"/><w:sz w:val=\"22\"/></w:rPr></w:style><w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/><w:rPr><w:b/><w:sz w:val=\"36\"/></w:rPr></w:style><w:style w:type=\"paragraph\" w:styleId=\"Heading2\"><w:name w:val=\"heading 2\"/><w:basedOn w:val=\"Normal\"/><w:rPr><w:b/><w:sz w:val=\"28\"/></w:rPr></w:style><w:style w:type=\"paragraph\" w:styleId=\"Heading3\"><w:name w:val=\"heading 3\"/><w:basedOn w:val=\"Normal\"/><w:rPr><w:b/><w:sz w:val=\"24\"/></w:rPr></w:style></w:styles>"
+}
+
+fn build_doc_rels(img_count: i64) -> str {
+  var parts: [str] = []
+  parts.push("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">")
+  parts.push("<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>")
+  var i = 0
+  while i < img_count {
+    parts.push("<Relationship Id=\"rId${2 + i}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/image${i + 1}.png\"/>")
+    i += 1
+  }
+  parts.push("</Relationships>")
+  return parts.join("")
+}
+
+pub fn to_bytes(doc: DocxDoc) -> [u8] {
+  var entries: [zip.ZipEntry] = []
+  let ct = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"png\" ContentType=\"image/png\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/><Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/><Override PartName=\"/docProps/core.xml\" ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\"/></Types>"
+  let root_rels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties\" Target=\"docProps/core.xml\"/></Relationships>"
+  let core = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>${xml_esc(doc.title)}</dc:title></cp:coreProperties>"
+  entries.push(zip.entry_str("[Content_Types].xml", ct, true))
+  entries.push(zip.entry_str("_rels/.rels", root_rels, true))
+  entries.push(zip.entry_str("docProps/core.xml", core, true))
+  entries.push(zip.entry_str("word/document.xml", build_document_xml(doc), true))
+  entries.push(zip.entry_str("word/styles.xml", build_styles_xml(), true))
+  entries.push(zip.entry_str("word/_rels/document.xml.rels", build_doc_rels(doc.images.len()), true))
+  var i = 0
+  while i < doc.images.len() {
+    let img = doc.images[i].clone()
+    entries.push(zip.entry_stored("word/media/${img.name}", img.png_bytes))
+    i += 1
+  }
+  return zip.write_zip(entries)
+}
+
+fn xml_unesc(s: str) -> str {
+  var out = s.replace("&lt;", "<")
+  out = out.replace("&gt;", ">")
+  out = out.replace("&quot;", "\"")
+  out = out.replace("&apos;", "'")
+  out = out.replace("&amp;", "&")
+  return out
+}
+
+pub fn open_bytes(bytes: [u8]) -> [str] fails DocxError {
+  let ft = filetype.detect(bytes)
+  match ft.kind {
+    .Docx => {}
+    _ => { fail .InvalidFormat }
+  }
+  let entries = zip.read_zip(bytes) catch _e { fail .ZipFailed }
+  let doc_xml = zip.find_entry_str(entries, "word/document.xml") ?? ""
+  if doc_xml.len() == 0 { fail .MissingPart }
+  var out: [str] = []
+  let chunks = doc_xml.split("<w:t")
+  var i = 1
+  while i < chunks.len() {
+    let c = chunks[i]
+    let gt = c.split(">")
+    if gt.len() >= 2 {
+      let rest = gt[1]
+      let end_parts = rest.split("</w:t>")
+      if end_parts.len() >= 1 {
+        let txt = xml_unesc(end_parts[0])
+        if txt.len() > 0 { out.push(txt) }
+      }
+    }
+    i += 1
+  }
+  return out
+}

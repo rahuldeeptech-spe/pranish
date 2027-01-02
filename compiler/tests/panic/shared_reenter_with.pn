@@ -1,0 +1,11 @@
+fn main() {
+  let a = Shared.new(1)
+  let w = a.weak()
+  a.with(fn(mut v) => {
+    v += 1
+    match w.upgrade() {
+      .Some(b) => b.with(fn(mut x) => { x += 1 })
+      .None => {}
+    }
+  })
+}

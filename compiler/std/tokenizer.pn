@@ -1,0 +1,238 @@
+import std.sys
+
+pub struct BpeTokenizer {
+  pub merge_left: [i64]
+  pub merge_right: [i64]
+  pub vocab_bytes: [[u8]]
+  pub pair_ranks: Map<i64, i64>
+}
+
+pub fn pair_key(a: i64, b: i64) -> i64 {
+  return (a << 32) | (b & 0xFFFFFFFF)
+}
+
+pub fn key_left(key: i64) -> i64 {
+  return key >> 32
+}
+
+pub fn key_right(key: i64) -> i64 {
+  return key & 0xFFFFFFFF
+}
+
+pub fn base_vocab_bytes() -> [[u8]] {
+  var vb: [[u8]] = []
+  for i in 0..256 {
+    let b = u8.from(i) ?? 0
+    vb.push([b])
+  }
+  return vb
+}
+
+pub fn text_to_byte_ids(text: str) -> [i64] {
+  var ids: [i64] = []
+  let n = text.byte_len()
+  for i in 0..n {
+    ids.push(i64.from(text.byte_at(i)) ?? 0)
+  }
+  return ids
+}
+
+fn apply_merge_seq(seq: [i64], left: i64, right: i64, new_id: i64) -> [i64] {
+  var out: [i64] = []
+  var i = 0
+  let n = seq.len()
+  while i < n {
+    if i + 1 < n and seq[i] == left and seq[i + 1] == right {
+      out.push(new_id)
+      i += 2
+    } else {
+      out.push(seq[i])
+      i += 1
+    }
+  }
+  return out
+}
+
+pub fn bpe_train(texts: [str], num_merges: i64) -> BpeTokenizer {
+  var vocab_bytes = base_vocab_bytes()
+  var merge_left: [i64] = []
+  var merge_right: [i64] = []
+  var pair_ranks: Map<i64, i64> = Map.new()
+
+  var seqs: [[i64]] = []
+  for t in texts {
+    let ids = text_to_byte_ids(t)
+    if ids.len() >= 2 {
+      seqs.push(take ids)
+    }
+  }
+
+  if num_merges <= 0 or seqs.is_empty() {
+    return BpeTokenizer {
+      merge_left: merge_left,
+      merge_right: merge_right,
+      vocab_bytes: vocab_bytes,
+      pair_ranks: pair_ranks
+    }
+  }
+
+  for step in 0..num_merges {
+    var counts: Map<i64, i64> = Map.new()
+    for s in seqs {
+      var i = 0
+      while i + 1 < s.len() {
+        let k = pair_key(s[i], s[i + 1])
+        counts[k] = (counts.get(k) ?? 0) + 1
+        i += 1
+      }
+    }
+    if counts.is_empty() { break }
+
+    var best_count = 0
+    var best_a = 0
+    var best_b = 0
+    var best_key = 0
+    for k in counts.keys() {
+      let c = counts[k]
+      let a = key_left(k)
+      let b = key_right(k)
+      if c > best_count or (c == best_count and (a < best_a or (a == best_a and b < best_b))) {
+        best_count = c
+        best_a = a
+        best_b = b
+        best_key = k
+      }
+    }
+    if best_count < 2 { break }
+
+    let new_id = 256 + merge_left.len()
+    merge_left.push(best_a)
+    merge_right.push(best_b)
+    pair_ranks[best_key] = step
+
+    var combined = vocab_bytes[best_a].clone()
+    for b in vocab_bytes[best_b] {
+      combined.push(b)
+    }
+    vocab_bytes.push(take combined)
+
+    var next_seqs: [[i64]] = []
+    for s in seqs {
+      let merged = apply_merge_seq(s, best_a, best_b, new_id)
+      if merged.len() >= 2 {
+        next_seqs.push(take merged)
+      }
+    }
+    seqs = next_seqs
+  }
+
+  return BpeTokenizer {
+    merge_left: merge_left,
+    merge_right: merge_right,
+    vocab_bytes: vocab_bytes,
+    pair_ranks: pair_ranks
+  }
+}
+
+impl BpeTokenizer {
+  pub fn train(texts: [str], num_merges: i64) -> BpeTokenizer {
+    return bpe_train(texts, num_merges)
+  }
+
+  pub fn vocab_size(self) -> i64 {
+    return self.vocab_bytes.len()
+  }
+
+  pub fn num_merges(self) -> i64 {
+    return self.merge_left.len()
+  }
+
+  pub fn encode(self, text: str) -> [i64] {
+    var ids = text_to_byte_ids(text)
+    while ids.len() >= 2 {
+      var best_rank = -1
+      var best_a = 0
+      var best_b = 0
+      var i = 0
+      while i + 1 < ids.len() {
+        let a = ids[i]
+        let b = ids[i + 1]
+        let k = pair_key(a, b)
+        match self.pair_ranks.get(k) {
+          .Some(r) => {
+            if best_rank < 0 or r < best_rank {
+              best_rank = r
+              best_a = a
+              best_b = b
+            }
+          }
+          .None => {}
+        }
+        i += 1
+      }
+      if best_rank < 0 { break }
+      let new_id = 256 + best_rank
+      ids = apply_merge_seq(ids, best_a, best_b, new_id)
+    }
+    return ids
+  }
+
+  pub fn decode(self, ids: [i64]) -> str {
+    var raw: [u8] = []
+    let n = self.vocab_bytes.len()
+    for id in ids {
+      if id >= 0 and id < n {
+        for b in self.vocab_bytes[id] {
+          raw.push(b)
+        }
+      }
+    }
+    let out = sys.bytes_to_str(raw) catch _e { return "" }
+    return out
+  }
+
+  pub fn is_empty(self) -> bool {
+    return self.merge_left.is_empty() and self.vocab_bytes.len() <= 256
+  }
+
+  pub fn num_vocab(self) -> i64 {
+    return self.vocab_bytes.len()
+  }
+
+  pub fn has_id(self, id: i64) -> bool {
+    return id >= 0 and id < self.vocab_bytes.len()
+  }
+
+  pub fn id_bytes(self, id: i64) -> [u8] {
+    if id < 0 or id >= self.vocab_bytes.len() { return [] }
+    return self.vocab_bytes[id].clone()
+  }
+
+  pub fn id_text(self, id: i64) -> str {
+    if id < 0 or id >= self.vocab_bytes.len() { return "" }
+    return sys.bytes_to_str(self.vocab_bytes[id]) ?? ""
+  }
+
+  pub fn merge_at(self, idx: i64) -> (i64, i64)? {
+    if idx < 0 or idx >= self.merge_left.len() { return .None }
+    if idx >= self.merge_right.len() { return .None }
+    return .Some((self.merge_left[idx], self.merge_right[idx]))
+  }
+
+  pub fn pair_rank(self, a: i64, b: i64) -> i64 {
+    let k = pair_key(a, b)
+    return self.pair_ranks.get(k) ?? -1
+  }
+
+  pub fn contains_merge(self, a: i64, b: i64) -> bool {
+    return self.pair_rank(a, b) >= 0
+  }
+
+  pub fn encode_one(self, text: str) -> [i64] {
+    return self.encode(text)
+  }
+
+  pub fn decode_safe(self, ids: [i64]) -> str {
+    return self.decode(ids)
+  }
+}

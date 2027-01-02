@@ -1,0 +1,44 @@
+struct Pt { a: str, b: [str] }
+fn clip(mut s: str) -> str { let old = s
+  s = "changed ${old}"
+  return old }
+fn popit(mut xs: [str]) -> str { return xs.pop() ?? "-" }
+fn two(a: str, b: str) -> str { return "${a}|${b}" }
+fn three(a: str?, b: str, take c: [str]) -> str { let n = c.len()
+  return "${a}|${b}|${n}" }
+fn maybe(x: bool) -> [str]? { if x { return ["yes", "si"] }
+  return .None }
+fn main() {
+  var s = "one${1}"
+  print(two(s, clip(mut s)), s)
+  var xs = ["a${1}", "b${2}", "c${3}"]
+  print(two(xs[2], popit(mut xs)), xs)
+  print(three(xs[0], xs[1], take xs))
+  xs = ["n${1}"]
+  xs[0] = "${xs[0]}${xs[0]}"
+  xs.push(xs[0])
+  xs.insert(0, xs[0])
+  print(xs)
+  let p = Pt { a: xs[0], b: xs }
+  print(p)
+  let q = maybe(true) else { return }
+  print(q)
+  let r = maybe(false) ?? ["d${0}"]
+  print(r)
+  var o: str? = "x${9}"
+  match o {
+    .Some(v) => { o = .None
+      print(v, o) }
+    .None => print("none")
+  }
+  for w in ["p${1}", "q${2}"] { var ws = [w]
+    ws.push(w)
+    print(ws) }
+  for w in maybe(true) ?? [] { print(w) }
+  var m: Map<str, [str]> = Map.new()
+  m["k${1}"] = ["v${1}"]
+  m["k${1}"] = ["w${1}"]
+  m.set("z", m["k1"].clone())
+  m["z"].push("q")
+  print(m, m.values())
+}

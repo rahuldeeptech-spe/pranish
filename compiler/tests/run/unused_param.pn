@@ -1,0 +1,12 @@
+fn apply(f: fn(i64, str) -> i64) -> i64 {
+  return f(7, "x")
+}
+
+fn keep(n: i64, _s: str) -> i64 {
+  return n
+}
+
+fn main() {
+  let step = 10
+  print(apply(fn(_n, _s) => 1), apply(fn(n, _s) => n + step), apply(fn(_n, s) => s.len()), apply(keep))
+}

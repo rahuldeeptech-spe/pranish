@@ -1,0 +1,5 @@
+fn main() {
+  let n = i64.max_value()
+  print("before")
+  print(n + 1)
+}

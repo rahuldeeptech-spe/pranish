@@ -1,0 +1,32 @@
+import std.http
+
+fn page(names: [str]) -> str {
+  var rows = ""
+  for n in names {
+    rows = "${rows}<li>${http.escape(n)}</li>"
+  }
+  return "<ul>${rows}</ul>"
+}
+
+fn main() fails {
+  let server = http.listen("127.0.0.1", 0)?
+  print(server.port)
+  var names: [str] = []
+  while true {
+    let r = server.next()?
+    match r.path {
+      "/" => r.html(200, page(names))
+      "/add" if r.method == "POST" => {
+        names.push(r.form().get("name") ?? "")
+        r.redirect("/")
+      }
+      "/find" => r.text(200, r.query.get("q") ?? "nothing")
+      "/silent" => {}
+      "/stop" => {
+        r.text(200, "bye")
+        return
+      }
+      _ => r.text(404, "not here")
+    }
+  }
+}

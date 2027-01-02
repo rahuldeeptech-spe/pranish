@@ -1,0 +1,7 @@
+key true
+bad_hs true true true true true true true true
+origin true true true true true true true
+roundtrip true true true true true true true
+hostile_hdr true true true true true true true true true true true true true true
+hostile_msg true true true true true true true true true true true
+live true true true true true true 1002 1007 1009

@@ -1,0 +1,157 @@
+pub fn sum(items: [i64]) -> i64 {
+  var total = 0
+  for x in items { total += x }
+  return total
+}
+
+pub fn min<T: Ord + Clone>(items: [T]) -> T? {
+  if items.is_empty() { return .None }
+  var best = items[0].clone()
+  for x in items {
+    if x < best { best = x.clone() }
+  }
+  return best
+}
+
+pub fn max<T: Ord + Clone>(items: [T]) -> T? {
+  if items.is_empty() { return .None }
+  var best = items[0].clone()
+  for x in items {
+    if x > best { best = x.clone() }
+  }
+  return best
+}
+
+pub fn index_of<T>(items: [T], wanted: T) -> i64? {
+  var i = 0
+  for x in items {
+    if x == wanted { return i }
+    i += 1
+  }
+  return .None
+}
+
+pub fn unique<T: Clone>(items: [T]) -> [T] {
+  var out: [T] = []
+  for x in items {
+    if not out.contains(x) { out.push(x.clone()) }
+  }
+  return out
+}
+
+pub fn chunk<T: Clone>(items: [T], size: i64) -> [[T]]? {
+  if size < 1 { return .None }
+  var out: [[T]] = []
+  var i = 0
+  let n = items.len()
+  while i < n {
+    var part: [T] = []
+    var left = size
+    while left > 0 and i < n {
+      part.push(items[i].clone())
+      i += 1
+      left -= 1
+    }
+    out.push(take part)
+  }
+  return out
+}
+
+pub fn reversed<T: Clone>(items: [T]) -> [T] {
+  var out = items.clone()
+  out.reverse()
+  return out
+}
+
+pub fn prefix<T: Clone>(items: [T], n: i64) -> [T] {
+  var out: [T] = []
+  var i = 0
+  let nlen = items.len()
+  while i < n and i < nlen {
+    out.push(items[i].clone())
+    i += 1
+  }
+  return out
+}
+
+pub fn skip<T: Clone>(items: [T], n: i64) -> [T] {
+  var out: [T] = []
+  var i = 0
+  let nlen = items.len()
+  if n > 0 { i = n }
+  if i > nlen { i = nlen }
+  while i < nlen {
+    out.push(items[i].clone())
+    i += 1
+  }
+  return out
+}
+
+pub fn contains<T>(items: [T], wanted: T) -> bool {
+  for x in items {
+    if x == wanted { return true }
+  }
+  return false
+}
+
+pub fn first<T: Clone>(items: [T]) -> T? {
+  if items.is_empty() { return .None }
+  return items[0].clone()
+}
+
+pub fn last<T: Clone>(items: [T]) -> T? {
+  if items.is_empty() { return .None }
+  return items[items.len() - 1].clone()
+}
+
+pub fn count<T>(items: [T], wanted: T) -> i64 {
+  var total = 0
+  for x in items {
+    if x == wanted { total += 1 }
+  }
+  return total
+}
+
+pub fn is_empty<T>(items: [T]) -> bool {
+  return items.len() == 0
+}
+
+pub fn concat<T: Clone>(a: [T], b: [T]) -> [T] {
+  var out: [T] = []
+  for x in a { out.push(x.clone()) }
+  for x in b { out.push(x.clone()) }
+  return out
+}
+
+pub fn flatten<T: Clone>(items: [[T]]) -> [T] {
+  var out: [T] = []
+  for row in items {
+    for x in row { out.push(x.clone()) }
+  }
+  return out
+}
+
+pub fn repeat<T: Clone>(item: T, n: i64) -> [T] {
+  var out: [T] = []
+  if n < 1 { return out }
+  var i = 0
+  while i < n {
+    out.push(item.clone())
+    i += 1
+  }
+  return out
+}
+
+pub fn take_last<T: Clone>(items: [T], n: i64) -> [T] {
+  var out: [T] = []
+  if n < 1 { return out }
+  let len = items.len()
+  var start = len - n
+  if start < 0 { start = 0 }
+  var i = start
+  while i < len {
+    out.push(items[i].clone())
+    i += 1
+  }
+  return out
+}

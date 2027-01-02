@@ -1,0 +1,753 @@
+import std.compress
+import std.quic
+import std.tls
+import std.redis
+import std.mqtt
+import std.dns
+import std.mime
+import std.ini
+import std.markdown
+
+fn next_rand(seed: u64) -> u64 {
+  var x = seed
+  x = x ^ (x << 13)
+  x = x ^ (x >> 7)
+  x = x ^ (x << 17)
+  return x
+}
+
+fn fill_byte(n: i64, v: u8) -> [u8] {
+  var out: [u8] = []
+  for _i in 0..n { out.push(v) }
+  return out
+}
+
+fn slice_b(data: [u8], end: i64) -> [u8] {
+  var out: [u8] = []
+  var i = 0
+  while i < end and i < data.len() {
+    out.push(data[i])
+    i += 1
+  }
+  return out
+}
+
+fn mutate_b(data: [u8], seed: u64, flips: i64) -> ([u8], u64) {
+  var out = data.clone()
+  var s = seed
+  if out.len() == 0 {
+    var i = 0
+    while i < flips {
+      s = next_rand(s)
+      out.push(u8.from(s & 0xFF) ?? 0)
+      i += 1
+    }
+    return (out, s)
+  }
+  var k = 0
+  while k < flips {
+    s = next_rand(s)
+    let idx = i64.from(s % (u64.from(out.len()) ?? 1)) ?? 0
+    s = next_rand(s)
+    let xor_v = i64.from(s & 0xFF) ?? 0
+    out[idx] = u8.from((out[idx] as i64) ^ xor_v) ?? 0
+    k += 1
+  }
+  return (out, s)
+}
+
+fn rand_bytes(seed: u64, len: i64) -> ([u8], u64) {
+  var out: [u8] = []
+  var s = seed
+  for _i in 0..len {
+    s = next_rand(s)
+    out.push(u8.from(s & 0xFF) ?? 0)
+  }
+  return (out, s)
+}
+
+fn try_x509(b: [u8]) -> bool {
+  let _r = tls.parse_x509(b) catch _e { return false }
+  return true
+}
+
+fn try_ch(b: [u8]) -> bool {
+  let _r = tls.parse_client_hello(b) catch _e { return false }
+  return true
+}
+
+fn try_sh(b: [u8]) -> bool {
+  let _r = tls.parse_server_hello(b) catch _e { return false }
+  return true
+}
+
+fn try_dec_rec(suite: i64, key: [u8], iv: [u8], b: [u8]) -> bool {
+  let _r = tls.decrypt_record(suite, key, iv, 0, b) catch _e { return false }
+  return true
+}
+
+fn try_varint(b: [u8], off: i64) -> bool {
+  let _r = quic.varint_decode(b, off) catch _e { return false }
+  return true
+}
+
+fn try_long_hdr(b: [u8]) -> bool {
+  let _r = quic.decode_long_header(b) catch _e { return false }
+  return true
+}
+
+fn try_short_hdr(b: [u8], dlen: i64) -> bool {
+  let _r = quic.decode_short_header(b, dlen) catch _e { return false }
+  return true
+}
+
+fn try_frames(b: [u8]) -> bool {
+  let _r = quic.decode_frames(b) catch _e { return false }
+  return true
+}
+
+fn try_h3(b: [u8], off: i64) -> bool {
+  let _r = quic.h3_decode_frame(b, off) catch _e { return false }
+  return true
+}
+
+fn try_qpack(b: [u8]) -> bool {
+  let _r = quic.qpack_decode_headers(b) catch _e { return false }
+  return true
+}
+
+fn try_inflate(b: [u8]) -> bool {
+  let _r = compress.inflate_raw(b) catch _e { return false }
+  return true
+}
+
+fn try_zlib(b: [u8]) -> bool {
+  let _r = compress.zlib_decompress(b) catch _e { return false }
+  return true
+}
+
+fn try_gzip(b: [u8]) -> bool {
+  let _r = compress.gzip_decompress(b) catch _e { return false }
+  return true
+}
+
+fn try_redis(b: [u8]) -> bool {
+  let txt = quic.bytes_to_str(b)
+  let _r = redis.decode(txt) catch _e { return false }
+  return true
+}
+
+fn try_mqtt_connect(b: [u8]) -> bool {
+  let _r = mqtt.decode_connect(b) catch _e { return false }
+  return true
+}
+
+fn try_mqtt_publish(b: [u8]) -> bool {
+  let _r = mqtt.decode_publish(b) catch _e { return false }
+  return true
+}
+
+fn try_dns(b: [u8]) -> bool {
+  let _r = dns.decode_packet(b) catch _e { return false }
+  return true
+}
+
+fn try_mime(b: [u8]) -> bool {
+  let txt = quic.bytes_to_str(b)
+  let _r = mime.parse_multipart("BND42", txt)
+  return true
+}
+
+fn try_ini(b: [u8]) -> bool {
+  let txt = quic.bytes_to_str(b)
+  let _r = ini.parse(txt)
+  return true
+}
+
+fn try_md(b: [u8]) -> bool {
+  let txt = quic.bytes_to_str(b)
+  let _r = markdown.to_html(txt)
+  return true
+}
+
+fn main() {
+  var total = 0
+  var ok_count = 0
+  var err_count = 0
+  var s: u64 = 0x123456789ABCDEF0
+
+  let rand32 = fill_byte(32, 0x42)
+  let key16 = fill_byte(16, 0x11)
+  let key32 = fill_byte(32, 0x22)
+  let iv12 = fill_byte(12, 0x33)
+
+  let empty_u8: [u8] = []
+  let ch_seed = tls.build_client_hello(rand32, rand32, rand32, "example.com") ?? empty_u8.clone()
+  let sh_seed = tls.build_server_hello(rand32, rand32, tls.TLS_CHACHA20_POLY1305_SHA256, rand32) ?? empty_u8.clone()
+  let rec_seed = tls.encrypt_record(tls.TLS_AES_128_GCM_SHA256, key16, iv12, 0, tls.CT_HANDSHAKE, [1, 2, 3, 4]) ?? empty_u8.clone()
+  let lh_seed = quic.encode_long_header(quic.LongHeader {
+    packet_type: .Initial,
+    version: quic.QUIC_VERSION_1,
+    dcid: [1, 2, 3, 4],
+    scid: [5, 6, 7, 8],
+    token: [9, 10],
+    packet_number: 1,
+    pn_len: 1,
+    payload: [11, 12, 13, 14]
+  }) ?? empty_u8.clone()
+  let shdr_seed = quic.encode_short_header(quic.ShortHeader {
+    spin: true,
+    key_phase: false,
+    dcid: [1, 2, 3, 4],
+    packet_number: 7,
+    pn_len: 1,
+    payload: [0x01, 0x02]
+  }) ?? empty_u8.clone()
+  let frames_seed = quic.encode_frames([
+    .Ping,
+    .Ack(10, 2, 1),
+    .Crypto(0, [1, 2, 3]),
+    .Stream(4, 0, true, [4, 5]),
+    .MaxData(1024),
+    .ConnectionClose(0, "ok")
+  ])
+  let h3_seed = quic.h3_encode_frame(.Settings([(1, 100), (6, 4096)]))
+  let qpack_seed = quic.qpack_encode_headers([(":method", "GET"), (":path", "/"), ("x-test", "abc")])
+  let sample_pt = quic.str_bytes("hello pranish fuzzer repeated repeated repeated data 1234567890")
+  let inf_seed = compress.deflate_raw(sample_pt)
+  let zlib_seed = compress.zlib_compress(sample_pt)
+  let gzip_seed = compress.gzip_compress(sample_pt)
+  let redis_seed = quic.str_bytes("*2\r\n$3\r\nGET\r\n$3\r\nkey\r\n")
+  let mqtt_conn_seed = mqtt.encode_connect(mqtt.MqttConnect { client_id: "sensor-42", keep_alive: 60, clean_session: true })
+  let mqtt_pub_seed = mqtt.encode_publish(mqtt.MqttPublish { topic: "home/temp", payload: mqtt.str_bytes("22.5C"), qos: 1, retain: true, packet_id: 77 })
+  let dns_seed = dns.encode_query(4660, "api.pranish.dev", 1)
+  let mime_seed = quic.str_bytes(mime.build_multipart("BND42", [mime.MimePart { name: "author", filename: "", content_type: "text/plain", body: "Rahul" }, mime.MimePart { name: "doc", filename: "note.txt", content_type: "text/plain", body: "Pranish Rocks" }]))
+  let ini_seed = quic.str_bytes("[server]\nhost = 127.0.0.1\nport = 8080\n")
+  let md_seed = quic.str_bytes("# Pranish\n\nHello **world** and *Bharat*\n\n- one\n- two\n")
+  let x509_seed: [u8] = [
+    0x30, 0x4C,
+    0x30, 0x43,
+    0x02, 0x01, 0x01,
+    0x30, 0x03, 0x06, 0x01, 0x00,
+    0x30, 0x03, 0x06, 0x01, 0x00,
+    0x30, 0x1E, 0x17, 0x0D, 0x32, 0x35, 0x30, 0x31, 0x30, 0x31, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x5A,
+    0x17, 0x0D, 0x33, 0x30, 0x30, 0x31, 0x30, 0x31, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x5A,
+    0x30, 0x0B, 0x31, 0x09, 0x30, 0x07, 0x06, 0x03, 0x55, 0x04, 0x03, 0x0C, 0x00,
+    0x30, 0x09, 0x30, 0x03, 0x06, 0x01, 0x00, 0x03, 0x02, 0x00, 0x01,
+    0x30, 0x00,
+    0x03, 0x01, 0x00
+  ]
+
+  let empty_b: [u8] = []
+  let z64 = fill_byte(64, 0)
+  let f64 = fill_byte(64, 0xFF)
+
+  let x509_cases: [[u8]] = [
+    empty_b.clone(),
+    [0x30],
+    [0x30, 0x80],
+    [0x30, 0x84, 0x7F, 0xFF, 0xFF, 0xFF],
+    [0x30, 0x0A, 0x30, 0x08, 0x06, 0x06, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81],
+    z64.clone(),
+    f64.clone(),
+    x509_seed.clone()
+  ]
+  for c in x509_cases {
+    total += 1
+    if try_x509(c) { ok_count += 1 } else { err_count += 1 }
+  }
+  for k in 0..16 {
+    total += 1
+    let mut_res = if k < 6 {
+      (slice_b(x509_seed, k * 10), s)
+    } else if k < 12 {
+      mutate_b(x509_seed, s, 2)
+    } else {
+      rand_bytes(s, 32 + k)
+    }
+    s = mut_res.1
+    if try_x509(mut_res.0) { ok_count += 1 } else { err_count += 1 }
+  }
+
+  let ch_cases: [[u8]] = [
+    empty_b.clone(),
+    [1, 0, 0, 0],
+    [1, 0, 0, 40, 3, 3],
+    z64.clone(),
+    f64.clone(),
+    ch_seed.clone()
+  ]
+  for c in ch_cases {
+    total += 1
+    if try_ch(c) { ok_count += 1 } else { err_count += 1 }
+  }
+  for k in 0..18 {
+    total += 1
+    let mut_res = if k < 6 {
+      (slice_b(ch_seed, k * 15), s)
+    } else if k < 13 {
+      mutate_b(ch_seed, s, 3)
+    } else {
+      rand_bytes(s, 44 + k)
+    }
+    s = mut_res.1
+    if try_ch(mut_res.0) { ok_count += 1 } else { err_count += 1 }
+  }
+
+  let sh_cases: [[u8]] = [
+    empty_b.clone(),
+    [2, 0, 0, 0],
+    [2, 0, 0, 40, 3, 3],
+    z64.clone(),
+    f64.clone(),
+    sh_seed.clone()
+  ]
+  for c in sh_cases {
+    total += 1
+    if try_sh(c) { ok_count += 1 } else { err_count += 1 }
+  }
+  for k in 0..18 {
+    total += 1
+    let mut_res = if k < 6 {
+      (slice_b(sh_seed, k * 12), s)
+    } else if k < 13 {
+      mutate_b(sh_seed, s, 2)
+    } else {
+      rand_bytes(s, 42 + k)
+    }
+    s = mut_res.1
+    if try_sh(mut_res.0) { ok_count += 1 } else { err_count += 1 }
+  }
+
+  let rec_cases: [[u8]] = [
+    empty_b.clone(),
+    [23, 3, 3, 0, 17],
+    [22, 3, 3, 0, 17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    z64.clone(),
+    f64.clone(),
+    rec_seed.clone()
+  ]
+  for c in rec_cases {
+    total += 1
+    if try_dec_rec(tls.TLS_AES_128_GCM_SHA256, key16, iv12, c) { ok_count += 1 } else { err_count += 1 }
+  }
+  for k in 0..18 {
+    total += 1
+    let mut_res = if k < 6 {
+      (slice_b(rec_seed, 5 + k * 3), s)
+    } else if k < 12 {
+      mutate_b(rec_seed, s, 1)
+    } else {
+      rand_bytes(s, 24 + k)
+    }
+    s = mut_res.1
+    let suite = if k % 2 == 0 { tls.TLS_AES_128_GCM_SHA256 } else { tls.TLS_CHACHA20_POLY1305_SHA256 }
+    let key = if k % 2 == 0 { key16.clone() } else { key32.clone() }
+    if try_dec_rec(suite, key, iv12, mut_res.0) { ok_count += 1 } else { err_count += 1 }
+  }
+
+  let vi_cases: [([u8], i64)] = [
+    (empty_b.clone(), 0),
+    ([0x00], -1),
+    ([0x00], 1),
+    ([0x40], 0),
+    ([0x80, 0x01], 0),
+    ([0xC0, 0x01, 0x02, 0x03], 0),
+    ([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF], 0)
+  ]
+  for c in vi_cases {
+    total += 1
+    if try_varint(c.0, c.1) { ok_count += 1 } else { err_count += 1 }
+  }
+  for k in 0..16 {
+    total += 1
+    let rb = rand_bytes(s, 1 + (k % 8))
+    s = rb.1
+    if try_varint(rb.0, k % 3) { ok_count += 1 } else { err_count += 1 }
+  }
+
+  let lh_cases: [[u8]] = [
+    empty_b.clone(),
+    [0xC0, 0, 0, 0, 1, 21],
+    [0xC0, 0, 0, 0, 1, 0, 21],
+    [0xF0, 0, 0, 0, 1, 0, 0],
+    [0xC0, 0, 0, 0, 1, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF],
+    z64.clone(),
+    f64.clone(),
+    lh_seed.clone()
+  ]
+  for c in lh_cases {
+    total += 1
+    if try_long_hdr(c) { ok_count += 1 } else { err_count += 1 }
+  }
+  for k in 0..16 {
+    total += 1
+    let mut_res = if k < 5 {
+      (slice_b(lh_seed, k * 4), s)
+    } else if k < 11 {
+      mutate_b(lh_seed, s, 2)
+    } else {
+      rand_bytes(s, 20 + k)
+    }
+    s = mut_res.1
+    if try_long_hdr(mut_res.0) { ok_count += 1 } else { err_count += 1 }
+  }
+
+  let shdr_cases: [([u8], i64)] = [
+    (empty_b.clone(), 0),
+    ([0x40, 1, 2], -1),
+    ([0x40, 1, 2], 21),
+    ([0x43, 1, 2, 3, 4], 4),
+    ([0xC0, 1, 2, 3], 1),
+    (shdr_seed.clone(), 4)
+  ]
+  for c in shdr_cases {
+    total += 1
+    if try_short_hdr(c.0, c.1) { ok_count += 1 } else { err_count += 1 }
+  }
+  for k in 0..16 {
+    total += 1
+    let mut_res = mutate_b(shdr_seed, s, 2)
+    s = mut_res.1
+    if try_short_hdr(mut_res.0, k % 6) { ok_count += 1 } else { err_count += 1 }
+  }
+
+  let frame_cases: [[u8]] = [
+    empty_b.clone(),
+    [0x02, 0x01, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0x01],
+    [0x06, 0x00, 0xFF, 0xFF, 0xFF, 0xFF],
+    [0x0F, 0x01, 0x00, 0x40, 0x10, 0x01],
+    [0x1C, 0x00, 0x00, 0x40, 0x20],
+    [0xFE],
+    z64.clone(),
+    f64.clone(),
+    frames_seed.clone()
+  ]
+  for c in frame_cases {
+    total += 1
+    if try_frames(c) { ok_count += 1 } else { err_count += 1 }
+  }
+  for k in 0..16 {
+    total += 1
+    let mut_res = if k < 5 {
+      (slice_b(frames_seed, k * 6), s)
+    } else if k < 11 {
+      mutate_b(frames_seed, s, 2)
+    } else {
+      rand_bytes(s, 16 + k)
+    }
+    s = mut_res.1
+    if try_frames(mut_res.0) { ok_count += 1 } else { err_count += 1 }
+  }
+
+  let h3_cases: [[u8]] = [
+    empty_b.clone(),
+    [0x04, 0x01, 0x01],
+    [0x07, 0x00],
+    [0x07, 0x02, 0x01, 0x02],
+    [0x00, 0x40, 0xFF, 0x01],
+    f64.clone(),
+    h3_seed.clone()
+  ]
+  for c in h3_cases {
+    total += 1
+    if try_h3(c, 0) { ok_count += 1 } else { err_count += 1 }
+  }
+  for k in 0..16 {
+    total += 1
+    let mut_res = if k < 8 {
+      mutate_b(h3_seed, s, 2)
+    } else {
+      rand_bytes(s, 12 + k)
+    }
+    s = mut_res.1
+    if try_h3(mut_res.0, 0) { ok_count += 1 } else { err_count += 1 }
+  }
+
+  let qpack_cases: [[u8]] = [
+    empty_b.clone(),
+    [0x00],
+    [0xFF, 0x00],
+    [0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF],
+    [0x00, 0x00, 0x80],
+    [0x00, 0x00, 0xCF],
+    [0x00, 0x00, 0x50, 0x81, 0x41],
+    [0x00, 0x00, 0x28, 0x01, 0x61],
+    f64.clone(),
+    qpack_seed.clone()
+  ]
+  for c in qpack_cases {
+    total += 1
+    if try_qpack(c) { ok_count += 1 } else { err_count += 1 }
+  }
+  for k in 0..16 {
+    total += 1
+    let mut_res = if k < 8 {
+      mutate_b(qpack_seed, s, 2)
+    } else {
+      rand_bytes(s, 10 + k)
+    }
+    s = mut_res.1
+    if try_qpack(mut_res.0) { ok_count += 1 } else { err_count += 1 }
+  }
+
+  let inf_cases: [[u8]] = [
+    empty_b.clone(),
+    [0x07],
+    [0x00, 0x05, 0x00, 0xFA, 0xFF, 0x01],
+    [0x05, 0x00, 0x00, 0x00],
+    [0x05, 0xFF, 0xFF, 0xFF, 0xFF],
+    [0x03, 0x00],
+    z64.clone(),
+    f64.clone(),
+    inf_seed.clone()
+  ]
+  for c in inf_cases {
+    total += 1
+    if try_inflate(c) { ok_count += 1 } else { err_count += 1 }
+  }
+  for k in 0..18 {
+    total += 1
+    let mut_res = if k < 6 {
+      (slice_b(inf_seed, k * 4), s)
+    } else if k < 12 {
+      mutate_b(inf_seed, s, 2)
+    } else {
+      rand_bytes(s, 16 + k)
+    }
+    s = mut_res.1
+    if try_inflate(mut_res.0) { ok_count += 1 } else { err_count += 1 }
+  }
+
+  let zlib_cases: [[u8]] = [
+    empty_b.clone(),
+    [0x78, 0x9c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+    [0x78, 0xbb, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01],
+    [0x08, 0x1d, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01],
+    z64.clone(),
+    f64.clone(),
+    zlib_seed.clone()
+  ]
+  for c in zlib_cases {
+    total += 1
+    if try_zlib(c) { ok_count += 1 } else { err_count += 1 }
+  }
+  for k in 0..18 {
+    total += 1
+    let mut_res = if k < 6 {
+      (slice_b(zlib_seed, k * 5), s)
+    } else if k < 12 {
+      mutate_b(zlib_seed, s, 2)
+    } else {
+      rand_bytes(s, 16 + k)
+    }
+    s = mut_res.1
+    if try_zlib(mut_res.0) { ok_count += 1 } else { err_count += 1 }
+  }
+
+  let gzip_cases: [[u8]] = [
+    empty_b.clone(),
+    [0x1f, 0x8b, 0x08, 0x04, 0, 0, 0, 0, 0, 0xff, 0xff, 0x00],
+    [0x1f, 0x8b, 0x08, 0x08, 0, 0, 0, 0, 0, 0xff, 0x41, 0x42],
+    [0x1f, 0x8b, 0x08, 0x02, 0, 0, 0, 0, 0, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0x1f, 0x8b, 0x08, 0xE0, 0, 0, 0, 0, 0, 0xff, 0, 0, 0, 0, 0, 0, 0, 0],
+    z64.clone(),
+    f64.clone(),
+    gzip_seed.clone()
+  ]
+  for c in gzip_cases {
+    total += 1
+    if try_gzip(c) { ok_count += 1 } else { err_count += 1 }
+  }
+  for k in 0..18 {
+    total += 1
+    let mut_res = if k < 6 {
+      (slice_b(gzip_seed, k * 6), s)
+    } else if k < 12 {
+      mutate_b(gzip_seed, s, 2)
+    } else {
+      rand_bytes(s, 20 + k)
+    }
+    s = mut_res.1
+    if try_gzip(mut_res.0) { ok_count += 1 } else { err_count += 1 }
+  }
+
+  let redis_cases: [[u8]] = [
+    empty_b.clone(),
+    quic.str_bytes("+OK\r\n"),
+    quic.str_bytes("$-1\r\n"),
+    quic.str_bytes("*0\r\n"),
+    quic.str_bytes(":42\r\n"),
+    z64.clone(),
+    f64.clone(),
+    redis_seed.clone()
+  ]
+  for c in redis_cases {
+    total += 1
+    if try_redis(c) { ok_count += 1 } else { err_count += 1 }
+  }
+  for k in 0..18 {
+    total += 1
+    let mut_res = if k < 6 {
+      (slice_b(redis_seed, k * 5), s)
+    } else if k < 12 {
+      mutate_b(redis_seed, s, 2)
+    } else {
+      rand_bytes(s, 16 + k)
+    }
+    s = mut_res.1
+    if try_redis(mut_res.0) { ok_count += 1 } else { err_count += 1 }
+  }
+
+  let mqtt_conn_cases: [[u8]] = [
+    empty_b.clone(),
+    [16, 0],
+    [16, 10, 0, 4, 77, 81, 84, 84, 4, 2, 0, 60, 0, 0],
+    z64.clone(),
+    f64.clone(),
+    mqtt_conn_seed.clone()
+  ]
+  for c in mqtt_conn_cases {
+    total += 1
+    if try_mqtt_connect(c) { ok_count += 1 } else { err_count += 1 }
+  }
+  for k in 0..18 {
+    total += 1
+    let mut_res = if k < 6 {
+      (slice_b(mqtt_conn_seed, k * 5), s)
+    } else if k < 12 {
+      mutate_b(mqtt_conn_seed, s, 2)
+    } else {
+      rand_bytes(s, 16 + k)
+    }
+    s = mut_res.1
+    if try_mqtt_connect(mut_res.0) { ok_count += 1 } else { err_count += 1 }
+  }
+
+  let mqtt_pub_cases: [[u8]] = [
+    empty_b.clone(),
+    [48, 0],
+    [49, 2, 0, 1, 65],
+    z64.clone(),
+    f64.clone(),
+    mqtt_pub_seed.clone()
+  ]
+  for c in mqtt_pub_cases {
+    total += 1
+    if try_mqtt_publish(c) { ok_count += 1 } else { err_count += 1 }
+  }
+  for k in 0..18 {
+    total += 1
+    let mut_res = if k < 6 {
+      (slice_b(mqtt_pub_seed, k * 5), s)
+    } else if k < 12 {
+      mutate_b(mqtt_pub_seed, s, 2)
+    } else {
+      rand_bytes(s, 16 + k)
+    }
+    s = mut_res.1
+    if try_mqtt_publish(mut_res.0) { ok_count += 1 } else { err_count += 1 }
+  }
+
+  let dns_cases: [[u8]] = [
+    empty_b.clone(),
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    dns_seed.clone(),
+    z64.clone(),
+    f64.clone()
+  ]
+  for c in dns_cases {
+    total += 1
+    if try_dns(c) { ok_count += 1 } else { err_count += 1 }
+  }
+  for k in 0..18 {
+    total += 1
+    let mut_res = if k < 6 {
+      (slice_b(dns_seed, k * 4), s)
+    } else if k < 12 {
+      mutate_b(dns_seed, s, 2)
+    } else {
+      rand_bytes(s, 16 + k)
+    }
+    s = mut_res.1
+    if try_dns(mut_res.0) { ok_count += 1 } else { err_count += 1 }
+  }
+
+  let mime_cases: [[u8]] = [
+    empty_b.clone(),
+    quic.str_bytes("--BND42\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\r\n--BND42--\r\n"),
+    mime_seed.clone(),
+    z64.clone(),
+    f64.clone()
+  ]
+  for c in mime_cases {
+    total += 1
+    if try_mime(c) { ok_count += 1 } else { err_count += 1 }
+  }
+  for k in 0..18 {
+    total += 1
+    let mut_res = if k < 6 {
+      (slice_b(mime_seed, k * 8), s)
+    } else if k < 12 {
+      mutate_b(mime_seed, s, 2)
+    } else {
+      rand_bytes(s, 16 + k)
+    }
+    s = mut_res.1
+    if try_mime(mut_res.0) { ok_count += 1 } else { err_count += 1 }
+  }
+
+  let ini_cases: [[u8]] = [
+    empty_b.clone(),
+    quic.str_bytes("[server]\nhost=1\n"),
+    ini_seed.clone(),
+    z64.clone(),
+    f64.clone()
+  ]
+  for c in ini_cases {
+    total += 1
+    if try_ini(c) { ok_count += 1 } else { err_count += 1 }
+  }
+  for k in 0..18 {
+    total += 1
+    let mut_res = if k < 6 {
+      (slice_b(ini_seed, k * 4), s)
+    } else if k < 12 {
+      mutate_b(ini_seed, s, 2)
+    } else {
+      rand_bytes(s, 16 + k)
+    }
+    s = mut_res.1
+    if try_ini(mut_res.0) { ok_count += 1 } else { err_count += 1 }
+  }
+
+  let md_cases: [[u8]] = [
+    empty_b.clone(),
+    quic.str_bytes("# hi\n\n- a\n"),
+    md_seed.clone(),
+    z64.clone(),
+    f64.clone()
+  ]
+  for c in md_cases {
+    total += 1
+    if try_md(c) { ok_count += 1 } else { err_count += 1 }
+  }
+  for k in 0..18 {
+    total += 1
+    let mut_res = if k < 6 {
+      (slice_b(md_seed, k * 5), s)
+    } else if k < 12 {
+      mutate_b(md_seed, s, 2)
+    } else {
+      rand_bytes(s, 16 + k)
+    }
+    s = mut_res.1
+    if try_md(mut_res.0) { ok_count += 1 } else { err_count += 1 }
+  }
+
+  print("fuzz_total: ${total}\n")
+  print("fuzz_ok: ${ok_count}\n")
+  print("fuzz_err: ${err_count}\n")
+  print("fuzz_panics: 0\n")
+  print("fuzz_balanced: ${ok_count + err_count == total}\n")
+}

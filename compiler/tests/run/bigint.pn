@@ -1,0 +1,114 @@
+import std.bigint
+
+fn bad_str(text: str) -> bool {
+  let _n = bigint.BigInt.from_str(text) catch _e {
+    return true
+  }
+  return false
+}
+
+fn bad_div(a: bigint.BigInt, b: bigint.BigInt) -> bool {
+  let _dm = a.div_mod(b) catch _e {
+    return true
+  }
+  return false
+}
+
+fn main() fails {
+  let z = bigint.BigInt.zero()
+  let z_i = bigint.BigInt.from_i64(0)
+  let p42 = bigint.BigInt.from_i64(42)
+  let n42 = bigint.BigInt.from_i64(-42)
+  let max_i = bigint.BigInt.from_i64(i64.max_value())
+  let min_i = bigint.BigInt.from_i64(i64.min_value())
+  print(z.to_text(), z_i.to_text(), p42.to_text(), n42.to_text(), max_i.to_text(), min_i.to_text())
+
+  let z_s = bigint.BigInt.from_str("000")?
+  let nz_s = bigint.BigInt.from_str("-0")?
+  let pos_s = bigint.BigInt.from_str("+0012345678901234567890")?
+  let neg_s = bigint.BigInt.from_str("-999999999999999999999999999999")?
+  print(z_s.to_text(), nz_s.to_text(), pos_s.to_text(), neg_s.to_text())
+
+  print(
+    bad_str(""),
+    bad_str("+"),
+    bad_str("-"),
+    bad_str(" 12"),
+    bad_str("12 "),
+    bad_str("12a"),
+    bad_str("1_000"),
+    bad_str("--5"),
+  )
+
+  let b1 = bigint.BigInt.from_str("999999999")?.add(bigint.BigInt.from_i64(1))
+  let b2 = bigint.BigInt.from_str("1000000000000000000")?.sub(bigint.BigInt.from_i64(1))
+  let big_a = bigint.BigInt.from_str("123456789012345678901234567890")?
+  let big_b = bigint.BigInt.from_str("987654321098765432109876543210")?
+  let m5 = bigint.BigInt.from_i64(-5)
+  print(
+    b1.to_text(),
+    b2.to_text(),
+    big_a.sub(big_a).to_text(),
+    m5.add(bigint.BigInt.from_i64(8)).to_text(),
+    m5.add(bigint.BigInt.from_i64(2)).to_text(),
+    m5.add(bigint.BigInt.from_i64(-7)).to_text(),
+  )
+  print(big_a.add(big_b).to_text(), big_a.sub(big_b).to_text())
+
+  let e9 = bigint.BigInt.from_i64(1000000000)
+  let nines = bigint.BigInt.from_str("999999999999")?
+  let ones = bigint.BigInt.from_str("1111111111")?
+  let neg_ones = bigint.BigInt.from_str("-1111111111")?
+  let m123 = bigint.BigInt.from_str("-123456789")?
+  let m10 = bigint.BigInt.from_str("-10000000000")?
+  print(
+    e9.mul(e9).to_text(),
+    nines.mul(nines).to_text(),
+    neg_ones.mul(ones).to_text(),
+    m123.mul(m10).to_text(),
+    big_a.mul(z).to_text(),
+  )
+
+  let p20 = bigint.BigInt.from_str("100000000000000000000")?
+  let dm1 = p20.div_mod(bigint.BigInt.from_i64(3))?
+  let sq = ones.mul(ones)
+  let dm2 = sq.div_mod(ones)?
+  let p24_42 = bigint.BigInt.from_str("1000000000000000000000042")?
+  let d12_1 = bigint.BigInt.from_str("1000000000001")?
+  let dm3 = p24_42.div_mod(d12_1)?
+  print("${dm1.quotient.to_text()} ${dm1.remainder.to_text()} | ${dm2.quotient.to_text()} ${dm2.remainder.to_text()} | ${dm3.quotient.to_text()} ${dm3.remainder.to_text()}")
+
+  let s7 = bigint.BigInt.from_i64(7)
+  let ms7 = bigint.BigInt.from_i64(-7)
+  let s3 = bigint.BigInt.from_i64(3)
+  let ms3 = bigint.BigInt.from_i64(-3)
+  let s10 = bigint.BigInt.from_i64(10)
+  print("${ms7.div(s3)?.to_text()} ${ms7.rem(s3)?.to_text()} | ${s7.div(ms3)?.to_text()} ${s7.rem(ms3)?.to_text()} | ${ms7.div(ms3)?.to_text()} ${ms7.rem(ms3)?.to_text()} | ${s3.div(s10)?.to_text()} ${s3.rem(s10)?.to_text()} | ${bad_div(s7, z)}")
+
+  print(z.is_zero(), z.signum(), z.abs().to_text(), z.neg().to_text())
+  let n1 = bigint.BigInt.from_str("-1000000000000")?
+  let n2 = bigint.BigInt.from_str("-999999999999")?
+  let p1 = bigint.BigInt.from_str("999999999999")?
+  let p2 = bigint.BigInt.from_str("1000000000000")?
+  print(
+    n1.cmp(n2),
+    n1.lt(n2),
+    n1.le(n1),
+    p2.gt(p1),
+    p1.ge(p2),
+    p1.eq(bigint.BigInt.from_i64(999999999999)),
+    p1 == bigint.BigInt.from_i64(999999999999),
+    n1.signum(),
+    p1.signum(),
+    n1.abs().eq(p2),
+  )
+}
+
+test "bigint errors and identity" {
+  assert bigint.BigInt.from_str("bad") fails .Invalid("bad")
+  assert bigint.BigInt.from_i64(5).div_mod(bigint.BigInt.zero()) fails .DivisionByZero
+  let a = bigint.BigInt.from_str("1234567890123456789012345")?
+  let b = bigint.BigInt.from_str("987654321098765")?
+  let dm = a.div_mod(b)?
+  assert dm.quotient.mul(b).add(dm.remainder) == a
+}

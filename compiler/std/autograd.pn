@@ -1,0 +1,774 @@
+import std.math
+
+const OP_LEAF: i64 = 0
+const OP_ADD: i64 = 1
+const OP_SUB: i64 = 2
+const OP_MUL: i64 = 3
+const OP_DIV: i64 = 4
+const OP_NEG: i64 = 5
+const OP_POW: i64 = 6
+const OP_EXP: i64 = 7
+const OP_LOG: i64 = 8
+const OP_RELU: i64 = 9
+const OP_SIGMOID: i64 = 10
+const OP_TANH: i64 = 11
+const OP_SUM: i64 = 12
+const OP_MEAN: i64 = 13
+const OP_MATMUL: i64 = 14
+const OP_MSE: i64 = 15
+const OP_CE: i64 = 16
+
+pub struct Var {
+  pub id: i64
+}
+
+pub struct Node {
+  pub rank: i64
+  pub rows: i64
+  pub cols: i64
+  pub data: [f64]
+  pub grad: [f64]
+  pub op: i64
+  pub lhs: i64
+  pub rhs: i64
+  pub aux: f64
+  pub req_grad: bool
+}
+
+pub struct Tape {
+  pub nodes: [Node]
+}
+
+pub struct Sgd {
+  pub lr: f64
+  pub params: [Var]
+}
+
+pub struct Adam {
+  pub lr: f64
+  pub beta1: f64
+  pub beta2: f64
+  pub eps: f64
+  pub step: i64
+  pub params: [Var]
+  pub m: [[f64]]
+  pub v: [[f64]]
+}
+
+fn zero_vec(n: i64) -> [f64] {
+  var out: [f64] = []
+  for _i in 0..n { out.push(0.0) }
+  return out
+}
+
+fn valid_var(t: Tape, v: Var) -> bool {
+  return v.id >= 0 and v.id < t.nodes.len()
+}
+
+fn rectangular(rows: [[f64]]) -> bool {
+  if rows.is_empty() or rows[0].is_empty() { return false }
+  let cols = rows[0].len()
+  for row in rows {
+    if row.len() != cols { return false }
+  }
+  return true
+}
+
+fn sig(x: f64) -> f64 {
+  if x >= 0.0 { return 1.0 / (1.0 + math.exp(0.0 - x)) }
+  let e = math.exp(x)
+  return e / (1.0 + e)
+}
+
+fn total_sum(xs: [f64]) -> f64 {
+  var acc = 0.0
+  for x in xs { acc += x }
+  return acc
+}
+
+fn push_node(
+  t: Tape,
+  rank: i64,
+  rows: i64,
+  cols: i64,
+  data: [f64],
+  op: i64,
+  lhs: i64,
+  rhs: i64,
+  aux: f64,
+  req_grad: bool
+) -> (Tape, Var) {
+  var nt = t.clone()
+  let n = data.len()
+  let node = Node {
+    rank: rank,
+    rows: rows,
+    cols: cols,
+    data: data.clone(),
+    grad: zero_vec(n),
+    op: op,
+    lhs: lhs,
+    rhs: rhs,
+    aux: aux,
+    req_grad: req_grad
+  }
+  nt.nodes.push(take node)
+  let id = nt.nodes.len() - 1
+  return (nt, Var { id: id })
+}
+
+pub fn tape() -> Tape {
+  return Tape { nodes: [] }
+}
+
+pub fn mark(t: Tape) -> i64 {
+  return t.nodes.len()
+}
+
+pub fn rewind(t: Tape, count: i64) -> Tape {
+  if count < 0 or count >= t.nodes.len() { return t.clone() }
+  var kept: [Node] = []
+  for i in 0..count { kept.push(t.nodes[i].clone()) }
+  return Tape { nodes: kept }
+}
+
+pub fn scalar(t: Tape, x: f64, req_grad: bool) -> (Tape, Var) {
+  return push_node(t, 0, 1, 1, [x], OP_LEAF, -1, -1, 0.0, req_grad)
+}
+
+pub fn vec(t: Tape, xs: [f64], req_grad: bool) -> (Tape, Var) {
+  return push_node(t, 1, 1, xs.len(), xs.clone(), OP_LEAF, -1, -1, 0.0, req_grad)
+}
+
+pub fn mat(t: Tape, rows: [[f64]], req_grad: bool) -> (Tape, Var)? {
+  if not rectangular(rows) { return .None }
+  let r = rows.len()
+  let c = rows[0].len()
+  var flat: [f64] = []
+  for row in rows {
+    for x in row { flat.push(x) }
+  }
+  return push_node(t, 2, r, c, flat, OP_LEAF, -1, -1, 0.0, req_grad)
+}
+
+pub fn param_scalar(t: Tape, x: f64) -> (Tape, Var) {
+  return scalar(t, x, true)
+}
+
+pub fn param_vec(t: Tape, xs: [f64]) -> (Tape, Var) {
+  return vec(t, xs, true)
+}
+
+pub fn param_mat(t: Tape, rows: [[f64]]) -> (Tape, Var)? {
+  return mat(t, rows, true)
+}
+
+pub fn value(t: Tape, v: Var) -> f64? {
+  if not valid_var(t, v) { return .None }
+  if t.nodes[v.id].data.is_empty() { return .None }
+  return t.nodes[v.id].data[0]
+}
+
+pub fn grad(t: Tape, v: Var) -> f64? {
+  if not valid_var(t, v) { return .None }
+  if t.nodes[v.id].grad.is_empty() { return .None }
+  return t.nodes[v.id].grad[0]
+}
+
+pub fn values_1d(t: Tape, v: Var) -> [f64]? {
+  if not valid_var(t, v) { return .None }
+  return t.nodes[v.id].data.clone()
+}
+
+pub fn grads_1d(t: Tape, v: Var) -> [f64]? {
+  if not valid_var(t, v) { return .None }
+  return t.nodes[v.id].grad.clone()
+}
+
+pub fn values_2d(t: Tape, v: Var) -> [[f64]]? {
+  if not valid_var(t, v) { return .None }
+  let node = t.nodes[v.id].clone()
+  var out: [[f64]] = []
+  for r in 0..node.rows {
+    var line: [f64] = []
+    for c in 0..node.cols {
+      line.push(node.data[r * node.cols + c])
+    }
+    out.push(take line)
+  }
+  return out
+}
+
+pub fn grads_2d(t: Tape, v: Var) -> [[f64]]? {
+  if not valid_var(t, v) { return .None }
+  let node = t.nodes[v.id].clone()
+  var out: [[f64]] = []
+  for r in 0..node.rows {
+    var line: [f64] = []
+    for c in 0..node.cols {
+      line.push(node.grad[r * node.cols + c])
+    }
+    out.push(take line)
+  }
+  return out
+}
+
+pub fn shape(t: Tape, v: Var) -> (i64, i64)? {
+  if not valid_var(t, v) { return .None }
+  return (t.nodes[v.id].rows, t.nodes[v.id].cols)
+}
+
+fn broadcast_dims(ar: i64, ac: i64, br: i64, bc: i64) -> (i64, i64)? {
+  if ar <= 0 or ac <= 0 or br <= 0 or bc <= 0 { return .None }
+  let row_ok = ar == br or ar == 1 or br == 1
+  let col_ok = ac == bc or ac == 1 or bc == 1
+  if not row_ok or not col_ok { return .None }
+  let rr = if ar > br { ar } else { br }
+  let rc = if ac > bc { ac } else { bc }
+  return (rr, rc)
+}
+
+fn binary_op(t: Tape, a: Var, b: Var, op: i64) -> (Tape, Var)? {
+  if not valid_var(t, a) or not valid_var(t, b) { return .None }
+  let na = t.nodes[a.id].clone()
+  let nb = t.nodes[b.id].clone()
+  let (rr, rc) = broadcast_dims(na.rows, na.cols, nb.rows, nb.cols) else { return .None }
+  let rank = if na.rank > nb.rank { na.rank } else { nb.rank }
+  var out: [f64] = []
+  for r in 0..rr {
+    let ar = if na.rows == 1 { 0 } else { r }
+    let br = if nb.rows == 1 { 0 } else { r }
+    for c in 0..rc {
+      let ac = if na.cols == 1 { 0 } else { c }
+      let bc = if nb.cols == 1 { 0 } else { c }
+      let x = na.data[ar * na.cols + ac]
+      let y = nb.data[br * nb.cols + bc]
+      if op == OP_DIV and y == 0.0 { return .None }
+      let v = if op == OP_ADD {
+        x + y
+      } else if op == OP_SUB {
+        x - y
+      } else if op == OP_MUL {
+        x * y
+      } else {
+        x / y
+      }
+      out.push(v)
+    }
+  }
+  return push_node(t, rank, rr, rc, out, op, a.id, b.id, 0.0, na.req_grad or nb.req_grad)
+}
+
+pub fn add(t: Tape, a: Var, b: Var) -> (Tape, Var)? {
+  return binary_op(t, a, b, OP_ADD)
+}
+
+pub fn sub(t: Tape, a: Var, b: Var) -> (Tape, Var)? {
+  return binary_op(t, a, b, OP_SUB)
+}
+
+pub fn mul(t: Tape, a: Var, b: Var) -> (Tape, Var)? {
+  return binary_op(t, a, b, OP_MUL)
+}
+
+pub fn div(t: Tape, a: Var, b: Var) -> (Tape, Var)? {
+  return binary_op(t, a, b, OP_DIV)
+}
+
+fn unary_op(t: Tape, a: Var, op: i64, aux: f64) -> (Tape, Var)? {
+  if not valid_var(t, a) { return .None }
+  let na = t.nodes[a.id].clone()
+  var out: [f64] = []
+  for x in na.data {
+    if op == OP_LOG and x <= 0.0 { return .None }
+    if op == OP_POW and x == 0.0 and aux < 0.0 { return .None }
+    if op == OP_POW and x < 0.0 and aux != math.floor(aux) { return .None }
+    let v = if op == OP_NEG {
+      0.0 - x
+    } else if op == OP_POW {
+      math.pow(x, aux)
+    } else if op == OP_EXP {
+      math.exp(x)
+    } else if op == OP_LOG {
+      math.log(x)
+    } else if op == OP_RELU {
+      if x > 0.0 { x } else { 0.0 }
+    } else if op == OP_SIGMOID {
+      sig(x)
+    } else {
+      math.tanh(x)
+    }
+    out.push(v)
+  }
+  return push_node(t, na.rank, na.rows, na.cols, out, op, a.id, -1, aux, na.req_grad)
+}
+
+pub fn neg(t: Tape, a: Var) -> (Tape, Var)? {
+  return unary_op(t, a, OP_NEG, 0.0)
+}
+
+pub fn pow_const(t: Tape, a: Var, p: f64) -> (Tape, Var)? {
+  return unary_op(t, a, OP_POW, p)
+}
+
+pub fn exp(t: Tape, a: Var) -> (Tape, Var)? {
+  return unary_op(t, a, OP_EXP, 0.0)
+}
+
+pub fn log(t: Tape, a: Var) -> (Tape, Var)? {
+  return unary_op(t, a, OP_LOG, 0.0)
+}
+
+pub fn relu(t: Tape, a: Var) -> (Tape, Var)? {
+  return unary_op(t, a, OP_RELU, 0.0)
+}
+
+pub fn sigmoid(t: Tape, a: Var) -> (Tape, Var)? {
+  return unary_op(t, a, OP_SIGMOID, 0.0)
+}
+
+pub fn tanh(t: Tape, a: Var) -> (Tape, Var)? {
+  return unary_op(t, a, OP_TANH, 0.0)
+}
+
+pub fn sum(t: Tape, a: Var) -> (Tape, Var)? {
+  if not valid_var(t, a) { return .None }
+  let na = t.nodes[a.id].clone()
+  if na.data.is_empty() { return .None }
+  return push_node(t, 0, 1, 1, [total_sum(na.data)], OP_SUM, a.id, -1, 0.0, na.req_grad)
+}
+
+pub fn mean(t: Tape, a: Var) -> (Tape, Var)? {
+  if not valid_var(t, a) { return .None }
+  let na = t.nodes[a.id].clone()
+  if na.data.is_empty() { return .None }
+  let avg = total_sum(na.data) / na.data.len().to_f64()
+  return push_node(t, 0, 1, 1, [avg], OP_MEAN, a.id, -1, 0.0, na.req_grad)
+}
+
+pub fn matmul(t: Tape, a: Var, b: Var) -> (Tape, Var)? {
+  if not valid_var(t, a) or not valid_var(t, b) { return .None }
+  let na = t.nodes[a.id].clone()
+  let nb = t.nodes[b.id].clone()
+  if na.rows <= 0 or na.cols <= 0 or nb.rows <= 0 or nb.cols <= 0 { return .None }
+  if na.cols != nb.rows { return .None }
+  let m = na.rows
+  let k = na.cols
+  let n = nb.cols
+  var out = zero_vec(m * n)
+  for i in 0..m {
+    for p in 0..k {
+      let aik = na.data[i * k + p]
+      for j in 0..n {
+        out[i * n + j] += aik * nb.data[p * n + j]
+      }
+    }
+  }
+  return push_node(t, 2, m, n, out, OP_MATMUL, a.id, b.id, 0.0, na.req_grad or nb.req_grad)
+}
+
+pub fn mse_loss(t: Tape, pred: Var, target: Var) -> (Tape, Var)? {
+  if not valid_var(t, pred) or not valid_var(t, target) { return .None }
+  let np = t.nodes[pred.id].clone()
+  let nt = t.nodes[target.id].clone()
+  if np.rows != nt.rows or np.cols != nt.cols { return .None }
+  if np.data.is_empty() { return .None }
+  var sq_sum = 0.0
+  for i in 0..np.data.len() {
+    let diff = np.data[i] - nt.data[i]
+    sq_sum += diff * diff
+  }
+  let loss = sq_sum / np.data.len().to_f64()
+  return push_node(t, 0, 1, 1, [loss], OP_MSE, pred.id, target.id, 0.0, np.req_grad or nt.req_grad)
+}
+
+pub fn cross_entropy_loss(t: Tape, logits: Var, target: Var) -> (Tape, Var)? {
+  if not valid_var(t, logits) or not valid_var(t, target) { return .None }
+  let nl = t.nodes[logits.id].clone()
+  let nt = t.nodes[target.id].clone()
+  if nl.rows != nt.rows or nl.cols != nt.cols { return .None }
+  if nl.rows <= 0 or nl.cols <= 0 { return .None }
+  let rows = nl.rows
+  let cols = nl.cols
+  var total = 0.0
+  for r in 0..rows {
+    let base = r * cols
+    var peak = nl.data[base]
+    for c in 1..cols {
+      peak = math.max(peak, nl.data[base + c])
+    }
+    var sum_exp = 0.0
+    for c in 0..cols {
+      sum_exp += math.exp(nl.data[base + c] - peak)
+    }
+    let log_z = peak + math.log(sum_exp)
+    for c in 0..cols {
+      let log_p = nl.data[base + c] - log_z
+      total -= nt.data[base + c] * log_p
+    }
+  }
+  let loss = total / rows.to_f64()
+  return push_node(t, 0, 1, 1, [loss], OP_CE, logits.id, target.id, 0.0, nl.req_grad or nt.req_grad)
+}
+
+pub fn zero_grad(t: Tape) -> Tape {
+  var nt = t.clone()
+  for i in 0..nt.nodes.len() {
+    for k in 0..nt.nodes[i].grad.len() {
+      nt.nodes[i].grad[k] = 0.0
+    }
+  }
+  return nt
+}
+
+fn backward_binary(nt: Tape, node: Node) -> Tape {
+  var out = nt.clone()
+  let lhs = node.lhs
+  let rhs = node.rhs
+  let la = out.nodes[lhs].clone()
+  let rb = out.nodes[rhs].clone()
+  for r in 0..node.rows {
+    let ar = if la.rows == 1 { 0 } else { r }
+    let br = if rb.rows == 1 { 0 } else { r }
+    for c in 0..node.cols {
+      let ac = if la.cols == 1 { 0 } else { c }
+      let bc = if rb.cols == 1 { 0 } else { c }
+      let ai = ar * la.cols + ac
+      let bi = br * rb.cols + bc
+      let g = node.grad[r * node.cols + c]
+      let av = la.data[ai]
+      let bv = rb.data[bi]
+      if node.op == OP_ADD {
+        if la.req_grad { out.nodes[lhs].grad[ai] += g }
+        if rb.req_grad { out.nodes[rhs].grad[bi] += g }
+      }
+      if node.op == OP_SUB {
+        if la.req_grad { out.nodes[lhs].grad[ai] += g }
+        if rb.req_grad { out.nodes[rhs].grad[bi] -= g }
+      }
+      if node.op == OP_MUL {
+        if la.req_grad { out.nodes[lhs].grad[ai] += g * bv }
+        if rb.req_grad { out.nodes[rhs].grad[bi] += g * av }
+      }
+      if node.op == OP_DIV {
+        if bv != 0.0 {
+          if la.req_grad { out.nodes[lhs].grad[ai] += g / bv }
+          if rb.req_grad { out.nodes[rhs].grad[bi] -= g * av / (bv * bv) }
+        }
+      }
+    }
+  }
+  return out
+}
+
+fn backward_unary(nt: Tape, node: Node) -> Tape {
+  var out = nt.clone()
+  let lhs = node.lhs
+  if not out.nodes[lhs].req_grad { return out }
+  if node.op == OP_NEG {
+    for k in 0..node.grad.len() { out.nodes[lhs].grad[k] -= node.grad[k] }
+    return out
+  }
+  if node.op == OP_POW {
+    let p = node.aux
+    for k in 0..node.grad.len() {
+      let g = node.grad[k]
+      if p == 1.0 {
+        out.nodes[lhs].grad[k] += g
+      } else {
+        if p != 0.0 {
+          let base = out.nodes[lhs].data[k]
+          if base != 0.0 or p >= 1.0 {
+            out.nodes[lhs].grad[k] += g * p * math.pow(base, p - 1.0)
+          }
+        }
+      }
+    }
+    return out
+  }
+  if node.op == OP_EXP {
+    for k in 0..node.grad.len() { out.nodes[lhs].grad[k] += node.grad[k] * node.data[k] }
+    return out
+  }
+  if node.op == OP_LOG {
+    for k in 0..node.grad.len() { out.nodes[lhs].grad[k] += node.grad[k] / out.nodes[lhs].data[k] }
+    return out
+  }
+  if node.op == OP_RELU {
+    for k in 0..node.grad.len() {
+      if out.nodes[lhs].data[k] > 0.0 { out.nodes[lhs].grad[k] += node.grad[k] }
+    }
+    return out
+  }
+  if node.op == OP_SIGMOID {
+    for k in 0..node.grad.len() {
+      let s = node.data[k]
+      out.nodes[lhs].grad[k] += node.grad[k] * s * (1.0 - s)
+    }
+    return out
+  }
+  if node.op == OP_TANH {
+    for k in 0..node.grad.len() {
+      let y = node.data[k]
+      out.nodes[lhs].grad[k] += node.grad[k] * (1.0 - y * y)
+    }
+    return out
+  }
+  if node.op == OP_SUM {
+    let g = node.grad[0]
+    for k in 0..out.nodes[lhs].grad.len() { out.nodes[lhs].grad[k] += g }
+    return out
+  }
+  if node.op == OP_MEAN {
+    let n = out.nodes[lhs].data.len()
+    let scale = node.grad[0] / n.to_f64()
+    for k in 0..n { out.nodes[lhs].grad[k] += scale }
+    return out
+  }
+  return out
+}
+
+fn backward_matmul(nt: Tape, node: Node) -> Tape {
+  var out = nt.clone()
+  let lhs = node.lhs
+  let rhs = node.rhs
+  let la = out.nodes[lhs].clone()
+  let rb = out.nodes[rhs].clone()
+  let m = la.rows
+  let kk = la.cols
+  let n = rb.cols
+  if la.req_grad {
+    for i in 0..m {
+      for p in 0..kk {
+        var acc = 0.0
+        for j in 0..n { acc += node.grad[i * n + j] * rb.data[p * n + j] }
+        out.nodes[lhs].grad[i * kk + p] += acc
+      }
+    }
+  }
+  if rb.req_grad {
+    for p in 0..kk {
+      for j in 0..n {
+        var acc = 0.0
+        for i in 0..m { acc += la.data[i * kk + p] * node.grad[i * n + j] }
+        out.nodes[rhs].grad[p * n + j] += acc
+      }
+    }
+  }
+  return out
+}
+
+fn backward_mse(nt: Tape, node: Node) -> Tape {
+  var out = nt.clone()
+  let lhs = node.lhs
+  let rhs = node.rhs
+  let n = out.nodes[lhs].data.len()
+  let factor = 2.0 * node.grad[0] / n.to_f64()
+  let l_req = out.nodes[lhs].req_grad
+  let r_req = out.nodes[rhs].req_grad
+  for k in 0..n {
+    let diff = out.nodes[lhs].data[k] - out.nodes[rhs].data[k]
+    if l_req { out.nodes[lhs].grad[k] += factor * diff }
+    if r_req { out.nodes[rhs].grad[k] -= factor * diff }
+  }
+  return out
+}
+
+fn backward_ce(nt: Tape, node: Node) -> Tape {
+  var out = nt.clone()
+  let lhs = node.lhs
+  let rhs = node.rhs
+  let nl = out.nodes[lhs].clone()
+  let nr = out.nodes[rhs].clone()
+  let rows = nl.rows
+  let cols = nl.cols
+  let scale = node.grad[0] / rows.to_f64()
+  for r in 0..rows {
+    let base = r * cols
+    var peak = nl.data[base]
+    for c in 1..cols { peak = math.max(peak, nl.data[base + c]) }
+    var sum_exp = 0.0
+    var exps: [f64] = []
+    for c in 0..cols {
+      let e = math.exp(nl.data[base + c] - peak)
+      sum_exp += e
+      exps.push(e)
+    }
+    let log_z = peak + math.log(sum_exp)
+    var t_mass = 0.0
+    for c in 0..cols { t_mass += nr.data[base + c] }
+    for c in 0..cols {
+      let prob = exps[c] / sum_exp
+      if nl.req_grad {
+        out.nodes[lhs].grad[base + c] += (prob * t_mass - nr.data[base + c]) * scale
+      }
+      if nr.req_grad {
+        let log_p = nl.data[base + c] - log_z
+        out.nodes[rhs].grad[base + c] -= log_p * scale
+      }
+    }
+  }
+  return out
+}
+
+pub fn backward(t: Tape, root: Var) -> Tape {
+  if not valid_var(t, root) { return t.clone() }
+  var nt = t.clone()
+  let n_nodes = root.id + 1
+  var needed: [bool] = []
+  for _i in 0..n_nodes { needed.push(false) }
+  needed[root.id] = true
+  for k in 0..nt.nodes[root.id].grad.len() {
+    nt.nodes[root.id].grad[k] = 1.0
+  }
+  var idx = root.id
+  while idx >= 0 {
+    if needed[idx] {
+      let node = nt.nodes[idx].clone()
+      if node.lhs >= 0 { needed[node.lhs] = true }
+      if node.rhs >= 0 { needed[node.rhs] = true }
+      if node.op >= OP_ADD and node.op <= OP_DIV {
+        nt = backward_binary(nt, node)
+      } else if node.op >= OP_NEG and node.op <= OP_MEAN {
+        nt = backward_unary(nt, node)
+      } else if node.op == OP_MATMUL {
+        nt = backward_matmul(nt, node)
+      } else if node.op == OP_MSE {
+        nt = backward_mse(nt, node)
+      } else if node.op == OP_CE {
+        nt = backward_ce(nt, node)
+      }
+    }
+    idx -= 1
+  }
+  return nt
+}
+
+pub fn sgd(params: [Var], lr: f64) -> Sgd {
+  return Sgd { lr: lr, params: params.clone() }
+}
+
+pub fn sgd_zero_grad(t: Tape, opt: Sgd) -> Tape {
+  var nt = t.clone()
+  for p in opt.params {
+    if valid_var(nt, p) {
+      for k in 0..nt.nodes[p.id].grad.len() {
+        nt.nodes[p.id].grad[k] = 0.0
+      }
+    }
+  }
+  return nt
+}
+
+pub fn sgd_step(t: Tape, opt: Sgd) -> (Tape, Sgd) {
+  var nt = t.clone()
+  for p in opt.params {
+    if valid_var(nt, p) {
+      for k in 0..nt.nodes[p.id].data.len() {
+        nt.nodes[p.id].data[k] -= opt.lr * nt.nodes[p.id].grad[k]
+      }
+    }
+  }
+  return (nt, opt.clone())
+}
+
+pub fn adam_with(t: Tape, params: [Var], lr: f64, beta1: f64, beta2: f64, eps: f64) -> Adam? {
+  var m: [[f64]] = []
+  var v: [[f64]] = []
+  for p in params {
+    if not valid_var(t, p) { return .None }
+    let n = t.nodes[p.id].data.len()
+    m.push(zero_vec(n))
+    v.push(zero_vec(n))
+  }
+  return Adam { lr: lr, beta1: beta1, beta2: beta2, eps: eps, step: 0, params: params.clone(), m: m, v: v }
+}
+
+pub fn adam(t: Tape, params: [Var], lr: f64) -> Adam? {
+  return adam_with(t, params, lr, 0.9, 0.999, 0.00000001)
+}
+
+pub fn adam_zero_grad(t: Tape, opt: Adam) -> Tape {
+  var nt = t.clone()
+  for p in opt.params {
+    if valid_var(nt, p) {
+      for k in 0..nt.nodes[p.id].grad.len() {
+        nt.nodes[p.id].grad[k] = 0.0
+      }
+    }
+  }
+  return nt
+}
+
+pub fn adam_step(t: Tape, opt: Adam) -> (Tape, Adam) {
+  var nt = t.clone()
+  var next_m = opt.m.clone()
+  var next_v = opt.v.clone()
+  let step = opt.step + 1
+  let bc1 = 1.0 - math.pow(opt.beta1, step.to_f64())
+  let bc2 = 1.0 - math.pow(opt.beta2, step.to_f64())
+  for pi in 0..opt.params.len() {
+    let p = opt.params[pi].clone()
+    if valid_var(nt, p) {
+      for k in 0..nt.nodes[p.id].data.len() {
+        let g = nt.nodes[p.id].grad[k]
+        let mk = opt.beta1 * next_m[pi][k] + (1.0 - opt.beta1) * g
+        let vk = opt.beta2 * next_v[pi][k] + (1.0 - opt.beta2) * g * g
+        next_m[pi][k] = mk
+        next_v[pi][k] = vk
+        let mhat = mk / bc1
+        let vhat = vk / bc2
+        nt.nodes[p.id].data[k] -= opt.lr * mhat / (math.sqrt(vhat) + opt.eps)
+      }
+    }
+  }
+  let next_opt = Adam {
+    lr: opt.lr,
+    beta1: opt.beta1,
+    beta2: opt.beta2,
+    eps: opt.eps,
+    step: step,
+    params: opt.params.clone(),
+    m: next_m,
+    v: next_v
+  }
+  return (nt, next_opt)
+}
+
+pub fn numerical_grad(t: Tape, inputs: [Var], target_idx: i64, f: fn(Tape, [Var]) -> (Tape, Var)?, eps: f64) -> [f64]? {
+  if target_idx < 0 or target_idx >= inputs.len() or eps <= 0.0 { return .None }
+  let target = inputs[target_idx].clone()
+  if not valid_var(t, target) { return .None }
+  let n = t.nodes[target.id].data.len()
+  var out: [f64] = []
+  for k in 0..n {
+    var tp = t.clone()
+    tp.nodes[target.id].data[k] += eps
+    let (tp2, out_p) = f(tp, inputs) else { return .None }
+    if not valid_var(tp2, out_p) { return .None }
+    let fp = total_sum(tp2.nodes[out_p.id].data)
+
+    var tm = t.clone()
+    tm.nodes[target.id].data[k] -= eps
+    let (tm2, out_m) = f(tm, inputs) else { return .None }
+    if not valid_var(tm2, out_m) { return .None }
+    let fm = total_sum(tm2.nodes[out_m.id].data)
+
+    out.push((fp - fm) / (2.0 * eps))
+  }
+  return out
+}
+
+pub fn data_norm(t: Tape, v: Var) -> f64? {
+  if not valid_var(t, v) { return .None }
+  var acc = 0.0
+  for x in t.nodes[v.id].data { acc += x * x }
+  return math.sqrt(acc)
+}
+
+pub fn grad_norm(t: Tape, v: Var) -> f64? {
+  if not valid_var(t, v) { return .None }
+  var acc = 0.0
+  for x in t.nodes[v.id].grad { acc += x * x }
+  return math.sqrt(acc)
+}

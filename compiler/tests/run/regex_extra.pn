@@ -1,0 +1,83 @@
+import std.regex
+
+fn must(take m: regex.Match?) -> regex.Match {
+  let hit = m else { panic("expected match") }
+  return hit
+}
+
+fn main() fails {
+  let p1 = regex.compile("(a)(b)(c)")?
+  let m1 = must(p1.captures("xxabcyy"))
+  print(m1.text, m1.start, m1.end, m1.groups.len(), m1.group(0) ?? "-", m1.group(1) ?? "-", m1.group(2) ?? "-", m1.group(3) ?? "-", m1.group(4) ?? "-", m1.group(-1) ?? "-")
+  print(p1.captures("zzz") == .None)
+
+  let p_opt = regex.compile("(a)(b)?")?
+  let mo1 = must(p_opt.captures("a"))
+  print(mo1.text, mo1.group(1) ?? "-", mo1.group(2) ?? "NONE")
+  let mo2 = must(p_opt.captures("ab"))
+  print(mo2.text, mo2.group(1) ?? "-", mo2.group(2) ?? "NONE")
+
+  let p_nest = regex.compile("((a+)(\\d+))")?
+  let mn = must(p_nest.captures("z aaa42 z"))
+  print(mn.text, mn.start, mn.end, mn.group(1) ?? "-", mn.group(2) ?? "-", mn.group(3) ?? "-")
+
+  let p_alt = regex.compile("(a|ab)")?
+  let ma = must(p_alt.captures("ab"))
+  print(ma.text, ma.group(1) ?? "-")
+
+  let p_nc = regex.compile("(?:ab)+(\\d+)")?
+  let mnc = must(p_nc.captures("abab99"))
+  print(mnc.text, mnc.groups.len(), mnc.group(1) ?? "-")
+
+  let p_kv = regex.compile("(\\w+)=(\\d+)")?
+  let all = p_kv.captures_all("x=1, y=22, z=333")
+  var summary: [str] = []
+  for m in all {
+    let k = m.group(1) ?? ""
+    let v = m.group(2) ?? ""
+    summary.push("${k}:${v}@${m.start}-${m.end}")
+  }
+  print(summary.join("|"))
+
+  print(p_kv.replace("a=1 b=2", "[$0:$2=$1:$$]"))
+  print(p_kv.replace("none", "[$0]"))
+  print(p_kv.replace_all("a=1 b=22 c=333", "[$2/$1/$$/$x]"))
+  print(p_opt.replace_all("a ab", "($1:$2)"))
+  print(p_kv.replace_all("no match", "X"))
+
+  let comma = regex.compile(",")?
+  print(comma.split("a,b,c").join("|"))
+  print(comma.split(",a").join("|"))
+  print(comma.split("a,").join("|"))
+  print(comma.split(",").join("|"))
+  print(comma.split("a,,b").join("|"))
+  print(comma.split("abc").join("|"))
+  print(comma.split("").join("|"))
+
+  let ws = regex.compile("\\s+")?
+  print(ws.split("  one   two  ").join("|"))
+
+  let u_text = "प्रेम नमस्ते दुनिया!"
+  let u_pat = regex.compile("नमस्ते ([^\\s]+)")?
+  let um = must(u_pat.captures(u_text))
+  print(um.text == u_text.slice(um.start, um.end), um.start, um.end, um.group(1) ?? "-")
+
+  let u_rep = regex.compile("([नद])")?
+  print(u_rep.replace_all("नमस्ते दुनिया", "[$1]"))
+
+  let u_sep = regex.compile("[।,]+")?
+  print(u_sep.split("एक।दो,,तीन।").join("|"))
+}
+
+test "captures, replace, and split" {
+  let p = regex.compile("(\\w+)-(\\d+)")?
+  let m = must(p.captures("id: item-42!"))
+  assert m.text == "item-42"
+  assert (m.group(0) ?? "") == "item-42"
+  assert (m.group(1) ?? "") == "item"
+  assert (m.group(2) ?? "") == "42"
+  assert m.group(3) == .None
+  assert p.replace_all("a-1 b-2", "$2:$1:$$") == "1:a:$ 2:b:$"
+  let sp = regex.compile(":+")?
+  assert sp.split(":a::b:") == ["", "a", "b", ""]
+}

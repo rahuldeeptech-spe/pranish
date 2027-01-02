@@ -1,0 +1,17 @@
+20 (1, "chai") 1 chai
+(true, 2.5, "ok") true 2.5 ok
+((10, 20), 30) 20
+1 chai false 3.5 done
+hi [10, 20]
+tea [1, 2]
+7 seven true
+7
+(15, [1, 99])
+[(1, "a"), (2, "b"), (3, "c")] b
+(1, ["x", "y"])
+Boxed { pair: (9, "nine") } 9
+4 four
+5 five true
+true false true (1, ["a", "b"]) (1, ["a", "b", "c"])
+(["a", "b"], 1)
+[2, 3] [8, 9]

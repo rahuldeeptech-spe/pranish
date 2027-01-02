@@ -1,0 +1,49 @@
+import std.math
+
+enum Shape {
+  Circle(f64)
+  Rect(f64, f64)
+  Empty
+}
+
+const PI: f64 = 3.141592653589793
+
+impl Shape {
+  fn area(self) -> f64 {
+    return match self {
+      .Circle(r) => PI * r * r
+      .Rect(w, h) => w * h
+      .Empty => 0.0
+    }
+  }
+}
+
+fn largest(shapes: [Shape]) -> Shape? {
+  if shapes.is_empty() {
+    return .None
+  }
+  var best = 0
+  for i in 1..shapes.len() {
+    if shapes[i].area() > shapes[best].area() {
+      best = i
+    }
+  }
+  return shapes[best].clone()
+}
+
+fn main() {
+  let shapes = [Shape.Circle(1.5), Shape.Rect(2, 4.5), .Empty]
+  for s in shapes {
+    print(s, "has area", s.area())
+  }
+  let big = largest(shapes) else {
+    print("no shapes")
+    return
+  }
+  print("largest: ${big}, side of an equal square: ${math.sqrt(big.area())}")
+}
+
+test "area" {
+  assert Shape.Rect(2, 3).area() == 6.0
+  assert largest([]) == .None
+}

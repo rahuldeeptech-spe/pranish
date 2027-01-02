@@ -1,0 +1,19 @@
+fn main() {
+  let n = 20_000_000
+  var composite: [bool] = []
+  for _ in 0..n {
+    composite.push(false)
+  }
+  var count = 0
+  for i in 2..n {
+    if not composite[i] {
+      count += 1
+      var k = i * i
+      while k < n {
+        composite[k] = true
+        k += i
+      }
+    }
+  }
+  print(count)
+}

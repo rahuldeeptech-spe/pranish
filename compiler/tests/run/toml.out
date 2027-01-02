@@ -1,0 +1,46 @@
+0 0
+20
+Pranish "v0.2"\ न 😀
+C:\tools\bin
+cfg
+1 true
+0 -42 1000000 -9223372036854775808 9223372036854775807
+3.14 -0.5 150.0 1000.25 false
+0
+[Int(1), Text("two"), Text("three"), Float(4.5), Bool(true), Bool(false)]
+127.0.0.1 8080 true
+parent 9 false
+None None None None
+missing_eq Invalid("expected `=` after key", 4)
+empty_key Invalid("expected a key", 0)
+dotted_key Invalid("dotted keys are not supported", 1)
+dup_key Invalid("duplicate key `a`", 6)
+dup_table Invalid("table is already defined", 10)
+scalar_as_table Invalid("`a` is already defined as a value", 6)
+table_as_scalar Invalid("duplicate key `b`", 16)
+subtable_on_scalar Invalid("`b` is already defined as a value", 10)
+array_table Invalid("arrays of tables are not supported", 0)
+inline_table Invalid("inline tables are not supported", 4)
+multi_str Invalid("multiline strings are not supported", 4)
+multi_lit Invalid("multiline strings are not supported", 4)
+multi_arr Invalid("multiline arrays are not supported", 5)
+nested_arr Invalid("nested arrays are not supported", 5)
+arr_comment Invalid("comments inside arrays are not supported", 8)
+date Invalid("dates and times are not supported", 4)
+time Invalid("dates and times are not supported", 4)
+hex_int Invalid("hex, octal, and binary integers are not supported", 4)
+inf_val Invalid("special float values are not supported", 4)
+neg_nan Invalid("special float values are not supported", 4)
+lead_zero Invalid("leading zeros are not allowed", 4)
+bad_dot Invalid("expected digits after decimal point", 6)
+lead_dot Invalid("expected a value", 4)
+bad_under Invalid("invalid underscore in number", 5)
+unclosed_str Invalid("unclosed string", 4)
+bad_escape Invalid("unknown escape", 5)
+surrogate Invalid("invalid unicode scalar value", 7)
+extra_text Invalid("unexpected text after expression", 6)
+bare_cr Invalid("bare carriage return is not allowed", 5)
+unclosed_arr Invalid("unclosed array", 9)
+empty_table Invalid("expected a key", 1)
+int_overflow Invalid("whole number out of range", 4)
+deep_table Invalid("table nested too deeply", 0)

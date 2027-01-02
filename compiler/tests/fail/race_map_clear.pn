@@ -1,0 +1,9 @@
+fn main() {
+  var m = {"a": 1}
+  scope {
+    spawn {
+      m.clear()
+    }
+  }
+  print(m)
+}

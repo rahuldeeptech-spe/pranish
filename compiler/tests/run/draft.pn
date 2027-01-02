@@ -1,0 +1,45 @@
+import std.draft
+import std.ui
+
+fn form(amount: str) -> ui.Screen {
+  var screen = ui.Screen.new("Bill <draft test>")
+  screen.input("customer", "Customer", "")
+  screen.number("amount", "Amount", amount)
+  return screen
+}
+
+fn typed(customer: str, amount: str) -> Map<str, str> {
+  var values: Map<str, str> = Map.new()
+  values.set("customer", customer)
+  values.set("amount", amount)
+  return values
+}
+
+fn forms() fails IoError {
+  draft.clear(form("0").key())?
+  print(form("0").kept().is_empty())
+  form("0").keep(typed("<Asha>", "45"))
+  print(form("0").kept())
+  print(form("0").html("s").contains("data-draft=\"{&quot;"), form("0").html("s").contains("<Asha>"))
+  print(form("99").kept())
+  form("0").keep(typed("", "0"))
+  print(form("0").kept().is_empty())
+  draft.clear(form("0").key())?
+}
+
+fn main() fails IoError {
+  let name = "बिल draft ../test"
+  draft.clear(name)?
+  draft.clear(name)?
+  draft.save(name, "one")?
+  draft.save(name, "two")?
+  draft.save(name, "two")?
+  print(draft.load(name) ?? "-", draft.previous(name) ?? "-")
+  draft.clear(name)?
+  print(draft.load(name) ?? "-", draft.previous(name) ?? "-")
+  draft.save(name, "three\nक्षत्रिय")?
+  print(draft.load(name) ?? "-")
+  draft.clear(name)?
+  print(draft.load(name) ?? "-")
+  forms()?
+}

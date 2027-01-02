@@ -1,0 +1,213 @@
+import std.archive
+import std.tz
+
+fn str_to_bytes(s: str) -> [u8] {
+  var out: [u8] = []
+  var i = 0
+  while i < s.byte_len() {
+    out.push(s.byte_at(i))
+    i += 1
+  }
+  return out
+}
+
+fn bytes_eq_str(b: [u8], s: str) -> bool {
+  if b.len() != s.byte_len() { return false }
+  var i = 0
+  while i < b.len() {
+    if b[i] != s.byte_at(i) { return false }
+    i += 1
+  }
+  return true
+}
+
+fn tar_extract_fails(b: [u8]) -> bool {
+  let _r = archive.tar_extract(b) catch _e {
+    return true
+  }
+  return false
+}
+
+fn zip_extract_fails(b: [u8]) -> bool {
+  let _r = archive.zip_extract(b) catch _e {
+    return true
+  }
+  return false
+}
+
+fn offset_fails(zone: str, sec: i64) -> bool {
+  let _r = tz.offset_seconds(zone, sec) catch _e {
+    return true
+  }
+  return false
+}
+
+fn main() {
+  let msg1 = "Hello, Pranish archive!\n"
+  let t1 = archive.TarEntry {
+    name: "hello.txt"
+    data: str_to_bytes(msg1)
+    mode: 420
+    mtime: 1700000000
+  }
+  let t2 = archive.TarEntry {
+    name: "dir/sub/data.bin"
+    data: [1, 2, 3, 4, 5, 250, 251, 252, 253, 254, 255]
+    mode: 493
+    mtime: 1700000123
+  }
+  let t3 = archive.TarEntry {
+    name: "empty.txt"
+    data: []
+    mode: 420
+    mtime: 0
+  }
+
+  let tar_bytes = archive.tar_create([t1.clone(), t2.clone(), t3])
+  print("tar_len_mod_512=${tar_bytes.len() % 512}")
+  let tar_out = archive.tar_extract(tar_bytes) catch _e {
+    print("tar_extract_err")
+    return
+  }
+  print("tar_count=${tar_out.len()}")
+  print("tar0=${tar_out[0].name}|match=${bytes_eq_str(tar_out[0].data, msg1)}|mode=${tar_out[0].mode}|mtime=${tar_out[0].mtime}")
+  print("tar1=${tar_out[1].name}|len=${tar_out[1].data.len()}|b0=${tar_out[1].data[0]}|b10=${tar_out[1].data[10]}|mode=${tar_out[1].mode}")
+  print("tar2=${tar_out[2].name}|len=${tar_out[2].data.len()}")
+
+  var bad_tar = tar_bytes
+  bad_tar[10] = u8.from(((bad_tar[10] as i64) + 1) & 255) ?? 0
+  print("tar_bad_rejected=${tar_extract_fails(bad_tar)}")
+
+  let tgz_bytes = archive.tar_gz_create([t1, t2])
+  let tgz_out = archive.tar_gz_extract(tgz_bytes) catch _e {
+    print("tgz_extract_err")
+    return
+  }
+  print("tgz_count=${tgz_out.len()}")
+  print("tgz0=${tgz_out[0].name}|match=${bytes_eq_str(tgz_out[0].data, msg1)}")
+  print("tgz1=${tgz_out[1].name}|len=${tgz_out[1].data.len()}")
+
+  let store_text = "Stored entry content"
+  let rep_text = "Pranish ZIP deflate test! Pranish ZIP deflate test! Pranish ZIP deflate test! 1234567890"
+  let z1 = archive.ZipEntry {
+    name: "stored.txt"
+    data: str_to_bytes(store_text)
+    compressed: false
+  }
+  let z2 = archive.ZipEntry {
+    name: "nested/deflated.txt"
+    data: str_to_bytes(rep_text)
+    compressed: true
+  }
+  let zip_bytes = archive.zip_create([z1, z2])
+  let zip_out = archive.zip_extract(zip_bytes) catch _e {
+    print("zip_extract_err")
+    return
+  }
+  print("zip_count=${zip_out.len()}")
+  print("zip0=${zip_out[0].name}|comp=${zip_out[0].compressed}|match=${bytes_eq_str(zip_out[0].data, store_text)}")
+  print("zip1=${zip_out[1].name}|comp=${zip_out[1].compressed}|match=${bytes_eq_str(zip_out[1].data, rep_text)}")
+
+  var bad_zip = zip_bytes
+  let last_data_idx = bad_zip.len() - 150
+  bad_zip[last_data_idx] = u8.from(((bad_zip[last_data_idx] as i64) ^ 0xFF) & 255) ?? 0
+  print("zip_bad_rejected=${zip_extract_fails(bad_zip)}")
+
+  let u_winter = tz.parse_rfc3339("2026-01-15T12:00:00Z") ?? 0
+  let u_summer = tz.parse_rfc3339("2026-07-15T12:00:00Z") ?? 0
+  let u_leap = tz.parse_rfc3339("2024-02-29T12:00:00Z") ?? 0
+  let u_nye = tz.parse_rfc3339("2026-12-31T00:00:00Z") ?? 0
+  print("u_winter=${u_winter}|u_summer=${u_summer}|u_leap=${u_leap}|u_nye=${u_nye}")
+
+  let ist_off = tz.offset_seconds("Asia/Kolkata", u_nye) ?? -1
+  let ist_dst = tz.is_dst("Asia/Kolkata", u_summer) ?? true
+  let ist_dt = tz.to_zoned("Asia/Kolkata", u_nye) catch _e {
+    print("ist_err")
+    return
+  }
+  let ist_str = tz.format_rfc3339(ist_dt)
+  let ist_rt = tz.parse_rfc3339(ist_str) ?? -1
+  print("ist=${ist_off}|dst=${ist_dst}|fmt=${ist_str}|rt=${ist_rt == u_nye}")
+
+  let utc_dt = tz.to_zoned("UTC", u_nye) catch _e {
+    print("utc_err")
+    return
+  }
+  let utc_str = tz.format_rfc3339(utc_dt)
+  let utc_rt = tz.parse_rfc3339(utc_str) ?? -1
+  print("utc=${utc_str}|rt=${utc_rt == u_nye}")
+
+  let ny_w_off = tz.offset_seconds("America/New_York", u_winter) ?? 0
+  let ny_w_dst = tz.is_dst("America/New_York", u_winter) ?? true
+  let ny_w_dt = tz.to_zoned("America/New_York", u_winter) catch _e { return }
+  let ny_w_str = tz.format_rfc3339(ny_w_dt)
+  let ny_w_rt = tz.parse_rfc3339(ny_w_str) ?? -1
+  print("ny_w=${ny_w_off}|dst=${ny_w_dst}|fmt=${ny_w_str}|rt=${ny_w_rt == u_winter}")
+
+  let ny_s_off = tz.offset_seconds("America/New_York", u_summer) ?? 0
+  let ny_s_dst = tz.is_dst("America/New_York", u_summer) ?? false
+  let ny_s_dt = tz.to_zoned("America/New_York", u_summer) catch _e { return }
+  let ny_s_str = tz.format_rfc3339(ny_s_dt)
+  let ny_s_rt = tz.parse_rfc3339(ny_s_str) ?? -1
+  print("ny_s=${ny_s_off}|dst=${ny_s_dst}|fmt=${ny_s_str}|rt=${ny_s_rt == u_summer}")
+
+  let lon_w_off = tz.offset_seconds("Europe/London", u_winter) ?? -1
+  let lon_w_dst = tz.is_dst("Europe/London", u_winter) ?? true
+  let lon_w_dt = tz.to_zoned("Europe/London", u_winter) catch _e { return }
+  print("lon_w=${lon_w_off}|dst=${lon_w_dst}|fmt=${tz.format_rfc3339(lon_w_dt)}")
+
+  let lon_s_off = tz.offset_seconds("Europe/London", u_summer) ?? -1
+  let lon_s_dst = tz.is_dst("Europe/London", u_summer) ?? false
+  let lon_s_dt = tz.to_zoned("Europe/London", u_summer) catch _e { return }
+  print("lon_s=${lon_s_off}|dst=${lon_s_dst}|fmt=${tz.format_rfc3339(lon_s_dt)}")
+
+  let syd_w_off = tz.offset_seconds("Australia/Sydney", u_winter) ?? 0
+  let syd_s_off = tz.offset_seconds("Australia/Sydney", u_summer) ?? 0
+  print("syd_jan=${syd_w_off}|syd_jul=${syd_s_off}")
+
+  let leap_dt = tz.to_zoned("UTC", u_leap) catch _e { return }
+  let leap_fmt = tz.format_rfc3339(leap_dt)
+  let leap_rt = tz.parse_rfc3339(leap_fmt) ?? -1
+  print("leap=${leap_fmt}|rt=${leap_rt == u_leap}")
+
+  let ny_spring_before = tz.parse_rfc3339("2026-03-08T06:59:59Z") ?? 0
+  let ny_spring_after = tz.parse_rfc3339("2026-03-08T07:00:00Z") ?? 0
+  let ny_sb_dst = tz.is_dst("America/New_York", ny_spring_before) ?? true
+  let ny_sa_dst = tz.is_dst("America/New_York", ny_spring_after) ?? false
+  print("ny_spring_before=${ny_sb_dst}|ny_spring_after=${ny_sa_dst}")
+
+  let eu_before = tz.parse_rfc3339("2026-03-29T00:59:59Z") ?? 0
+  let eu_after = tz.parse_rfc3339("2026-03-29T01:00:00Z") ?? 0
+  let eu_b_dst = tz.is_dst("Europe/Berlin", eu_before) ?? true
+  let eu_a_dst = tz.is_dst("Europe/Berlin", eu_after) ?? false
+  print("eu_spring_before=${eu_b_dst}|eu_spring_after=${eu_a_dst}")
+
+  let cal_off = tz.offset_seconds("Asia/Calcutta", u_winter) ?? -1
+  let tok_off = tz.offset_seconds("Asia/Tokyo", u_winter) ?? -1
+  let sin_off = tz.offset_seconds("Asia/Singapore", u_winter) ?? -1
+  let dxb_off = tz.offset_seconds("Asia/Dubai", u_winter) ?? -1
+  let sha_off = tz.offset_seconds("Asia/Shanghai", u_winter) ?? -1
+  let par_off = tz.offset_seconds("Europe/Paris", u_summer) ?? -1
+  let chi_off = tz.offset_seconds("America/Chicago", u_summer) ?? 0
+  let den_off = tz.offset_seconds("America/Denver", u_summer) ?? 0
+  let lax_off = tz.offset_seconds("America/Los_Angeles", u_summer) ?? 0
+  let akl_w_off = tz.offset_seconds("Pacific/Auckland", u_winter) ?? -1
+  let akl_s_off = tz.offset_seconds("Pacific/Auckland", u_summer) ?? -1
+  print("zones=${cal_off}|${tok_off}|${sin_off}|${dxb_off}|${sha_off}|${par_off}|${chi_off}|${den_off}|${lax_off}|${akl_w_off}|${akl_s_off}")
+
+  let long_name = "very/deeply/nested/directory/structure/for/posix/ustar/prefix/testing/archive/module/subpath/file_with_long_name_exceeding_100_bytes.txt"
+  let t_long = archive.TarEntry {
+    name: long_name
+    data: str_to_bytes("long-path")
+    mode: 420
+    mtime: 12345
+  }
+  let tar_long = archive.tar_create([t_long])
+  let tar_long_out = archive.tar_extract(tar_long) catch _e {
+    print("tar_long_err")
+    return
+  }
+  print("tar_long=${tar_long_out[0].name == long_name}|${bytes_eq_str(tar_long_out[0].data, "long-path")}")
+
+  print("unknown_zone_rejected=${offset_fails("Mars/Olympus", 0)}")
+}

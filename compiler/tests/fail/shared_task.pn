@@ -1,0 +1,20 @@
+struct Box { s: Shared<i64> }
+
+fn take_weak(w: Weak<i64>) {
+  print(w)
+}
+
+fn main() {
+  let s = Shared.new(1)
+  let b = Box { s: s.clone() }
+  let w = s.weak()
+  scope {
+    spawn {
+      print(s.get())
+    }
+    spawn take_weak(w)
+    spawn {
+      print(b)
+    }
+  }
+}

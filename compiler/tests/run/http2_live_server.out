@@ -1,0 +1,5 @@
+s1_status 200
+s1_body ok-1
+s3_status 200
+s3_body ok-3
+all_ok true

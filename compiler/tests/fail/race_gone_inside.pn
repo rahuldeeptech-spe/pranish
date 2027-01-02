@@ -1,0 +1,9 @@
+fn main() {
+  let xs = [1, 2]
+  scope {
+    spawn {
+      let ys = xs
+      print(ys, xs)
+    }
+  }
+}

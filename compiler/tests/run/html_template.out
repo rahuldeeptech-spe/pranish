@@ -1,0 +1,14 @@
+<div class="card">Hello</div>
+<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>
+<div title="&quot; onmouseover=&quot;alert(1)"></div>
+<span>A &amp; B&#39;s</span>
+<i>7</i> <i>false</i> <i>1.5</i>
+<span>&lt;b&gt;A&amp;B&lt;/b&gt;</span>
+<div>&lt;span&gt;&amp;lt;b&amp;gt;A&amp;amp;B&amp;lt;/b&amp;gt;&lt;/span&gt;</div>
+<div><span>&lt;b&gt;A&amp;B&lt;/b&gt;</span></div>
+<div><em>trusted</em></div>
+
+x-y-x
+AxByC
+<p>Hello</p>
+

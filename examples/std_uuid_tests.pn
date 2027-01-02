@@ -1,0 +1,49 @@
+import std.uuid
+
+test "format_uuid formats sixteen bytes and rejects short input" {
+  let bytes: [u8] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+  assert uuid.format_uuid(bytes) == "00010203-0405-0607-0809-0a0b0c0d0e0f"
+  let zeros: [u8] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  assert uuid.format_uuid(zeros) == "00000000-0000-0000-0000-000000000000"
+  let short: [u8] = [1, 2, 3]
+  assert uuid.format_uuid(short) == ""
+}
+
+test "v5 matches the RFC 4122 namespace values" {
+  assert uuid.v5(uuid.ns_dns(), "example.com") == "cfbff0d1-9375-5685-968c-48ce8b15ae17"
+  assert uuid.v5(uuid.ns_url(), "example.com") == "a5cf6e8e-4cfa-5f31-a804-6de6d1245e26"
+  assert uuid.v5(uuid.ns_dns(), "pranish") == "43a8abf7-9ed8-5e11-b8c7-b40d4b3505b4"
+  assert uuid.v5(uuid.ns_url(), "pranish") == "2d614d34-772e-5a1f-bf3d-c802384f45ba"
+}
+
+test "v4_from_bytes sets version and variant bits" {
+  let zeros: [u8] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  let id = uuid.v4_from_bytes(zeros)
+  assert id.len() == 36
+  assert id.slice(14, 15) == "4"
+  assert id.slice(19, 20) == "8"
+  let short: [u8] = [1, 2]
+  assert uuid.v4_from_bytes(short) == "01020000-0000-4000-8000-000000000000"
+}
+
+test "v7 encodes the timestamp and random bytes" {
+  let rand: [u8] = [0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0, 1, 2]
+  let id = uuid.v7(1700000000000, rand)
+  assert id == "018bcfe5-6800-7234-9678-9abcdef00102"
+  assert id.slice(14, 15) == "7"
+  let zeros: [u8] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  assert uuid.v7(0, zeros) == "00000000-0000-7000-8000-000000000000"
+  let short: [u8] = [0]
+  assert uuid.v7(0, short) == "00000000-0000-7000-8000-000000000000"
+}
+
+test "ulid encodes time and randomness in base32 crockford" {
+  let zeros: [u8] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  assert uuid.ulid(0, zeros) == "00000000000000000000000000"
+  let seq: [u8] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+  let id = uuid.ulid(1700000000000, seq)
+  assert id == "01HF7YAT00000G40R40M30E209"
+  assert id.len() == 26
+  let short: [u8] = [0]
+  assert uuid.ulid(0, short) == "00000000000000000000000000"
+}

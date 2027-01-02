@@ -1,0 +1,148 @@
+struct Page { user: str, posts: [str] }
+
+enum Bad { Empty }
+
+fn square(n: i64) -> i64 {
+  return n * n
+}
+
+fn name_of(id: i64) -> str {
+  return "user-${id}"
+}
+
+fn posts_of(id: i64) -> [str] {
+  return ["first of ${id}", "second of ${id}"]
+}
+
+fn load(id: i64) -> Page {
+  scope {
+    let user = spawn name_of(id)
+    let posts = spawn posts_of(id)
+    return Page { user: user.wait(), posts: posts.wait() }
+  }
+}
+
+fn half(n: i64) -> i64 fails Bad {
+  if n % 2 != 0 {
+    fail Bad.Empty
+  }
+  return n / 2
+}
+
+fn both(a: i64, b: i64) -> i64 fails Bad {
+  scope {
+    let x = spawn half(a)
+    let y = spawn half(b)
+    return x.wait()? + y.wait()?
+  }
+}
+
+fn total(take numbers: [i64]) -> i64 {
+  var sum = 0
+  for n in numbers {
+    sum += n
+  }
+  return sum
+}
+
+fn count(word: str, into: Mutex<Map<str, i64>>) {
+  into.with(fn(mut seen) => { seen.set(word, (seen.get(word) ?? 0) + 1) })
+}
+
+fn worker(jobs: Channel<i64>, answers: Channel<str>) {
+  while true {
+    let n = jobs.recv() else { return }
+    answers.send("${n} squared is ${square(n)}")
+  }
+}
+
+fn main() {
+  let page = load(7)
+  print(page.user, page.posts)
+
+  print(both(4, 10) ?? -1)
+  print(both(4, 7) ?? -1)
+
+  let hits = Mutex.new(0)
+  scope {
+    for _ in 0..50 {
+      spawn {
+        for _ in 0..200 {
+          hits.with(fn(mut n) => { n += 1 })
+        }
+      }
+    }
+  }
+  print(hits.get())
+
+  let seen: Mutex<Map<str, i64>> = Mutex.new(Map.new())
+  scope {
+    for word in "a b a c a b".split(" ") {
+      spawn count(word, seen)
+    }
+  }
+  let words = seen.get()
+  print(words["a"], words["b"], words["c"])
+
+  let jobs: Channel<i64> = Channel.new(4)
+  let answers: Channel<str> = Channel.new(100)
+  var lines: [str] = []
+  scope {
+    for _ in 0..4 {
+      spawn worker(jobs, answers)
+    }
+    for n in 1..9 {
+      jobs.send(n)
+    }
+    jobs.close()
+  }
+  answers.close()
+  while true {
+    let line = answers.recv() else { break }
+    lines.push(line)
+  }
+  lines.sort()
+  for line in lines {
+    print(line)
+  }
+
+  let big: [i64] = [1, 2, 3, 4]
+  let shared = "shared text ${1 + 1}"
+  scope {
+    let a = spawn total(take big.clone())
+    let b = spawn total(take big)
+    let c = spawn {
+      var own = shared
+      own = "${own} changed"
+      let parts = own.split(" ")
+      assert parts.len() == 4
+    }
+    c.wait()
+    print(a.wait() + b.wait(), shared)
+  }
+
+  let tripled = fn(n: i64) => n * 3
+  var all: [Task<i64>] = []
+  scope {
+    for n in 0..300 {
+      all.push(spawn square(tripled(n)))
+    }
+    var sum = 0
+    for t in all {
+      sum += t.wait()
+    }
+    print(sum)
+    print(all[5].wait(), all[5].wait())
+  }
+  let nested = Mutex.new(0)
+  scope {
+    spawn {
+      scope {
+        spawn {
+          nested.set(9)
+        }
+      }
+    }
+  }
+  print(nested.get(), hits)
+}

@@ -1,0 +1,26 @@
+import money
+
+struct Line { item: str, count: i64, price: i64 }
+
+pub struct Bill { customer: str, lines: [Line] }
+
+pub fn new(customer: str) -> Bill { return Bill { customer: customer, lines: [] } }
+
+impl Bill {
+  pub fn add(mut self, item: str, count: i64, price: i64) {
+    self.lines.push(Line { item: item, count: count, price: price })
+  }
+
+  pub fn total(self) -> i64 {
+    var sum = 0
+    for l in self.lines { sum += l.count * l.price }
+    return sum + money.tax(sum)
+  }
+
+  pub fn text(self) -> str {
+    var out = ["Bill for ${self.customer}"]
+    for l in self.lines { out.push("${l.count} x ${l.item}  ${money.show(l.count * l.price)}") }
+    out.push("Total with tax  ${money.show(self.total())}")
+    return out.join("\n")
+  }
+}

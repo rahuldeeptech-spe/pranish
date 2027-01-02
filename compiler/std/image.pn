@@ -1,0 +1,950 @@
+import std.compress
+import std.filetype
+
+pub enum ImageError {
+  InvalidHeader
+  InvalidData
+  ChecksumMismatch
+  UnsupportedFormat
+  UnexpectedEof
+  OutOfBounds
+}
+
+pub struct Image {
+  pub width: i64
+  pub height: i64
+  pub data: [u8]
+}
+
+fn u8_of(v: i64) -> u8 {
+  return u8.from(v & 255) ?? 0
+}
+
+fn abs_i64(v: i64) -> i64 {
+  if v < 0 { return -v }
+  return v
+}
+
+fn append_bytes(mut out: [u8], extra: [u8]) {
+  for b in extra {
+    out.push(b)
+  }
+}
+
+fn push_u16_le(mut out: [u8], v: i64) {
+  out.push(u8_of(v))
+  out.push(u8_of(v >> 8))
+}
+
+fn push_u32_le(mut out: [u8], v: i64) {
+  out.push(u8_of(v))
+  out.push(u8_of(v >> 8))
+  out.push(u8_of(v >> 16))
+  out.push(u8_of(v >> 24))
+}
+
+fn push_u32_be(mut out: [u8], v: i64) {
+  out.push(u8_of(v >> 24))
+  out.push(u8_of(v >> 16))
+  out.push(u8_of(v >> 8))
+  out.push(u8_of(v))
+}
+
+fn read_u16_le(data: [u8], at: i64) -> i64 fails ImageError {
+  if at < 0 or at + 2 > data.len() { fail .UnexpectedEof }
+  return (data[at] as i64) | ((data[at + 1] as i64) << 8)
+}
+
+fn read_u32_le(data: [u8], at: i64) -> i64 fails ImageError {
+  if at < 0 or at + 4 > data.len() { fail .UnexpectedEof }
+  let b0 = data[at] as i64
+  let b1 = data[at + 1] as i64
+  let b2 = data[at + 2] as i64
+  let b3 = data[at + 3] as i64
+  return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+fn read_i32_le(data: [u8], at: i64) -> i64 fails ImageError {
+  let u = read_u32_le(data, at)?
+  if u >= 2147483648 { return u - 4294967296 }
+  return u
+}
+
+fn read_u32_be(data: [u8], at: i64) -> i64 fails ImageError {
+  if at < 0 or at + 4 > data.len() { fail .UnexpectedEof }
+  let b0 = data[at] as i64
+  let b1 = data[at + 1] as i64
+  let b2 = data[at + 2] as i64
+  let b3 = data[at + 3] as i64
+  return (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+}
+
+fn push_decimal(mut out: [u8], n: i64) {
+  if n == 0 {
+    out.push(48)
+    return
+  }
+  var v = n
+  var rev: [u8] = []
+  while v > 0 {
+    let d = v % 10
+    rev.push(u8_of(48 + d))
+    v = v / 10
+  }
+  var i = rev.len() - 1
+  while i >= 0 {
+    out.push(rev[i])
+    i -= 1
+  }
+}
+
+impl Image {
+  pub fn new(w: i64, h: i64) -> Image {
+    let cw = if w < 0 { 0 } else { w }
+    let ch = if h < 0 { 0 } else { h }
+    var buf: [u8] = []
+    let total = cw * ch * 4
+    var i = 0
+    while i < total {
+      buf.push(0)
+      i += 1
+    }
+    return Image { width: cw, height: ch, data: buf }
+  }
+
+  pub fn filled(w: i64, h: i64, r: u8, g: u8, b: u8, a: u8) -> Image {
+    let cw = if w < 0 { 0 } else { w }
+    let ch = if h < 0 { 0 } else { h }
+    var buf: [u8] = []
+    let count = cw * ch
+    var i = 0
+    while i < count {
+      buf.push(r)
+      buf.push(g)
+      buf.push(b)
+      buf.push(a)
+      i += 1
+    }
+    return Image { width: cw, height: ch, data: buf }
+  }
+
+  pub fn get_pixel(self, x: i64, y: i64) -> (u8, u8, u8, u8) {
+    if x < 0 or x >= self.width or y < 0 or y >= self.height {
+      return (0, 0, 0, 0)
+    }
+    let idx = (y * self.width + x) * 4
+    if idx + 3 >= self.data.len() {
+      return (0, 0, 0, 0)
+    }
+    return (self.data[idx], self.data[idx + 1], self.data[idx + 2], self.data[idx + 3])
+  }
+
+  pub fn set_pixel(mut self, x: i64, y: i64, r: u8, g: u8, b: u8, a: u8) {
+    if x < 0 or x >= self.width or y < 0 or y >= self.height {
+      return
+    }
+    let idx = (y * self.width + x) * 4
+    if idx + 3 >= self.data.len() {
+      return
+    }
+    self.data[idx] = r
+    self.data[idx + 1] = g
+    self.data[idx + 2] = b
+    self.data[idx + 3] = a
+  }
+
+  pub fn crop(self, x: i64, y: i64, w: i64, h: i64) -> Image {
+    if w <= 0 or h <= 0 {
+      return Image.new(0, 0)
+    }
+    var out = Image.new(w, h)
+    var dy = 0
+    while dy < h {
+      var dx = 0
+      while dx < w {
+        let p = self.get_pixel(x + dx, y + dy)
+        out.set_pixel(dx, dy, p.0, p.1, p.2, p.3)
+        dx += 1
+      }
+      dy += 1
+    }
+    return out
+  }
+
+  pub fn resize_nearest(self, new_w: i64, new_h: i64) -> Image {
+    if new_w <= 0 or new_h <= 0 or self.width <= 0 or self.height <= 0 {
+      return Image.new(new_w, new_h)
+    }
+    var out = Image.new(new_w, new_h)
+    var ny = 0
+    while ny < new_h {
+      var sy = (ny * self.height) / new_h
+      if sy >= self.height { sy = self.height - 1 }
+      var nx = 0
+      while nx < new_w {
+        var sx = (nx * self.width) / new_w
+        if sx >= self.width { sx = self.width - 1 }
+        let p = self.get_pixel(sx, sy)
+        out.set_pixel(nx, ny, p.0, p.1, p.2, p.3)
+        nx += 1
+      }
+      ny += 1
+    }
+    return out
+  }
+
+  pub fn flip_h(self) -> Image {
+    var out = Image.new(self.width, self.height)
+    var y = 0
+    while y < self.height {
+      var x = 0
+      while x < self.width {
+        let p = self.get_pixel(self.width - 1 - x, y)
+        out.set_pixel(x, y, p.0, p.1, p.2, p.3)
+        x += 1
+      }
+      y += 1
+    }
+    return out
+  }
+
+  pub fn flip_v(self) -> Image {
+    var out = Image.new(self.width, self.height)
+    var y = 0
+    while y < self.height {
+      var x = 0
+      while x < self.width {
+        let p = self.get_pixel(x, self.height - 1 - y)
+        out.set_pixel(x, y, p.0, p.1, p.2, p.3)
+        x += 1
+      }
+      y += 1
+    }
+    return out
+  }
+
+  pub fn to_grayscale(self) -> Image {
+    var out = Image.new(self.width, self.height)
+    var y = 0
+    while y < self.height {
+      var x = 0
+      while x < self.width {
+        let p = self.get_pixel(x, y)
+        let luma = (299 * (p.0 as i64) + 587 * (p.1 as i64) + 114 * (p.2 as i64)) / 1000
+        let g = u8_of(luma)
+        out.set_pixel(x, y, g, g, g, p.3)
+        x += 1
+      }
+      y += 1
+    }
+    return out
+  }
+
+  pub fn invert(self) -> Image {
+    var out = Image.new(self.width, self.height)
+    var y = 0
+    while y < self.height {
+      var x = 0
+      while x < self.width {
+        let p = self.get_pixel(x, y)
+        out.set_pixel(x, y, u8_of(255 - (p.0 as i64)), u8_of(255 - (p.1 as i64)), u8_of(255 - (p.2 as i64)), p.3)
+        x += 1
+      }
+      y += 1
+    }
+    return out
+  }
+
+  pub fn box_blur(self) -> Image {
+    var out = Image.new(self.width, self.height)
+    var y = 0
+    while y < self.height {
+      var x = 0
+      while x < self.width {
+        var sr = 0
+        var sg = 0
+        var sb = 0
+        var sa = 0
+        var cnt = 0
+        var ky = -1
+        while ky <= 1 {
+          let ny = y + ky
+          if ny >= 0 and ny < self.height {
+            var kx = -1
+            while kx <= 1 {
+              let nx = x + kx
+              if nx >= 0 and nx < self.width {
+                let p = self.get_pixel(nx, ny)
+                sr += p.0 as i64
+                sg += p.1 as i64
+                sb += p.2 as i64
+                sa += p.3 as i64
+                cnt += 1
+              }
+              kx += 1
+            }
+          }
+          ky += 1
+        }
+        if cnt > 0 {
+          out.set_pixel(x, y, u8_of(sr / cnt), u8_of(sg / cnt), u8_of(sb / cnt), u8_of(sa / cnt))
+        }
+        x += 1
+      }
+      y += 1
+    }
+    return out
+  }
+}
+
+pub fn new(w: i64, h: i64) -> Image {
+  return Image.new(w, h)
+}
+
+pub fn filled(w: i64, h: i64, r: u8, g: u8, b: u8, a: u8) -> Image {
+  return Image.filled(w, h, r, g, b, a)
+}
+
+fn append_png_chunk(mut out: [u8], ctype: [u8], payload: [u8]) {
+  push_u32_be(mut out, payload.len())
+  var crc_buf: [u8] = []
+  append_bytes(mut crc_buf, ctype)
+  append_bytes(mut crc_buf, payload)
+  append_bytes(mut out, crc_buf)
+  let c = compress.crc32(crc_buf) as i64
+  push_u32_be(mut out, c)
+}
+
+pub fn png_encode(img: Image) -> [u8] {
+  var out: [u8] = [137, 80, 78, 71, 13, 10, 26, 10]
+  var ihdr: [u8] = []
+  push_u32_be(mut ihdr, img.width)
+  push_u32_be(mut ihdr, img.height)
+  ihdr.push(8)
+  ihdr.push(6)
+  ihdr.push(0)
+  ihdr.push(0)
+  ihdr.push(0)
+  let t_ihdr: [u8] = [73, 72, 68, 82]
+  append_png_chunk(mut out, t_ihdr, ihdr)
+
+  var raw: [u8] = []
+  var y = 0
+  while y < img.height {
+    raw.push(0)
+    var x = 0
+    while x < img.width {
+      let p = img.get_pixel(x, y)
+      raw.push(p.0)
+      raw.push(p.1)
+      raw.push(p.2)
+      raw.push(p.3)
+      x += 1
+    }
+    y += 1
+  }
+  let z = compress.zlib_compress(raw)
+  let t_idat: [u8] = [73, 68, 65, 84]
+  append_png_chunk(mut out, t_idat, z)
+
+  let t_iend: [u8] = [73, 69, 78, 68]
+  let empty: [u8] = []
+  append_png_chunk(mut out, t_iend, empty)
+  return out
+}
+
+fn paeth_predictor(a: i64, b: i64, c: i64) -> i64 {
+  let p = a + b - c
+  let pa = abs_i64(p - a)
+  let pb = abs_i64(p - b)
+  let pc = abs_i64(p - c)
+  if pa <= pb and pa <= pc { return a }
+  if pb <= pc { return b }
+  return c
+}
+
+fn chunk_is(t0: u8, t1: u8, t2: u8, t3: u8, a: u8, b: u8, c: u8, d: u8) -> bool {
+  return t0 == a and t1 == b and t2 == c and t3 == d
+}
+
+pub fn png_decode(bytes: [u8]) -> Image fails ImageError {
+  if bytes.len() < 8 { fail .UnexpectedEof }
+  let sig: [u8] = [137, 80, 78, 71, 13, 10, 26, 10]
+  var si = 0
+  while si < 8 {
+    if bytes[si] != sig[si] { fail .InvalidHeader }
+    si += 1
+  }
+
+  var pos = 8
+  var seen_ihdr = false
+  var seen_idat = false
+  var seen_iend = false
+  var width = 0
+  var height = 0
+  var color_type = 0
+  var idat_buf: [u8] = []
+
+  while pos < bytes.len() {
+    if pos + 12 > bytes.len() { fail .UnexpectedEof }
+    let length = read_u32_be(bytes, pos)?
+    if length < 0 or length > 2147483647 { fail .InvalidData }
+    if pos + 12 + length > bytes.len() { fail .UnexpectedEof }
+
+    let t0 = bytes[pos + 4]
+    let t1 = bytes[pos + 5]
+    let t2 = bytes[pos + 6]
+    let t3 = bytes[pos + 7]
+
+    var crc_buf: [u8] = []
+    var k = pos + 4
+    let payload_end = pos + 8 + length
+    while k < payload_end {
+      crc_buf.push(bytes[k])
+      k += 1
+    }
+    let got_crc = compress.crc32(crc_buf) as i64
+    let want_crc = read_u32_be(bytes, payload_end)?
+    if got_crc != want_crc { fail .ChecksumMismatch }
+
+    let pstart = pos + 8
+    if chunk_is(t0, t1, t2, t3, 73, 72, 68, 82) {
+      if seen_ihdr or length != 13 { fail .InvalidHeader }
+      width = read_u32_be(bytes, pstart)?
+      height = read_u32_be(bytes, pstart + 4)?
+      if width <= 0 or height <= 0 { fail .InvalidHeader }
+      let bit_depth = bytes[pstart + 8] as i64
+      color_type = bytes[pstart + 9] as i64
+      let comp = bytes[pstart + 10] as i64
+      let flt = bytes[pstart + 11] as i64
+      let interlace = bytes[pstart + 12] as i64
+      if comp != 0 or flt != 0 { fail .InvalidHeader }
+      if bit_depth != 8 { fail .UnsupportedFormat }
+      if color_type != 2 and color_type != 6 { fail .UnsupportedFormat }
+      if interlace != 0 { fail .UnsupportedFormat }
+      seen_ihdr = true
+    } else if chunk_is(t0, t1, t2, t3, 73, 68, 65, 84) {
+      if seen_ihdr == false or seen_iend { fail .InvalidHeader }
+      var j = 0
+      while j < length {
+        idat_buf.push(bytes[pstart + j])
+        j += 1
+      }
+      seen_idat = true
+    } else if chunk_is(t0, t1, t2, t3, 73, 69, 78, 68) {
+      if seen_ihdr == false or length != 0 { fail .InvalidHeader }
+      seen_iend = true
+      pos += 12 + length
+      break
+    } else {
+      if seen_ihdr == false { fail .InvalidHeader }
+      let is_plte = chunk_is(t0, t1, t2, t3, 80, 76, 84, 69)
+      let is_ancillary = ((t0 as i64) & 32) != 0
+      if is_plte == false and is_ancillary == false {
+        fail .UnsupportedFormat
+      }
+    }
+    pos += 12 + length
+  }
+
+  if seen_ihdr == false or seen_idat == false or seen_iend == false {
+    fail .UnexpectedEof
+  }
+
+  let raw = compress.zlib_decompress(idat_buf) catch err {
+    match err {
+      .ChecksumMismatch => fail .ChecksumMismatch
+      .UnexpectedEof => fail .UnexpectedEof
+      _ => fail .InvalidData
+    }
+  }
+
+  let bpp = if color_type == 6 { 4 } else { 3 }
+  let stride = width * bpp
+  let expected_len = height * (1 + stride)
+  if raw.len() != expected_len { fail .InvalidData }
+
+  var prev_row: [i64] = []
+  var cur_row: [i64] = []
+  var idx = 0
+  while idx < stride {
+    prev_row.push(0)
+    cur_row.push(0)
+    idx += 1
+  }
+
+  var out_data: [u8] = []
+  var y = 0
+  while y < height {
+    let row_start = y * (1 + stride)
+    let ftype = raw[row_start] as i64
+    var i = 0
+    while i < stride {
+      let xbyte = raw[row_start + 1 + i] as i64
+      let a = if i >= bpp { cur_row[i - bpp] } else { 0 }
+      let b = prev_row[i]
+      let c = if i >= bpp { prev_row[i - bpp] } else { 0 }
+      var recon = 0
+      if ftype == 0 {
+        recon = xbyte
+      } else if ftype == 1 {
+        recon = (xbyte + a) & 255
+      } else if ftype == 2 {
+        recon = (xbyte + b) & 255
+      } else if ftype == 3 {
+        recon = (xbyte + ((a + b) >> 1)) & 255
+      } else if ftype == 4 {
+        recon = (xbyte + paeth_predictor(a, b, c)) & 255
+      } else {
+        fail .InvalidData
+      }
+      cur_row[i] = recon
+      i += 1
+    }
+
+    var x = 0
+    while x < width {
+      let p = x * bpp
+      out_data.push(u8_of(cur_row[p]))
+      out_data.push(u8_of(cur_row[p + 1]))
+      out_data.push(u8_of(cur_row[p + 2]))
+      if bpp == 4 {
+        out_data.push(u8_of(cur_row[p + 3]))
+      } else {
+        out_data.push(255)
+      }
+      x += 1
+    }
+
+    var cp = 0
+    while cp < stride {
+      prev_row[cp] = cur_row[cp]
+      cp += 1
+    }
+    y += 1
+  }
+
+  return Image { width: width, height: height, data: out_data }
+}
+
+pub fn ppm_encode(img: Image) -> [u8] {
+  var out: [u8] = [80, 54, 10]
+  push_decimal(mut out, img.width)
+  out.push(32)
+  push_decimal(mut out, img.height)
+  out.push(10)
+  push_decimal(mut out, 255)
+  out.push(10)
+  var y = 0
+  while y < img.height {
+    var x = 0
+    while x < img.width {
+      let p = img.get_pixel(x, y)
+      out.push(p.0)
+      out.push(p.1)
+      out.push(p.2)
+      x += 1
+    }
+    y += 1
+  }
+  return out
+}
+
+fn is_ws(b: u8) -> bool {
+  return b == 32 or b == 10 or b == 13 or b == 9
+}
+
+fn skip_ppm_ws(bytes: [u8], start: i64) -> i64 {
+  var i = start
+  while i < bytes.len() {
+    let b = bytes[i]
+    if is_ws(b) {
+      i += 1
+    } else if b == 35 {
+      while i < bytes.len() and bytes[i] != 10 {
+        i += 1
+      }
+      if i < bytes.len() { i += 1 }
+    } else {
+      break
+    }
+  }
+  return i
+}
+
+fn read_ppm_int(bytes: [u8], start: i64) -> (i64, i64) fails ImageError {
+  var i = skip_ppm_ws(bytes, start)
+  if i >= bytes.len() { fail .UnexpectedEof }
+  var val = 0
+  var digits = 0
+  while i < bytes.len() {
+    let b = bytes[i] as i64
+    if b >= 48 and b <= 57 {
+      val = val * 10 + (b - 48)
+      digits += 1
+      i += 1
+    } else {
+      break
+    }
+  }
+  if digits == 0 { fail .InvalidHeader }
+  return (val, i)
+}
+
+pub fn ppm_decode(bytes: [u8]) -> Image fails ImageError {
+  if bytes.len() < 3 { fail .UnexpectedEof }
+  if bytes[0] != 80 or bytes[1] != 54 { fail .InvalidHeader }
+  if is_ws(bytes[2]) == false { fail .InvalidHeader }
+  let r1 = read_ppm_int(bytes, 2)?
+  let w = r1.0
+  let r2 = read_ppm_int(bytes, r1.1)?
+  let h = r2.0
+  let r3 = read_ppm_int(bytes, r2.1)?
+  let maxval = r3.0
+  var pos = r3.1
+  if pos >= bytes.len() { fail .UnexpectedEof }
+  if is_ws(bytes[pos]) == false { fail .InvalidHeader }
+  pos += 1
+
+  if w <= 0 or h <= 0 or maxval <= 0 { fail .InvalidHeader }
+  if maxval > 255 { fail .UnsupportedFormat }
+
+  let needed = w * h * 3
+  if pos + needed > bytes.len() { fail .UnexpectedEof }
+
+  var out_data: [u8] = []
+  let count = w * h
+  var i = 0
+  while i < count {
+    let off = pos + i * 3
+    if maxval == 255 {
+      out_data.push(bytes[off])
+      out_data.push(bytes[off + 1])
+      out_data.push(bytes[off + 2])
+    } else {
+      out_data.push(u8_of(((bytes[off] as i64) * 255) / maxval))
+      out_data.push(u8_of(((bytes[off + 1] as i64) * 255) / maxval))
+      out_data.push(u8_of(((bytes[off + 2] as i64) * 255) / maxval))
+    }
+    out_data.push(255)
+    i += 1
+  }
+  return Image { width: w, height: h, data: out_data }
+}
+
+pub fn bmp_encode(img: Image) -> [u8] {
+  let pixel_bytes = img.width * img.height * 4
+  let file_size = 54 + pixel_bytes
+  var out: [u8] = [66, 77]
+  push_u32_le(mut out, file_size)
+  push_u16_le(mut out, 0)
+  push_u16_le(mut out, 0)
+  push_u32_le(mut out, 54)
+
+  push_u32_le(mut out, 40)
+  push_u32_le(mut out, img.width)
+  push_u32_le(mut out, img.height)
+  push_u16_le(mut out, 1)
+  push_u16_le(mut out, 32)
+  push_u32_le(mut out, 0)
+  push_u32_le(mut out, pixel_bytes)
+  push_u32_le(mut out, 2835)
+  push_u32_le(mut out, 2835)
+  push_u32_le(mut out, 0)
+  push_u32_le(mut out, 0)
+
+  var y = img.height - 1
+  while y >= 0 {
+    var x = 0
+    while x < img.width {
+      let p = img.get_pixel(x, y)
+      out.push(p.2)
+      out.push(p.1)
+      out.push(p.0)
+      out.push(p.3)
+      x += 1
+    }
+    y -= 1
+  }
+  return out
+}
+
+pub fn bmp_decode(bytes: [u8]) -> Image fails ImageError {
+  if bytes.len() < 2 { fail .UnexpectedEof }
+  if bytes[0] != 66 or bytes[1] != 77 { fail .InvalidHeader }
+  if bytes.len() < 54 { fail .UnexpectedEof }
+
+  let pixel_offset = read_u32_le(bytes, 10)?
+  let dib_size = read_u32_le(bytes, 14)?
+  if dib_size < 40 { fail .UnsupportedFormat }
+
+  let w = read_i32_le(bytes, 18)?
+  let h_raw = read_i32_le(bytes, 22)?
+  let top_down = h_raw < 0
+  let h = if top_down { -h_raw } else { h_raw }
+  if w <= 0 or h <= 0 { fail .InvalidHeader }
+
+  let planes = read_u16_le(bytes, 26)?
+  if planes != 1 { fail .InvalidHeader }
+  let bpp = read_u16_le(bytes, 28)?
+  if bpp != 24 and bpp != 32 { fail .UnsupportedFormat }
+  let comp = read_u32_le(bytes, 30)?
+  if comp != 0 { fail .UnsupportedFormat }
+
+  let bpp_bytes = bpp / 8
+  let row_bytes = w * bpp_bytes
+  let padded_stride = ((row_bytes + 3) / 4) * 4
+
+  if pixel_offset < 14 + dib_size { fail .InvalidHeader }
+  if pixel_offset + h * padded_stride > bytes.len() { fail .UnexpectedEof }
+
+  var out_data: [u8] = []
+  var y = 0
+  while y < h {
+    let src_row = if top_down { y } else { h - 1 - y }
+    let row_off = pixel_offset + src_row * padded_stride
+    var x = 0
+    while x < w {
+      let px = row_off + x * bpp_bytes
+      let b = bytes[px]
+      let g = bytes[px + 1]
+      let r = bytes[px + 2]
+      let a = if bpp == 32 { bytes[px + 3] } else { 255 }
+      out_data.push(r)
+      out_data.push(g)
+      out_data.push(b)
+      out_data.push(a)
+      x += 1
+    }
+    y += 1
+  }
+
+  return Image { width: w, height: h, data: out_data }
+}
+
+pub fn set_pixel(mut img: Image, x: i64, y: i64, r: u8, g: u8, b: u8, a: u8) {
+  if x < 0 or y < 0 or x >= img.width or y >= img.height { return }
+  let off = (y * img.width + x) * 4
+  if off + 3 >= img.data.len() { return }
+  img.data[off] = r
+  img.data[off + 1] = g
+  img.data[off + 2] = b
+  img.data[off + 3] = a
+}
+
+pub fn get_pixel(img: Image, x: i64, y: i64) -> [u8] {
+  if x < 0 or y < 0 or x >= img.width or y >= img.height { return [0, 0, 0, 0] }
+  let off = (y * img.width + x) * 4
+  if off + 3 >= img.data.len() { return [0, 0, 0, 0] }
+  return [img.data[off], img.data[off + 1], img.data[off + 2], img.data[off + 3]]
+}
+
+pub fn fill_rect(mut img: Image, x: i64, y: i64, w: i64, h: i64, r: u8, g: u8, b: u8, a: u8) {
+  var py = y
+  while py < y + h {
+    var px = x
+    while px < x + w {
+      set_pixel(mut img, px, py, r, g, b, a)
+      px += 1
+    }
+    py += 1
+  }
+}
+
+pub fn draw_rect(mut img: Image, x: i64, y: i64, w: i64, h: i64, r: u8, g: u8, b: u8, a: u8) {
+  var px = x
+  while px < x + w {
+    set_pixel(mut img, px, y, r, g, b, a)
+    set_pixel(mut img, px, y + h - 1, r, g, b, a)
+    px += 1
+  }
+  var py = y
+  while py < y + h {
+    set_pixel(mut img, x, py, r, g, b, a)
+    set_pixel(mut img, x + w - 1, py, r, g, b, a)
+    py += 1
+  }
+}
+
+pub fn draw_line(mut img: Image, x0: i64, y0: i64, x1: i64, y1: i64, r: u8, g: u8, b: u8, a: u8) {
+  var cx = x0
+  var cy = y0
+  let dx = abs_i64(x1 - x0)
+  let dy = -abs_i64(y1 - y0)
+  let sx = if x0 < x1 { 1 } else { -1 }
+  let sy = if y0 < y1 { 1 } else { -1 }
+  var err = dx + dy
+  var steps = 0
+  let limit = (dx - dy + 2) * 2
+  while steps < limit {
+    set_pixel(mut img, cx, cy, r, g, b, a)
+    if cx == x1 and cy == y1 { break }
+    let e2 = 2 * err
+    if e2 >= dy {
+      err = err + dy
+      cx = cx + sx
+    }
+    if e2 <= dx {
+      err = err + dx
+      cy = cy + sy
+    }
+    steps += 1
+  }
+}
+
+pub fn fill_circle(mut img: Image, cx: i64, cy: i64, radius: i64, r: u8, g: u8, b: u8, a: u8) {
+  let r2 = radius * radius
+  var dy = -radius
+  while dy <= radius {
+    var dx = -radius
+    while dx <= radius {
+      if dx * dx + dy * dy <= r2 {
+        set_pixel(mut img, cx + dx, cy + dy, r, g, b, a)
+      }
+      dx += 1
+    }
+    dy += 1
+  }
+}
+
+pub fn resize_nearest(img: Image, new_w: i64, new_h: i64) -> Image {
+  if new_w <= 0 or new_h <= 0 or img.width <= 0 or img.height <= 0 {
+    return new(0, 0)
+  }
+  var out = new(new_w, new_h)
+  var y = 0
+  while y < new_h {
+    let sy = (y * img.height) / new_h
+    var x = 0
+    while x < new_w {
+      let sx = (x * img.width) / new_w
+      let px = get_pixel(img, sx, sy)
+      set_pixel(mut out, x, y, px[0], px[1], px[2], px[3])
+      x += 1
+    }
+    y += 1
+  }
+  return out
+}
+
+pub fn resize_bilinear(img: Image, new_w: i64, new_h: i64) -> Image {
+  if new_w <= 0 or new_h <= 0 or img.width <= 0 or img.height <= 0 {
+    return new(0, 0)
+  }
+  var out = new(new_w, new_h)
+  var y = 0
+  while y < new_h {
+    let sy256 = (y * img.height * 256) / new_h
+    var y0 = sy256 / 256
+    let wy = sy256 % 256
+    if y0 >= img.height { y0 = img.height - 1 }
+    var y1 = y0 + 1
+    if y1 >= img.height { y1 = img.height - 1 }
+    var x = 0
+    while x < new_w {
+      let sx256 = (x * img.width * 256) / new_w
+      var x0 = sx256 / 256
+      let wx = sx256 % 256
+      if x0 >= img.width { x0 = img.width - 1 }
+      var x1 = x0 + 1
+      if x1 >= img.width { x1 = img.width - 1 }
+      let p00 = get_pixel(img, x0, y0)
+      let p10 = get_pixel(img, x1, y0)
+      let p01 = get_pixel(img, x0, y1)
+      let p11 = get_pixel(img, x1, y1)
+      var ch: [u8] = []
+      var c = 0
+      while c < 4 {
+        let top = (p00[c] as i64) * (256 - wx) + (p10[c] as i64) * wx
+        let bot = (p01[c] as i64) * (256 - wx) + (p11[c] as i64) * wx
+        let v = (top * (256 - wy) + bot * wy + 32768) / 65536
+        ch.push(u8_of(v))
+        c += 1
+      }
+      set_pixel(mut out, x, y, ch[0], ch[1], ch[2], ch[3])
+      x += 1
+    }
+    y += 1
+  }
+  return out
+}
+
+pub fn crop(img: Image, x: i64, y: i64, w: i64, h: i64) -> Image fails ImageError {
+  if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > img.width or y + h > img.height {
+    fail .OutOfBounds
+  }
+  var out = new(w, h)
+  var cy = 0
+  while cy < h {
+    var cx = 0
+    while cx < w {
+      let px = get_pixel(img, x + cx, y + cy)
+      set_pixel(mut out, cx, cy, px[0], px[1], px[2], px[3])
+      cx += 1
+    }
+    cy += 1
+  }
+  return out
+}
+
+pub fn open_bytes(bytes: [u8]) -> Image fails ImageError {
+  let ft = filetype.detect(bytes)
+  match ft.kind {
+    .Png => { return png_decode(bytes)? }
+    .Bmp => { return bmp_decode(bytes)? }
+    _ => {
+      if bytes.len() >= 2 and bytes[0] == 80 and bytes[1] == 54 {
+        return ppm_decode(bytes)?
+      }
+      fail .UnsupportedFormat
+    }
+  }
+}
+
+pub struct SvgDoc {
+  pub width: i64
+  pub height: i64
+  pub elements: [str]
+}
+
+fn svg_esc(s: str) -> str {
+  var out = s.replace("&", "&amp;")
+  out = out.replace("<", "&lt;")
+  out = out.replace(">", "&gt;")
+  out = out.replace("\"", "&quot;")
+  return out
+}
+
+pub fn svg_new(width: i64, height: i64) -> SvgDoc {
+  return SvgDoc { width: width, height: height, elements: [] }
+}
+
+pub fn svg_rect(mut doc: SvgDoc, x: i64, y: i64, w: i64, h: i64, fill: str, stroke: str) {
+  doc.elements.push("<rect x=\"${x}\" y=\"${y}\" width=\"${w}\" height=\"${h}\" fill=\"${fill}\" stroke=\"${stroke}\"/>")
+}
+
+pub fn svg_circle(mut doc: SvgDoc, cx: i64, cy: i64, r: i64, fill: str, stroke: str) {
+  doc.elements.push("<circle cx=\"${cx}\" cy=\"${cy}\" r=\"${r}\" fill=\"${fill}\" stroke=\"${stroke}\"/>")
+}
+
+pub fn svg_line(mut doc: SvgDoc, x1: i64, y1: i64, x2: i64, y2: i64, stroke: str, stroke_width: i64) {
+  doc.elements.push("<line x1=\"${x1}\" y1=\"${y1}\" x2=\"${x2}\" y2=\"${y2}\" stroke=\"${stroke}\" stroke-width=\"${stroke_width}\"/>")
+}
+
+pub fn svg_text(mut doc: SvgDoc, x: i64, y: i64, text: str, fill: str, font_size: i64) {
+  doc.elements.push("<text x=\"${x}\" y=\"${y}\" fill=\"${fill}\" font-size=\"${font_size}\" font-family=\"sans-serif\">${svg_esc(text)}</text>")
+}
+
+pub fn svg_polygon(mut doc: SvgDoc, points: str, fill: str, stroke: str) {
+  doc.elements.push("<polygon points=\"${points}\" fill=\"${fill}\" stroke=\"${stroke}\"/>")
+}
+
+pub fn svg_path(mut doc: SvgDoc, d: str, fill: str, stroke: str) {
+  doc.elements.push("<path d=\"${d}\" fill=\"${fill}\" stroke=\"${stroke}\"/>")
+}
+
+pub fn svg_render(doc: SvgDoc) -> str {
+  let body = doc.elements.join("\n  ")
+  return "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${doc.width}\" height=\"${doc.height}\" viewBox=\"0 0 ${doc.width} ${doc.height}\">\n  ${body}\n</svg>"
+}
+

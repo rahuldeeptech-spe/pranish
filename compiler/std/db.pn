@@ -1,0 +1,139 @@
+import std.sys
+
+pub struct Db {
+  id: i64
+}
+
+pub struct Sql {
+  text: str
+  kinds: str
+  values: [str]
+}
+
+pub struct Row {
+  names: [str]
+  kinds: str
+  cells: [str]
+}
+
+pub fn open(path: str) -> Db fails IoError {
+  if path == "" { fail IoError.Other("database path cannot be empty") }
+  return Db { id: sys.db_open(path)? }
+}
+
+impl Db {
+  pub fn query(self, what: Sql) -> [Row] fails IoError {
+    let got = sys.db_run(self.id, what.text, what.kinds, what.values)?
+    var rows: [Row] = []
+    if got.is_empty() { return rows }
+    let wide = i64.parse(got[0]) ?? 0
+    if wide <= 0 { return rows }
+    if wide > got.len() { return rows }
+    var names: [str] = []
+    var ni: i64 = 1
+    while ni <= wide and ni < got.len() {
+      names.push(got[ni].clone())
+      ni += 1
+    }
+    var at = wide + 1
+    while at < got.len() {
+      if at + wide > got.len() { break }
+      var cells: [str] = []
+      var ci: i64 = at + 1
+      while ci <= at + wide and ci < got.len() {
+        cells.push(got[ci].clone())
+        ci += 1
+      }
+      rows.push(Row { names: names.clone(), kinds: got[at].clone(), cells: cells })
+      at += wide + 1
+    }
+    return rows
+  }
+
+  pub fn exec(self, what: Sql) fails IoError {
+    let _rows = sys.db_run(self.id, what.text, what.kinds, what.values)?
+  }
+
+  pub fn changes(self) -> i64 fails IoError {
+    let rows = self.query(sql"SELECT changes() AS n")?
+    if rows.len() == 0 { return 0 }
+    return rows[0].int("n")
+  }
+
+  pub fn last_id(self) -> i64 fails IoError {
+    let rows = self.query(sql"SELECT last_insert_rowid() AS n")?
+    if rows.len() == 0 { return 0 }
+    return rows[0].int("n")
+  }
+
+  pub fn begin(self) fails IoError {
+    self.exec(sql"BEGIN")?
+  }
+
+  pub fn commit(self) fails IoError {
+    self.exec(sql"COMMIT")?
+  }
+
+  pub fn rollback(self) fails IoError {
+    self.exec(sql"ROLLBACK")?
+  }
+
+  pub fn close(self) {
+    sys.db_close(self.id)
+  }
+}
+
+impl Row {
+  fn place(self, name: str) -> i64 {
+    for i, column in self.names {
+      if column == name { return i }
+    }
+    panic("there is no column `${name}`")
+  }
+
+  pub fn columns(self) -> [str] {
+    return self.names.clone()
+  }
+
+  pub fn is_null(self, name: str) -> bool {
+    let i = self.place(name)
+    if i < 0 or i >= self.kinds.byte_len() { return false }
+    return self.kinds.slice(i, i + 1) == "n"
+  }
+
+  pub fn maybe(self, name: str) -> str? {
+    let i = self.place(name)
+    if i < 0 { return .None }
+    if self.is_null(name) { return .None }
+    if i >= self.cells.len() { return .None }
+    return self.cells[i].clone()
+  }
+
+  pub fn text(self, name: str) -> str {
+    let i = self.place(name)
+    if i < 0 { panic("column `${name}` not found") }
+    if i >= self.cells.len() { panic("column `${name}` has no value") }
+    if self.is_null(name) { panic("column `${name}` is NULL; read it with `maybe`") }
+    return self.cells[i].clone()
+  }
+
+  pub fn int(self, name: str) -> i64 {
+    let value = self.text(name)
+    let number = i64.parse(value) catch _wrong {
+      panic("column `${name}` is not a whole number: ${value}")
+    }
+    return number
+  }
+
+  pub fn float(self, name: str) -> f64 {
+    let value = self.text(name)
+    let number = f64.parse(value) catch _wrong {
+      panic("column `${name}` is not a number: ${value}")
+    }
+    return number
+  }
+
+  pub fn flag(self, name: str) -> bool {
+    return self.int(name) != 0
+  }
+}

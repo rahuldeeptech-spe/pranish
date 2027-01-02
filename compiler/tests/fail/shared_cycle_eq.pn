@@ -1,0 +1,10 @@
+struct Node {
+  value: i64
+  next: Shared<Node>?
+}
+
+fn main() {
+  let a = Shared.new(Node { value: 1, next: .None })
+  let b = Shared.new(Node { value: 2, next: .None })
+  print(a == b)
+}

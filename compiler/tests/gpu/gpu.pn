@@ -1,0 +1,43 @@
+import std.gpu
+
+fn attempt(source: str, kernel: str, inputs: [[f32]]) {
+  let out = gpu.run(source, kernel, inputs, 1) catch e {
+    match e {
+      .Other(why) => print(why.lines()[0])
+      _ => print(e)
+    }
+    return
+  }
+  print(out)
+}
+
+fn broken(input: [f32]) {
+  let out = gpu.run("__kernel void x(", "x", [input.clone()], 1) catch e {
+    match e {
+      .Other(why) => print(why.starts_with("the kernel does not compile: "), why.contains("1:17"), why.contains("expected parameter declarator"))
+      _ => print(e)
+    }
+    return
+  }
+  print(out)
+}
+
+fn main() fails {
+  let name = gpu.name() catch _none {
+    print("no card")
+    return
+  }
+  print(not name.is_empty())
+  let a: [f32] = [1.0, 2.0, 3.0, 4.0]
+  let b: [f32] = [10.0, 20.0, 30.0, 40.0]
+  print(gpu.add(a, b)?)
+  print(gpu.multiply(a, b)?)
+  print(gpu.matmul(a, b, 2, 2, 2)?)
+  let square = "__kernel void square(__global const float *a, __global float *out) { size_t i = get_global_id(0); out[i] = a[i] * a[i]; }"
+  print(gpu.run(square, "square", [a.clone()], 4)?)
+  print(gpu.run(square, "square", [b.clone()], 2)?)
+  broken(a.clone())
+  attempt(square, "cube", [a.clone()])
+  attempt(square, "square", [a.clone(), b.clone()])
+  attempt("__kernel void s(float a, __global float *out) {}", "s", [a.clone()])
+}

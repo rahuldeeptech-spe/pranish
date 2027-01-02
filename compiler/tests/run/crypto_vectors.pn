@@ -1,0 +1,182 @@
+import std.crypto
+import std.tls
+
+fn hex_b(s: str) -> [u8] {
+  let out = tls.hex_decode(s) catch _e { return [] }
+  return out
+}
+
+fn check_eq(label: str, got: str, want: str) {
+  let ok = got == want
+  print("${label}: ${ok}\n")
+  if not ok {
+    print("  got:  ${got}\n")
+    print("  want: ${want}\n")
+  }
+}
+
+fn zero32() -> [u8] {
+  var z: [u8] = []
+  for _i in 0..32 { z.push(0) }
+  return z
+}
+
+fn cc_decrypt_succeeds(key: [u8], nonce: [u8], aad: [u8], ct: [u8]) -> bool {
+  let _pt = tls.chacha20_poly1305_decrypt(key, nonce, aad, ct) catch _e { return false }
+  return true
+}
+
+fn gcm_decrypt_succeeds(key: [u8], iv: [u8], aad: [u8], ct: [u8]) -> bool {
+  let _pt = tls.aes128_gcm_decrypt(key, iv, aad, ct) catch _e { return false }
+  return true
+}
+
+fn run_vectors() fails tls.TlsError {
+  let tc1_ikm = hex_b("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")
+  let tc1_salt = hex_b("000102030405060708090a0b0c")
+  let tc1_info = hex_b("f0f1f2f3f4f5f6f7f8f9")
+  let tc1_prk = tls.hkdf_extract(tc1_salt, tc1_ikm)
+  let tc1_okm = tls.hkdf_expand(tc1_prk, tc1_info, 42)?
+  check_eq("rfc5869_tc1_prk", tls.hex_encode(tc1_prk), "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5")
+  check_eq("rfc5869_tc1_okm", tls.hex_encode(tc1_okm), "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865")
+
+  var tc2_ikm: [u8] = []
+  for i in 0..80 { tc2_ikm.push(u8.from(i) ?? 0) }
+  var tc2_salt: [u8] = []
+  for i in 0..80 { tc2_salt.push(u8.from(0x60 + i) ?? 0) }
+  var tc2_info: [u8] = []
+  for i in 0..80 { tc2_info.push(u8.from(0xb0 + i) ?? 0) }
+  let tc2_prk = tls.hkdf_extract(tc2_salt, tc2_ikm)
+  let tc2_okm = tls.hkdf_expand(tc2_prk, tc2_info, 82)?
+  check_eq("rfc5869_tc2_prk", tls.hex_encode(tc2_prk), "06a6b88c5853361a06104c9ceb35b45cef760014904671014a193f40c15fc244")
+  check_eq("rfc5869_tc2_okm", tls.hex_encode(tc2_okm), "b11e398dc80327a1c8e7f78c596a49344f012eda2d4efad8a050cc4c19afa97c59045a99cac7827271cb41c65e590e09da3275600c2f09b8367793a9aca3db71cc30c58179ec3e87c14c01d5c1f3434f1d87")
+
+  let tc3_prk = tls.hkdf_extract([], tc1_ikm)
+  let tc3_okm = tls.hkdf_expand(tc3_prk, [], 42)?
+  check_eq("rfc5869_tc3_prk", tls.hex_encode(tc3_prk), "19ef24a32c717b167f33a91d6f648bdf96596776afdb6377ac434c1c293ccb04")
+  check_eq("rfc5869_tc3_okm", tls.hex_encode(tc3_okm), "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8")
+
+  let x1_s = hex_b("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4")
+  let x1_u = hex_b("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c")
+  let x1_r = tls.x25519(x1_s, x1_u)?
+  check_eq("rfc7748_v1", tls.hex_encode(x1_r), "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552")
+
+  let x2_s = hex_b("4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d")
+  let x2_u = hex_b("e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493")
+  let x2_r = tls.x25519(x2_s, x2_u)?
+  check_eq("rfc7748_v2", tls.hex_encode(x2_r), "95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac7957")
+
+  let a_priv = hex_b("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+  let b_priv = hex_b("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")
+  let a_pub = tls.x25519_public(a_priv)?
+  let b_pub = tls.x25519_public(b_priv)?
+  let ab_shared = tls.x25519(a_priv, b_pub)?
+  let ba_shared = tls.x25519(b_priv, a_pub)?
+  check_eq("rfc7748_alice_pub", tls.hex_encode(a_pub), "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")
+  check_eq("rfc7748_bob_pub", tls.hex_encode(b_pub), "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f")
+  check_eq("rfc7748_shared_ab", tls.hex_encode(ab_shared), "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742")
+  check_eq("rfc7748_shared_ba", tls.hex_encode(ba_shared), "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742")
+
+  let p_key = hex_b("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b")
+  let p_msg_str = "Cryptographic Forum Research Group"
+  var p_msg: [u8] = []
+  for i in 0..p_msg_str.byte_len() { p_msg.push(p_msg_str.byte_at(i)) }
+  let p_tag = tls.poly1305_mac(p_key, p_msg)?
+  check_eq("rfc8439_poly1305_252", tls.hex_encode(p_tag), "a8061dc1305136c6c22b8baf0c0127a9")
+
+  let cc_key = hex_b("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+  let cc_nonce = hex_b("070000004041424344454647")
+  let cc_aad = hex_b("50515253c0c1c2c3c4c5c6c7")
+  let cc_pt_str = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+  var cc_pt: [u8] = []
+  for i in 0..cc_pt_str.byte_len() { cc_pt.push(cc_pt_str.byte_at(i)) }
+  let cc_out = tls.chacha20_poly1305_encrypt(cc_key, cc_nonce, cc_aad, cc_pt)?
+  let want_cc_hex = "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b61161ae10b594f09e26a7e902ecbd0600691"
+  check_eq("rfc8439_aead_282", tls.hex_encode(cc_out), want_cc_hex)
+  let cc_dec = tls.chacha20_poly1305_decrypt(cc_key, cc_nonce, cc_aad, cc_out)?
+  check_eq("rfc8439_aead_dec", tls.hex_encode(cc_dec), tls.hex_encode(cc_pt))
+  var cc_bad = cc_out.clone()
+  cc_bad[cc_bad.len() - 1] = u8.from((cc_bad[cc_bad.len() - 1] as i64) ^ 1) ?? 0
+  let cc_tamper_rejected = not cc_decrypt_succeeds(cc_key, cc_nonce, cc_aad, cc_bad)
+  print("rfc8439_tamper_rejected: ${cc_tamper_rejected}\n")
+
+  var z16: [u8] = []
+  for _i in 0..16 { z16.push(0) }
+  var z12: [u8] = []
+  for _i in 0..12 { z12.push(0) }
+  let g1 = tls.aes128_gcm_encrypt(z16, z12, [], [])?
+  check_eq("nist_gcm_tc1", tls.hex_encode(g1), "58e2fccefa7e3061367f1d57a4e7455a")
+  let g1_dec = tls.aes128_gcm_decrypt(z16, z12, [], g1)?
+  print("nist_gcm_tc1_dec_empty: ${g1_dec.len() == 0}\n")
+
+  let g2 = tls.aes128_gcm_encrypt(z16, z12, [], z16)?
+  check_eq("nist_gcm_tc2", tls.hex_encode(g2), "0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf")
+  let g2_dec = tls.aes128_gcm_decrypt(z16, z12, [], g2)?
+  check_eq("nist_gcm_tc2_dec", tls.hex_encode(g2_dec), tls.hex_encode(z16))
+
+  let g3_key = hex_b("feffe9928665731c6d6a8f9467308308")
+  let g3_iv = hex_b("cafebabefacedbaddecaf888")
+  let g3_pt = hex_b("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b391aafd255")
+  let g3 = tls.aes128_gcm_encrypt(g3_key, g3_iv, [], g3_pt)?
+  check_eq("nist_gcm_tc3", tls.hex_encode(g3), "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e091473f59854d5c2af327cd64a62cf35abd2ba6fab4")
+  let g3_dec = tls.aes128_gcm_decrypt(g3_key, g3_iv, [], g3)?
+  check_eq("nist_gcm_tc3_dec", tls.hex_encode(g3_dec), tls.hex_encode(g3_pt))
+
+  let g4_pt = hex_b("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")
+  let g4_aad = hex_b("feedfacedeadbeeffeedfacedeadbeefabaddad2")
+  let g4 = tls.aes128_gcm_encrypt(g3_key, g3_iv, g4_aad, g4_pt)?
+  check_eq("nist_gcm_tc4", tls.hex_encode(g4), "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e0915bc94fbc3221a5db94fae95ae7121a47")
+  let g4_dec = tls.aes128_gcm_decrypt(g3_key, g3_iv, g4_aad, g4)?
+  check_eq("nist_gcm_tc4_dec", tls.hex_encode(g4_dec), tls.hex_encode(g4_pt))
+
+  var g4_bad = g4.clone()
+  g4_bad[0] = u8.from((g4_bad[0] as i64) ^ 1) ?? 0
+  let g4_tamper_rejected = not gcm_decrypt_succeeds(g3_key, g3_iv, g4_aad, g4_bad)
+  print("nist_gcm_tamper_rejected: ${g4_tamper_rejected}\n")
+
+  let empty_hash = crypto.sha256_bytes([])
+  check_eq("sha256_empty", tls.hex_encode(empty_hash), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+  let zeros32 = zero32()
+  let early = tls.hkdf_extract(zeros32, zeros32)
+  let derived_early = tls.derive_secret(early, "derived", empty_hash)?
+  let shared_8448 = hex_b("8bd4054fb55b9d63fdfbacf9f04b9f0d35e6d63f537563efd46272900f89492d")
+  let hs_secret = tls.hkdf_extract(derived_early, shared_8448)
+  let derived_hs = tls.derive_secret(hs_secret, "derived", empty_hash)?
+  let master_secret = tls.hkdf_extract(derived_hs, zeros32)
+  check_eq("rfc8448_early_secret", tls.hex_encode(early), "33ad0a1c607ec03b09e6cd9893680ce210adf300aa1f2660e1b22e10f170f92a")
+  check_eq("rfc8448_derived_early", tls.hex_encode(derived_early), "6f2615a108c702c5678f54fc9dbab69716c076189c48250cebeac3576c3611ba")
+  check_eq("rfc8448_handshake_secret", tls.hex_encode(hs_secret), "1dc826e93606aa6fdc0aadc12f741b01046aa6b99f691ed221a9f0ca043fbeac")
+  check_eq("rfc8448_derived_hs", tls.hex_encode(derived_hs), "43de77e0c77713859a944db9db2590b53190a65b3ee2e4f12dd7a0bb7ce254b4")
+  check_eq("rfc8448_master_secret", tls.hex_encode(master_secret), "18df06843d13a08bf2a449844c5f8a478001bc4d4c627984d5a41da8d0402919")
+
+  let ks = tls.compute_handshake_secrets(shared_8448, empty_hash, empty_hash)?
+  check_eq("rfc8448_sched_early", tls.hex_encode(ks.early_secret), "33ad0a1c607ec03b09e6cd9893680ce210adf300aa1f2660e1b22e10f170f92a")
+  check_eq("rfc8448_sched_hs", tls.hex_encode(ks.handshake_secret), "1dc826e93606aa6fdc0aadc12f741b01046aa6b99f691ed221a9f0ca043fbeac")
+  check_eq("rfc8448_sched_master", tls.hex_encode(ks.master_secret), "18df06843d13a08bf2a449844c5f8a478001bc4d4c627984d5a41da8d0402919")
+
+  let ct_a = hex_b("0102030405060708")
+  let ct_b = hex_b("0102030405060708")
+  let ct_c = hex_b("8102030405060708")
+  let ct_d = hex_b("0102030405060709")
+  let ct_short = hex_b("01020304")
+  print("ct_eq_empty: ${crypto.ct_eq_bytes([], [])}\n")
+  print("ct_eq_same: ${crypto.ct_eq_bytes(ct_a, ct_b)}\n")
+  print("ct_eq_diff_first: ${not crypto.ct_eq_bytes(ct_a, ct_c)}\n")
+  print("ct_eq_diff_last: ${not crypto.ct_eq_bytes(ct_a, ct_d)}\n")
+  print("ct_eq_diff_len1: ${not crypto.ct_eq_bytes(ct_a, ct_short)}\n")
+  print("ct_eq_diff_len2: ${not crypto.ct_eq_bytes(ct_short, ct_a)}\n")
+  print("tls_ct_eq_same: ${tls.ct_eq_bytes(ct_a, ct_b)}\n")
+  print("tls_ct_eq_diff: ${not tls.ct_eq_bytes(ct_a, ct_d)}\n")
+  print("ct_sel_u8_1: ${crypto.ct_select_u8(1, 0xAA, 0x55) == 0xAA}\n")
+  print("ct_sel_u8_0: ${crypto.ct_select_u8(0, 0xAA, 0x55) == 0x55}\n")
+  print("ct_sel_u8_ff: ${crypto.ct_select_u8(0xFF, 0xAA, 0x55) == 0xAA}\n")
+  print("ct_sel_u64_1: ${crypto.ct_select_u64(1, 0x1122334455667788, 0x99AABBCCDDEEFF00) == 0x1122334455667788}\n")
+  print("ct_sel_u64_0: ${crypto.ct_select_u64(0, 0x1122334455667788, 0x99AABBCCDDEEFF00) == 0x99AABBCCDDEEFF00}\n")
+  print("ct_sel_u64_max: ${crypto.ct_select_u64(0xFFFFFFFFFFFFFFFF, 42, 99) == 42}\n")
+}
+
+fn main() {
+  run_vectors() catch e {
+    print("error: ${e}\n")
+  }
+}

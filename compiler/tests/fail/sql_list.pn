@@ -1,0 +1,6 @@
+import std.db
+
+fn main() fails IoError {
+  let conn = db.open(":memory:")?
+  conn.exec(sql"DELETE FROM a WHERE x IN ${[1, 2]}")?
+}

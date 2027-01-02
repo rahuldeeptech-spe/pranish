@@ -1,0 +1,91 @@
+import std.math
+
+pub struct Step {
+  pub t: f64
+  pub y: [f64]
+}
+
+fn all_finite(xs: [f64]) -> bool {
+  for x in xs {
+    if not math.is_finite(x) { return false }
+  }
+  return true
+}
+
+pub fn rk4_step(f: fn(f64, [f64]) -> [f64], t: f64, y: [f64], h: f64) -> [f64]? {
+  let n = y.len()
+  if n == 0 or not math.is_finite(t) or not math.is_finite(h) or not all_finite(y) {
+    return .None
+  }
+  let k1 = f(t, y)
+  if k1.len() != n { return .None }
+  let half_h = 0.5 * h
+  var y2: [f64] = []
+  for i in 0..n { y2.push(y[i] + half_h * k1[i]) }
+  let k2 = f(t + half_h, y2)
+  if k2.len() != n { return .None }
+  var y3: [f64] = []
+  for i in 0..n { y3.push(y[i] + half_h * k2[i]) }
+  let k3 = f(t + half_h, y3)
+  if k3.len() != n { return .None }
+  var y4: [f64] = []
+  for i in 0..n { y4.push(y[i] + h * k3[i]) }
+  let k4 = f(t + h, y4)
+  if k4.len() != n { return .None }
+  let scale = h / 6.0
+  var out: [f64] = []
+  for i in 0..n {
+    out.push(y[i] + scale * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]))
+  }
+  return out
+}
+
+fn run_rk4(f: fn(f64, [f64]) -> [f64], t0: f64, y0: [f64], t1: f64, steps: i64, keep_all: bool) -> [Step]? {
+  if y0.is_empty() or steps < 1 { return .None }
+  if not math.is_finite(t0) or not math.is_finite(t1) or not all_finite(y0) {
+    return .None
+  }
+  let h = (t1 - t0) / steps.to_f64()
+  if not math.is_finite(h) { return .None }
+  var y = y0.clone()
+  var out: [Step] = []
+  if keep_all {
+    out.push(Step { t: t0, y: y.clone() })
+  }
+  for i in 0..steps {
+    let t = t0 + i.to_f64() * h
+    let next = rk4_step(f, t, y, h) else { return .None }
+    y = next
+    if keep_all {
+      let t_next = if i + 1 == steps { t1 } else { t0 + (i + 1).to_f64() * h }
+      out.push(Step { t: t_next, y: y.clone() })
+    }
+  }
+  if not keep_all {
+    out.push(Step { t: t1, y: y })
+  }
+  return out
+}
+
+pub fn rk4_path(f: fn(f64, [f64]) -> [f64], t0: f64, y0: [f64], t1: f64, steps: i64) -> [Step]? {
+  return run_rk4(f, t0, y0, t1, steps, true)
+}
+
+pub fn rk4(f: fn(f64, [f64]) -> [f64], t0: f64, y0: [f64], t1: f64, steps: i64) -> [f64]? {
+  let res = run_rk4(f, t0, y0, t1, steps, false) else { return .None }
+  return res[0].y.clone()
+}
+
+pub fn simpson(f: fn(f64) -> f64, a: f64, b: f64, steps: i64) -> f64? {
+  if steps < 2 or steps % 2 != 0 { return .None }
+  if not math.is_finite(a) or not math.is_finite(b) { return .None }
+  let h = (b - a) / steps.to_f64()
+  if not math.is_finite(h) { return .None }
+  var sum = f(a) + f(b)
+  for i in 1..steps {
+    let x = a + i.to_f64() * h
+    let w = if i % 2 == 1 { 4.0 } else { 2.0 }
+    sum += w * f(x)
+  }
+  return (sum * h) / 3.0
+}

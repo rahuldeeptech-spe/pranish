@@ -1,0 +1,762 @@
+import std.crypto
+import std.http
+import std.path
+import std.sys
+
+const DEFAULT_MAX_PARTS: i64 = 32
+const DEFAULT_MAX_PART_BYTES: i64 = 1048576
+const DEFAULT_MAX_TOTAL_BYTES: i64 = 4194304
+const MAX_FILENAME_BYTES: i64 = 120
+
+pub enum WebError {
+  UnsafeUrl(str)
+  UnsafeAttr(str)
+  UnsafeTag(str)
+  BadToken
+  BadMultipart(str)
+  TooLarge(str)
+  TooManyParts(i64)
+}
+
+pub struct Html {
+  code: str
+}
+
+pub struct Page {
+  title: str
+  head: [str]
+  parts: [str]
+}
+
+struct SessionEntry {
+  data: Map<str, str>
+  csrf: str
+  expires_ms: i64
+}
+
+pub struct Session {
+  pub id: str
+  pub is_new: bool
+  cookie_name: str
+  ttl_seconds: i64
+  secure: bool
+  csrf: str
+  data: Map<str, str>
+}
+
+pub struct Sessions {
+  cookie_name: str
+  ttl_ms: i64
+  secure: bool
+  pub max: i64
+  entries: Map<str, SessionEntry>
+}
+
+pub struct UploadLimits {
+  pub max_parts: i64
+  pub max_part_bytes: i64
+  pub max_total_bytes: i64
+}
+
+pub struct Upload {
+  pub field: str
+  pub filename: str
+  pub content_type: str
+  pub data: str
+}
+
+pub struct Multipart {
+  pub fields: Map<str, str>
+  pub files: [Upload]
+}
+
+fn strip_nul(text: str) -> str {
+  if not text.contains("\0") { return text }
+  return text.replace("\0", "")
+}
+
+pub fn escape_text(value: str) -> str {
+  return http.escape(strip_nul(value))
+}
+
+pub fn escape_attr(value: str) -> str {
+  return http.escape(strip_nul(value)).replace("\r", "&#13;").replace("\n", "&#10;").replace("\t", "&#9;")
+}
+
+pub fn safe_url(url: str) -> str fails WebError {
+  for i in 0..url.byte_len() {
+    let b = url.byte_at(i) as i64
+    if b < 32 or b == 127 {
+      fail .UnsafeUrl(url)
+    }
+  }
+  let cleaned = url.trim()
+  var scheme = ""
+  for i in 0..cleaned.byte_len() {
+    let b = cleaned.byte_at(i)
+    if b == 47 or b == 63 or b == 35 { break }
+    if b == 58 {
+      scheme = cleaned.slice(0, i).lower()
+      break
+    }
+  }
+  if not scheme.is_empty() and scheme != "http" and scheme != "https" and scheme != "mailto" {
+    fail .UnsafeUrl(url)
+  }
+  return cleaned
+}
+
+pub fn text(value: str) -> Html {
+  return Html { code: escape_text(value) }
+}
+
+pub fn raw(html: str) -> Html {
+  return Html { code: html }
+}
+
+pub fn empty() -> Html {
+  return Html { code: "" }
+}
+
+pub fn join(items: [Html]) -> Html {
+  var parts: [str] = []
+  for item in items { parts.push(item.code) }
+  return Html { code: parts.join("") }
+}
+
+impl Html {
+  pub fn to_str(self) -> str {
+    return self.code
+  }
+}
+
+fn is_alpha(b: u8) -> bool {
+  return (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+}
+
+fn is_name_char(b: u8, allow_under: bool) -> bool {
+  if is_alpha(b) or (b >= 48 and b <= 57) or b == 45 { return true }
+  return allow_under and b == 95
+}
+
+fn safe_tag(tag: str) -> str fails WebError {
+  if tag.is_empty() or not is_alpha(tag.byte_at(0)) {
+    fail .UnsafeTag(tag)
+  }
+  for i in 0..tag.byte_len() {
+    if not is_name_char(tag.byte_at(i), false) {
+      fail .UnsafeTag(tag)
+    }
+  }
+  let low = tag.lower()
+  if low == "script" or low == "style" or low == "iframe" or low == "object" or low == "embed" or low == "base" {
+    fail .UnsafeTag(tag)
+  }
+  return low
+}
+
+fn safe_attr_name(name: str) -> str fails WebError {
+  if name.is_empty() or not is_alpha(name.byte_at(0)) {
+    fail .UnsafeAttr(name)
+  }
+  for i in 0..name.byte_len() {
+    if not is_name_char(name.byte_at(i), true) {
+      fail .UnsafeAttr(name)
+    }
+  }
+  let low = name.lower()
+  if low.starts_with("on") or low == "srcdoc" {
+    fail .UnsafeAttr(name)
+  }
+  return low
+}
+
+fn is_url_attr(name: str) -> bool {
+  return name == "href" or name == "src" or name == "action" or name == "formaction" or name == "cite" or name == "poster" or name == "data"
+}
+
+fn is_void_tag(tag: str) -> bool {
+  return tag == "area" or tag == "br" or tag == "col" or tag == "hr" or tag == "img" or tag == "input" or tag == "link" or tag == "meta" or tag == "source" or tag == "track" or tag == "wbr"
+}
+
+pub fn attr(name: str, value: str) -> str fails WebError {
+  let clean_name = safe_attr_name(name)?
+  let clean_val = if is_url_attr(clean_name) { safe_url(value)? } else { value }
+  return "${clean_name}=\"${escape_attr(clean_val)}\""
+}
+
+pub fn el(tag: str, attrs: [(str, str)], body: [Html]) -> Html fails WebError {
+  let name = safe_tag(tag)?
+  var rendered = "<${name}"
+  for pair in attrs {
+    let part = attr(pair.0, pair.1)?
+    rendered = "${rendered} ${part}"
+  }
+  if is_void_tag(name) {
+    return Html { code: "${rendered}>" }
+  }
+  var inner: [str] = []
+  for item in body { inner.push(item.code) }
+  return Html { code: "${rendered}>${inner.join("")}</${name}>" }
+}
+
+pub fn link_html(url: str, body: Html) -> Html fails WebError {
+  let target = safe_url(url)?
+  return Html { code: "<a href=\"${escape_attr(target)}\">${body.code}</a>" }
+}
+
+pub fn link(url: str, label: str) -> Html fails WebError {
+  return link_html(url, text(label))?
+}
+
+pub fn csrf_field(token: str) -> Html {
+  return Html { code: "<input type=\"hidden\" name=\"_csrf\" value=\"${escape_attr(token)}\">" }
+}
+
+pub fn page(title: str) -> Page {
+  return Page { title: title, head: [], parts: [] }
+}
+
+impl Page {
+  pub fn new(title: str) -> Page {
+    return page(title)
+  }
+
+  pub fn css(mut self, style: str) {
+    let clean = strip_nul(style).replace("<", "\\3c ")
+    self.head.push("<style>${clean}</style>")
+  }
+
+  pub fn add(mut self, item: Html) {
+    self.parts.push(item.code)
+  }
+
+  pub fn text(mut self, value: str) {
+    self.parts.push("<p>${escape_text(value)}</p>")
+  }
+
+  pub fn heading(mut self, level: i64, value: str) {
+    var n = level
+    if n < 1 { n = 1 }
+    if n > 6 { n = 6 }
+    self.parts.push("<h${n}>${escape_text(value)}</h${n}>")
+  }
+
+  pub fn link(mut self, url: str, label: str) fails WebError {
+    let h = link(url, label)?
+    self.parts.push(h.code)
+  }
+
+  pub fn list(mut self, items: [str]) {
+    var rows: [str] = []
+    for item in items {
+      rows.push("<li>${escape_text(item)}</li>")
+    }
+    self.parts.push("<ul>${rows.join("")}</ul>")
+  }
+
+  pub fn form(mut self, action: str, method: str, token: str, body: [Html]) fails WebError {
+    let target = safe_url(action)?
+    let kind = if method.lower() == "get" { "get" } else { "post" }
+    var inner: [str] = [csrf_field(token).code]
+    for item in body { inner.push(item.code) }
+    self.parts.push("<form method=\"${kind}\" action=\"${escape_attr(target)}\">${inner.join("")}</form>")
+  }
+
+  pub fn html(self) -> str {
+    let head = self.head.join("")
+    let body = self.parts.join("")
+    return "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>${escape_text(self.title)}</title>${head}</head><body>${body}</body></html>"
+  }
+}
+
+fn is_hex64(s: str) -> bool {
+  if s.byte_len() != 64 { return false }
+  for i in 0..64 {
+    let b = s.byte_at(i)
+    let digit = b >= 48 and b <= 57
+    let letter = b >= 97 and b <= 102
+    if not digit and not letter { return false }
+  }
+  return true
+}
+
+pub fn parse_cookies(header: str) -> Map<str, str> {
+  var cookies: Map<str, str> = Map.new()
+  for raw in header.split(";") {
+    let part = raw.trim()
+    if part.is_empty() { continue }
+    let eq = part.find("=") ?? -1
+    if eq <= 0 { continue }
+    let name = part.slice(0, eq).trim()
+    if name.is_empty() { continue }
+    var val = part.slice(eq + 1, part.byte_len()).trim()
+    if val.byte_len() >= 2 and val.starts_with("\"") and val.ends_with("\"") {
+      val = val.slice(1, val.byte_len() - 1)
+    }
+    if not cookies.has(name) {
+      cookies.set(name, val)
+    }
+  }
+  return cookies
+}
+
+pub fn sessions_named(cookie_name: str, ttl_seconds: i64, secure: bool) -> Sessions {
+  let clean_name = if cookie_name.is_empty() { "pn_sid" } else { cookie_name }
+  let ttl_ms = if ttl_seconds > 0 { ttl_seconds * 1000 } else { 86400000 }
+  return Sessions { cookie_name: clean_name, ttl_ms: ttl_ms, secure: secure, max: 10000, entries: Map.new() }
+}
+
+pub fn sessions(ttl_seconds: i64) -> Sessions {
+  return sessions_named("pn_sid", ttl_seconds, false)
+}
+
+impl Sessions {
+  pub fn prune(mut self, now_ms: i64) {
+    for k in self.entries.keys() {
+      if self.entries[k].expires_ms <= now_ms {
+        self.entries.remove(k)
+      }
+    }
+  }
+
+  pub fn count(self) -> i64 {
+    return self.entries.len()
+  }
+
+  fn make_room(mut self, now_ms: i64) {
+    if self.entries.len() < self.max { return }
+    self.prune(now_ms)
+    if self.entries.len() < self.max { return }
+    var spare = self.max / 10 + 1
+    for k in self.entries.keys() {
+      if spare == 0 { break }
+      if self.entries[k].data.len() == 0 {
+        self.entries.remove(k)
+        spare -= 1
+      }
+    }
+    for k in self.entries.keys() {
+      if self.entries.len() < self.max { break }
+      self.entries.remove(k)
+    }
+  }
+
+  pub fn renew_at(mut self, mut sess: Session, now_ms: i64) fails IoError {
+    let sid = crypto.token()?
+    let csrf = crypto.token()?
+    self.entries.remove(sess.id)
+    self.make_room(now_ms)
+    sess.id = sid.clone()
+    sess.csrf = csrf.clone()
+    sess.is_new = true
+    self.entries.set(sid, SessionEntry { data: sess.data.clone(), csrf: csrf, expires_ms: now_ms + self.ttl_ms })
+  }
+
+  pub fn renew(mut self, mut sess: Session) fails IoError {
+    self.renew_at(mut sess, sys.now_ms())?
+  }
+
+  pub fn open_at(mut self, req: http.Request, now_ms: i64) -> Session fails IoError {
+    let cookies = parse_cookies(req.header("cookie") ?? "")
+    let sent = cookies.get(self.cookie_name) ?? ""
+    if is_hex64(sent) and self.entries.has(sent) {
+      if self.entries[sent].expires_ms > now_ms {
+        return Session {
+          id: sent
+          is_new: false
+          cookie_name: self.cookie_name
+          ttl_seconds: self.ttl_ms / 1000
+          secure: self.secure
+          csrf: self.entries[sent].csrf
+          data: self.entries[sent].data.clone()
+        }
+      }
+      self.entries.remove(sent)
+    }
+    let sid = crypto.token()?
+    let csrf = crypto.token()?
+    let empty_data: Map<str, str> = Map.new()
+    self.make_room(now_ms)
+    self.entries.set(sid, SessionEntry { data: empty_data.clone(), csrf: csrf, expires_ms: now_ms + self.ttl_ms })
+    return Session {
+      id: sid
+      is_new: true
+      cookie_name: self.cookie_name
+      ttl_seconds: self.ttl_ms / 1000
+      secure: self.secure
+      csrf: csrf
+      data: empty_data
+    }
+  }
+
+  pub fn open(mut self, req: http.Request) -> Session fails IoError {
+    return self.open_at(req, sys.now_ms())?
+  }
+
+  pub fn save_at(mut self, sess: Session, now_ms: i64) {
+    if not self.entries.has(sess.id) { return }
+    if self.entries[sess.id].expires_ms <= now_ms {
+      self.entries.remove(sess.id)
+      return
+    }
+    self.entries.remove(sess.id)
+    self.entries.set(sess.id, SessionEntry {
+      data: sess.data.clone()
+      csrf: sess.csrf
+      expires_ms: now_ms + self.ttl_ms
+    })
+  }
+
+  pub fn save(mut self, sess: Session) {
+    self.save_at(sess, sys.now_ms())
+  }
+
+  pub fn destroy(mut self, id: str) {
+    self.entries.remove(id)
+  }
+}
+
+pub fn check_token(expected: str, provided: str) -> bool {
+  if expected.is_empty() or provided.is_empty() { return false }
+  return crypto.equal(expected, provided)
+}
+
+impl Session {
+  pub fn get(self, key: str) -> str? {
+    return self.data.get(key)
+  }
+
+  pub fn has(self, key: str) -> bool {
+    return self.data.has(key)
+  }
+
+  pub fn set(mut self, key: str, value: str) {
+    self.data.set(key, value)
+  }
+
+  pub fn remove(mut self, key: str) {
+    self.data.remove(key)
+  }
+
+  pub fn token(self) -> str {
+    return self.csrf
+  }
+
+  pub fn check_token(self, provided: str) -> bool {
+    return check_token(self.csrf, provided)
+  }
+
+  pub fn verify_form(self, form: Map<str, str>) fails WebError {
+    let sent = form.get("_csrf") ?? ""
+    if not self.check_token(sent) {
+      fail .BadToken
+    }
+  }
+
+  pub fn rotate_token(mut self) fails IoError {
+    self.csrf = crypto.token()?
+  }
+
+  pub fn cookie(self) -> str {
+    var out = "${self.cookie_name}=${self.id}; Path=/; HttpOnly; SameSite=Lax"
+    if self.ttl_seconds > 0 {
+      out = "${out}; Max-Age=${self.ttl_seconds}"
+    }
+    if self.secure {
+      out = "${out}; Secure"
+    }
+    return out
+  }
+
+  pub fn cookie_header(self) -> (str, str) {
+    return ("Set-Cookie", self.cookie())
+  }
+}
+
+pub fn send_html(req: http.Request, status: i64, body: Page, sess: Session) {
+  var headers: [(str, str)] = []
+  if sess.is_new {
+    headers.push(sess.cookie_header())
+  }
+  req.reply_with(status, "text/html; charset=utf-8", headers, body.html())
+}
+
+pub fn send_redirect(req: http.Request, to: str, sess: Session) fails WebError {
+  let target = safe_url(to)?
+  var headers: [(str, str)] = []
+  if sess.is_new {
+    headers.push(sess.cookie_header())
+  }
+  req.redirect_with(target, headers)
+}
+
+pub fn upload_limits() -> UploadLimits {
+  return UploadLimits {
+    max_parts: DEFAULT_MAX_PARTS
+    max_part_bytes: DEFAULT_MAX_PART_BYTES
+    max_total_bytes: DEFAULT_MAX_TOTAL_BYTES
+  }
+}
+
+pub fn safe_filename(raw: str) -> str {
+  var last_sep = -1
+  for i in 0..raw.byte_len() {
+    let b = raw.byte_at(i)
+    if b == 47 or b == 92 { last_sep = i }
+  }
+  let base = if last_sep >= 0 {
+    if last_sep + 1 >= raw.byte_len() { "" } else { raw.slice(last_sep + 1, raw.byte_len()) }
+  } else {
+    raw
+  }
+  var clean = ""
+  var bytes = 0
+  for ch in base.chars() {
+    var out_ch = ch
+    if ch.byte_len() == 1 {
+      let b = ch.byte_at(0) as i64
+      let ok = (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 46 or b == 45 or b == 95
+      if not ok { out_ch = "_" }
+    }
+    if bytes + out_ch.byte_len() > MAX_FILENAME_BYTES { break }
+    clean = "${clean}${out_ch}"
+    bytes += out_ch.byte_len()
+  }
+  while clean.starts_with(".") {
+    clean = clean.slice(1, clean.byte_len())
+  }
+  if clean.is_empty() or clean == "." or clean == ".." {
+    return "upload"
+  }
+  return clean
+}
+
+pub fn safe_upload_path(dir: str, raw_filename: str) -> str {
+  return path.join([dir, safe_filename(raw_filename)])
+}
+
+fn split_params(text: str) -> [str] {
+  var parts: [str] = []
+  var start = 0
+  var quoted = false
+  let n = text.byte_len()
+  for i in 0..n {
+    let b = text.byte_at(i)
+    if b == 34 {
+      quoted = not quoted
+    } else if b == 59 and not quoted {
+      parts.push(text.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  if start <= n {
+    parts.push(text.slice(start, n).trim())
+  }
+  return parts
+}
+
+fn unquote(val: str) -> str {
+  if val.byte_len() >= 2 and val.starts_with("\"") and val.ends_with("\"") {
+    return val.slice(1, val.byte_len() - 1)
+  }
+  return val
+}
+
+fn valid_boundary(boundary: str) -> bool {
+  let n = boundary.byte_len()
+  if n < 1 or n > 70 { return false }
+  for i in 0..n {
+    let b = boundary.byte_at(i) as i64
+    if b < 33 or b > 126 or b == 34 or b == 59 or b == 92 {
+      return false
+    }
+  }
+  return true
+}
+
+fn multipart_boundary(content_type: str) -> str fails WebError {
+  let params = split_params(content_type)
+  if params.is_empty() or params[0].lower() != "multipart/form-data" {
+    fail .BadMultipart("expected multipart/form-data Content-Type")
+  }
+  var i = 1
+  while i < params.len() {
+    let item = params[i]
+    let eq = item.find("=") ?? -1
+    if eq > 0 {
+      let key = item.slice(0, eq).trim().lower()
+      if key == "boundary" {
+        let val = unquote(item.slice(eq + 1, item.byte_len()).trim())
+        if not valid_boundary(val) {
+          fail .BadMultipart("invalid multipart boundary")
+        }
+        return val
+      }
+    }
+    i += 1
+  }
+  fail .BadMultipart("missing multipart boundary")
+}
+
+fn parse_disposition(header: str) -> (str, str?) fails WebError {
+  let params = split_params(header)
+  if params.is_empty() or params[0].lower() != "form-data" {
+    fail .BadMultipart("expected form-data Content-Disposition")
+  }
+  var field_name = ""
+  var filename: str? = .None
+  var i = 1
+  while i < params.len() {
+    let item = params[i]
+    let eq = item.find("=") ?? -1
+    if eq > 0 {
+      let key = item.slice(0, eq).trim().lower()
+      let val = unquote(item.slice(eq + 1, item.byte_len()).trim())
+      if key == "name" {
+        field_name = val
+      } else if key == "filename" {
+        filename = val
+      }
+    }
+    i += 1
+  }
+  if field_name.is_empty() {
+    fail .BadMultipart("missing part field name")
+  }
+  return (field_name, filename)
+}
+
+fn pair_at(text: str, at: i64, first: i64, second: i64) -> bool {
+  if at + 2 > text.byte_len() { return false }
+  return text.byte_at(at) as i64 == first and text.byte_at(at + 1) as i64 == second
+}
+
+pub fn parse_multipart_with(content_type: str, body: str, limits: UploadLimits) -> Multipart fails WebError {
+  let boundary = multipart_boundary(content_type)?
+  let n = body.byte_len()
+  if limits.max_total_bytes < 0 or n > limits.max_total_bytes {
+    fail .TooLarge("multipart body exceeds total limit")
+  }
+  let open_dash = "--${boundary}"
+  var at = 0
+  if body.starts_with(open_dash) {
+    at = open_dash.byte_len()
+  } else {
+    let pre = "\r\n${open_dash}"
+    let pos = body.find(pre) ?? -1
+    if pos < 0 {
+      fail .BadMultipart("missing opening boundary")
+    }
+    at = pos + pre.byte_len()
+  }
+  var fields: Map<str, str> = Map.new()
+  var files: [Upload] = []
+  if pair_at(body, at, 45, 45) {
+    let tail = body.slice(at + 2, n)
+    if tail.is_empty() or tail == "\r\n" or tail == "\n" {
+      return Multipart { fields: fields, files: files }
+    }
+    fail .BadMultipart("unexpected data after empty multipart")
+  }
+  if not pair_at(body, at, 13, 10) {
+    fail .BadMultipart("truncated opening boundary")
+  }
+  at += 2
+  var part_count = 0
+  let next_mark = "\r\n${open_dash}"
+  while true {
+    part_count += 1
+    if part_count > limits.max_parts {
+      fail .TooManyParts(part_count)
+    }
+    let rest = body.slice(at, n)
+    let hdr_end = rest.find("\r\n\r\n") ?? -1
+    if hdr_end < 0 {
+      fail .BadMultipart("incomplete part headers")
+    }
+    let hdr_text = rest.slice(0, hdr_end)
+    at += hdr_end + 4
+    var disp = ""
+    var part_ct = ""
+    for line in hdr_text.split("\r\n") {
+      let colon = line.find(":") ?? -1
+      if colon > 0 {
+        let name = line.slice(0, colon).trim().lower()
+        let val = line.slice(colon + 1, line.byte_len()).trim()
+        if name == "content-disposition" {
+          disp = val
+        } else if name == "content-type" {
+          part_ct = val
+        }
+      }
+    }
+    if disp.is_empty() {
+      fail .BadMultipart("missing Content-Disposition header")
+    }
+    let (field_name, raw_file) = parse_disposition(disp)?
+    let tail = body.slice(at, n)
+    let body_end = tail.find(next_mark) ?? -1
+    if body_end < 0 {
+      fail .BadMultipart("truncated multipart body")
+    }
+    if limits.max_part_bytes < 0 or body_end > limits.max_part_bytes {
+      fail .TooLarge("multipart part exceeds size limit")
+    }
+    let part_data = tail.slice(0, body_end)
+    at += body_end + next_mark.byte_len()
+    match raw_file {
+      .Some(raw_name) => {
+        let ct = if part_ct.is_empty() { "application/octet-stream" } else { part_ct }
+        files.push(Upload {
+          field: field_name
+          filename: safe_filename(raw_name)
+          content_type: ct
+          data: part_data
+        })
+      }
+      .None => {
+        fields.set(field_name, part_data)
+      }
+    }
+    if pair_at(body, at, 45, 45) {
+      let after_close = body.slice(at + 2, n)
+      if after_close.is_empty() or after_close == "\r\n" or after_close == "\n" {
+        break
+      }
+      fail .BadMultipart("unexpected trailing data after closing boundary")
+    }
+    if pair_at(body, at, 13, 10) {
+      at += 2
+      continue
+    }
+    fail .BadMultipart("truncated multipart boundary")
+  }
+  return Multipart { fields: fields, files: files }
+}
+
+pub fn parse_multipart(content_type: str, body: str) -> Multipart fails WebError {
+  return parse_multipart_with(content_type, body, upload_limits())?
+}
+
+pub fn multipart_with(req: http.Request, limits: UploadLimits) -> Multipart fails WebError {
+  let ct = req.header("content-type") ?? ""
+  return parse_multipart_with(ct, req.body, limits)?
+}
+
+pub fn multipart(req: http.Request) -> Multipart fails WebError {
+  return multipart_with(req, upload_limits())?
+}
+
+impl Multipart {
+  pub fn field(self, name: str) -> str? {
+    return self.fields.get(name)
+  }
+
+  pub fn file(self, name: str) -> Upload? {
+    for u in self.files {
+      if u.field == name { return u.clone() }
+    }
+    return .None
+  }
+}

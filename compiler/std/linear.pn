@@ -1,0 +1,219 @@
+import std.math
+
+pub fn dot(a: [f64], b: [f64]) -> f64? {
+  if a.len() != b.len() { return .None }
+  var total = 0.0
+  for i, x in a { total += x * b[i] }
+  return total
+}
+
+pub fn norm(a: [f64]) -> f64 {
+  var total = 0.0
+  for x in a { total = math.hypot(total, x) }
+  return total
+}
+
+pub fn cross(a: [f64], b: [f64]) -> [f64]? {
+  if a.len() != 3 or b.len() != 3 { return .None }
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+fn wide(a: [[f64]], columns: i64) -> bool {
+  for row in a {
+    if row.len() != columns { return false }
+  }
+  return true
+}
+
+pub fn transpose(a: [[f64]]) -> [[f64]]? {
+  var out: [[f64]] = []
+  if a.is_empty() { return out }
+  let columns = a[0].len()
+  if not wide(a, columns) { return .None }
+  for c in 0..columns {
+    var line: [f64] = []
+    for row in a { line.push(row[c]) }
+    out.push(take line)
+  }
+  return out
+}
+
+pub fn multiply(a: [[f64]], b: [[f64]]) -> [[f64]]? {
+  if a.is_empty() or b.is_empty() { return .None }
+  let inner = b.len()
+  let columns = b[0].len()
+  if not wide(a, inner) or not wide(b, columns) { return .None }
+  var out: [[f64]] = []
+  for row in a {
+    var line: [f64] = []
+    for c in 0..columns {
+      var total = 0.0
+      for k in 0..inner { total += row[k] * b[k][c] }
+      line.push(total)
+    }
+    out.push(take line)
+  }
+  return out
+}
+
+struct Reduced { rows: [[f64]], right: [f64], sign: f64, full: bool }
+
+fn reduce(a: [[f64]], b: [f64]) -> Reduced {
+  let n = a.len()
+  var m = a.clone()
+  var y = b.clone()
+  var sign = 1.0
+  var scale = 0.0
+  for row in m {
+    for v in row { scale = math.max(scale, math.abs(v)) }
+  }
+  let tiny = scale * n.to_f64() * 0.000000000000000222
+  var full = true
+  for col in 0..n {
+    var best = col
+    for r in col + 1..n {
+      if math.abs(m[r][col]) > math.abs(m[best][col]) { best = r }
+    }
+    if math.abs(m[best][col]) <= tiny {
+      full = false
+      break
+    }
+    if best != col {
+      let held = m[col].clone()
+      m[col] = m[best].clone()
+      m[best] = held
+      let kept = y[col]
+      y[col] = y[best]
+      y[best] = kept
+      sign = 0.0 - sign
+    }
+    for r in col + 1..n {
+      let factor = m[r][col] / m[col][col]
+      for c in col..n { m[r][c] -= factor * m[col][c] }
+      y[r] -= factor * y[col]
+    }
+  }
+  return Reduced { rows: m, right: y, sign: sign, full: full }
+}
+
+pub fn solve(a: [[f64]], b: [f64]) -> [f64]? {
+  let n = a.len()
+  if n == 0 or b.len() != n or not wide(a, n) { return .None }
+  let done = reduce(a, b)
+  if not done.full { return .None }
+  var x = done.right.clone()
+  var i = n - 1
+  while i >= 0 {
+    var total = done.right[i]
+    for c in i + 1..n { total -= done.rows[i][c] * x[c] }
+    x[i] = total / done.rows[i][i]
+    i -= 1
+  }
+  return x
+}
+
+pub fn determinant(a: [[f64]]) -> f64? {
+  let n = a.len()
+  if not wide(a, n) { return .None }
+  var zeros: [f64] = []
+  for _i in 0..n { zeros.push(0.0) }
+  let done = reduce(a, zeros)
+  if not done.full { return 0.0 }
+  var product = done.sign
+  for i in 0..n { product *= done.rows[i][i] }
+  return product
+}
+
+pub fn identity(n: i64) -> [[f64]]? {
+  if n < 0 { return .None }
+  var out: [[f64]] = []
+  for i in 0..n {
+    var row: [f64] = []
+    for j in 0..n {
+      if i == j { row.push(1.0) } else { row.push(0.0) }
+    }
+    out.push(take row)
+  }
+  return out
+}
+
+pub fn is_square(a: [[f64]]) -> bool {
+  if a.is_empty() { return true }
+  let n = a.len()
+  if not wide(a, n) { return false }
+  return true
+}
+
+pub fn trace(a: [[f64]]) -> f64? {
+  if a.is_empty() { return 0.0 }
+  let n = a.len()
+  if not wide(a, n) { return .None }
+  var total = 0.0
+  for i in 0..n { total += a[i][i] }
+  return total
+}
+
+pub fn frobenius(a: [[f64]]) -> f64 {
+  var total = 0.0
+  for row in a {
+    for v in row { total += v * v }
+  }
+  return math.sqrt(total)
+}
+
+pub fn hadamard(a: [[f64]], b: [[f64]]) -> [[f64]]? {
+  if a.len() != b.len() { return .None }
+  var out: [[f64]] = []
+  for i in 0..a.len() {
+    if a[i].len() != b[i].len() { return .None }
+    var row: [f64] = []
+    for j in 0..a[i].len() { row.push(a[i][j] * b[i][j]) }
+    out.push(take row)
+  }
+  return out
+}
+
+pub fn add(a: [[f64]], b: [[f64]]) -> [[f64]]? {
+  if a.len() != b.len() { return .None }
+  var out: [[f64]] = []
+  for i in 0..a.len() {
+    if a[i].len() != b[i].len() { return .None }
+    var row: [f64] = []
+    for j in 0..a[i].len() { row.push(a[i][j] + b[i][j]) }
+    out.push(take row)
+  }
+  return out
+}
+
+pub fn subtract(a: [[f64]], b: [[f64]]) -> [[f64]]? {
+  if a.len() != b.len() { return .None }
+  var out: [[f64]] = []
+  for i in 0..a.len() {
+    if a[i].len() != b[i].len() { return .None }
+    var row: [f64] = []
+    for j in 0..a[i].len() { row.push(a[i][j] - b[i][j]) }
+    out.push(take row)
+  }
+  return out
+}
+
+pub fn scale(a: [[f64]], k: f64) -> [[f64]] {
+  var out: [[f64]] = []
+  for row in a {
+    var line: [f64] = []
+    for v in row { line.push(v * k) }
+    out.push(take line)
+  }
+  return out
+}
+
+pub fn zeros(rows: i64, cols: i64) -> [[f64]]? {
+  if rows < 0 or cols < 0 { return .None }
+  var out: [[f64]] = []
+  for _r in 0..rows {
+    var line: [f64] = []
+    for _c in 0..cols { line.push(0.0) }
+    out.push(take line)
+  }
+  return out
+}

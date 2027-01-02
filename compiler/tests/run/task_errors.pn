@@ -1,0 +1,104 @@
+enum Bad { Odd(i64) }
+
+struct Desk { jobs: Channel<str>, seen: Mutex<[str]> }
+
+fn check(n: i64) fails Bad {
+  if n % 2 != 0 {
+    fail Bad.Odd(n)
+  }
+}
+
+fn label(n: i64) -> str fails Bad {
+  check(n)?
+  return "even ${n}"
+}
+
+fn drain<T>(from: Channel<T>) -> i64 {
+  var count = 0
+  while true {
+    let _item = from.recv() else { break }
+    count += 1
+  }
+  return count
+}
+
+fn note(desk: Desk) {
+  while true {
+    let job = desk.jobs.recv() else { return }
+    desk.seen.with(fn(mut all) => { all.push(job.upper()) })
+  }
+}
+
+fn report() {
+  scope {
+    let odd = spawn label(9)
+    let got = odd.wait() catch problem {
+      print("caught ${problem}")
+      return
+    }
+    print(got)
+  }
+}
+
+fn run() fails Bad {
+  scope {
+    let fine = spawn check(2)
+    fine.wait()?
+    let text = spawn label(4)
+    print(text.wait()?, text.wait()?)
+    let odd = spawn label(5)
+    let got = odd.wait() ?? "none"
+    print(got, odd.wait() ?? "still none")
+    report()
+    let last = spawn check(7)
+    last.wait()?
+    print("not reached")
+  }
+}
+
+fn main() {
+  run() catch problem {
+    print("run failed: ${problem}")
+  }
+
+  let desk = Desk { jobs: Channel.new(2), seen: Mutex.new([]) }
+  scope {
+    spawn note(desk)
+    spawn note(desk)
+    for word in ["a", "b", "c", "d", "e"] {
+      desk.jobs.send(word)
+    }
+    desk.jobs.close()
+  }
+  var seen = desk.seen.get()
+  seen.sort()
+  print(seen)
+
+  let numbers: Channel<i64> = Channel.new(10)
+  numbers.send(1)
+  numbers.send(2)
+  print(numbers.len(), numbers)
+  numbers.close()
+  print(drain(numbers), numbers.recv())
+
+  let total = Mutex.new(10)
+  let add = fn(n: i64) {
+    total.with(fn(mut t) => { t += n })
+  }
+  for n in [1, 2, 3] {
+    add(n)
+  }
+  total.set(total.get() * 2)
+  print(total.get())
+
+  let names: Mutex<[str]> = Mutex.new(["x"])
+  scope {
+    for i in 0..100 {
+      spawn {
+        names.with(fn(mut all) => { all.push("n${i}") })
+        let _copy = names.get()
+      }
+    }
+  }
+  print(names.get().len())
+}

@@ -1,0 +1,74 @@
+pub struct Transition {
+  pub from: str
+  pub event: str
+  pub to: str
+}
+
+pub struct Machine {
+  pub state: str
+  pub rules: [Transition]
+  pub history: [str]
+}
+
+pub fn new_machine(initial: str) -> Machine {
+  return Machine { state: initial, rules: [], history: [initial] }
+}
+
+pub fn add_rule(mut m: Machine, from: str, event: str, to: str) {
+  m.rules.push(Transition { from: from, event: event, to: to })
+}
+
+pub fn can_trigger(m: Machine, event: str) -> bool {
+  for r in m.rules.clone() {
+    if r.from == m.state and r.event == event { return true }
+  }
+  return false
+}
+
+pub fn trigger(mut m: Machine, event: str) -> bool {
+  for r in m.rules.clone() {
+    if r.from == m.state and r.event == event {
+      m.state = r.to
+      m.history.push(r.to)
+      return true
+    }
+  }
+  return false
+}
+
+pub fn to_dot(m: Machine) -> str {
+  var out = "digraph FSM {\n"
+  for r in m.rules.clone() {
+    out = "${out}  \"${r.from}\" -> \"${r.to}\" [label=\"${r.event}\"];\n"
+  }
+  return "${out}}\n"
+}
+
+pub fn has_rule(m: Machine, from: str, event: str) -> bool {
+  for r in m.rules.clone() {
+    if r.from == from and r.event == event { return true }
+  }
+  return false
+}
+
+pub fn rule_count(m: Machine) -> i64 {
+  return m.rules.len()
+}
+
+pub fn reset(mut m: Machine, state: str) {
+  m.state = state
+  m.history = [state]
+}
+
+pub fn clear_history(mut m: Machine) {
+  m.history = [m.state]
+}
+
+pub fn history_len(m: Machine) -> i64 {
+  return m.history.len()
+}
+
+pub fn last_state(m: Machine) -> str {
+  if m.history.len() == 0 { return m.state }
+  return m.history[m.history.len() - 1]
+}

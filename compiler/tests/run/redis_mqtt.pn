@@ -1,0 +1,39 @@
+import std.redis
+import std.mqtt
+
+fn main() {
+  var store: Map<str, str> = {}
+  let r1 = redis.execute_local(redis.cmd_ping(), mut store)
+  let d1 = redis.decode(r1) catch _e { return }
+  print(redis.as_str(d1))
+  let r2 = redis.execute_local(redis.cmd_set("lang", "pranish"), mut store)
+  let d2 = redis.decode(r2) catch _e { return }
+  print(redis.as_str(d2))
+  let r3 = redis.execute_local(redis.cmd_get("lang"), mut store)
+  let d3 = redis.decode(r3) catch _e { return }
+  print(redis.as_str(d3))
+  let _r4 = redis.execute_local(redis.cmd_incr("hits"), mut store)
+  let r5 = redis.execute_local(redis.cmd_incr("hits"), mut store)
+  let d5 = redis.decode(r5) catch _e { return }
+  print(redis.as_str(d5))
+  let r6 = redis.execute_local(redis.cmd_del("lang"), mut store)
+  let d6 = redis.decode(r6) catch _e { return }
+  print(redis.as_str(d6))
+  let r7 = redis.execute_local(redis.cmd_get("lang"), mut store)
+  let d7 = redis.decode(r7) catch _e { return }
+  print(redis.as_str(d7))
+
+  let cpkt = mqtt.encode_connect(mqtt.MqttConnect { client_id: "sensor-42", keep_alive: 60, clean_session: true })
+  let cdec = mqtt.decode_connect(cpkt) catch _e { return }
+  print("${cdec.client_id}:${cdec.keep_alive}:${cdec.clean_session}")
+  let ppkt = mqtt.encode_publish(mqtt.MqttPublish { topic: "home/udhampur/temp", payload: mqtt.str_bytes("22.5C"), qos: 1, retain: true, packet_id: 77 })
+  let pdec = mqtt.decode_publish(ppkt) catch _e { return }
+  let pl = mqtt.bytes_str(pdec.payload)
+  print("${pdec.topic}:${pl}:qos=${pdec.qos}:pid=${pdec.packet_id}")
+  let m1 = mqtt.topic_matches("home/+/temp", "home/udhampur/temp")
+  let m2 = mqtt.topic_matches("home/#", "home/udhampur/temp/sensor1")
+  let m3 = mqtt.topic_matches("home/+/hum", "home/udhampur/temp")
+  print("${m1}")
+  print("${m2}")
+  print("${m3}")
+}

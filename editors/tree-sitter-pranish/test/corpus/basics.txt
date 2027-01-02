@@ -1,0 +1,84 @@
+==================
+Functions and structs
+==================
+
+struct Point {
+  x: i64
+  y: i64
+}
+
+fn add(a: i64, b: i64) -> i64 needs Pure {
+  return a + b
+}
+
+---
+
+(source_file
+  (struct_item
+    name: (type_identifier)
+    (field_declaration name: (identifier) type: (type (primitive_type)))
+    (field_declaration name: (identifier) type: (type (primitive_type))))
+  (function_item
+    name: (identifier)
+    (parameter_list
+      (parameter name: (identifier) type: (type (primitive_type)))
+      (parameter name: (identifier) type: (type (primitive_type))))
+    return_type: (type (primitive_type))
+    (needs_clause (type_identifier))
+    body: (block
+      (return_statement
+        (expression (binary_expression (expression (primary_expression (identifier))) (expression (primary_expression (identifier)))))))))
+
+==================
+Hindi and Sanskrit keywords
+==================
+
+फलन जोड़(क: पूर्णांक, ख: पूर्णांक) -> पूर्णांक {
+  लौटाओ क + ख
+}
+
+विधि योग(अ: पूर्णाङ्क, ब: पूर्णाङ्क) -> पूर्णाङ्क {
+  प्रतिदेहि अ + ब
+}
+
+---
+
+(source_file
+  (function_item
+    name: (identifier)
+    (parameter_list
+      (parameter name: (identifier) type: (type (primitive_type)))
+      (parameter name: (identifier) type: (type (primitive_type))))
+    return_type: (type (primitive_type))
+    body: (block (return_statement (expression (binary_expression (expression (primary_expression (identifier))) (expression (primary_expression (identifier))))))))
+  (function_item
+    name: (identifier)
+    (parameter_list
+      (parameter name: (identifier) type: (type (primitive_type)))
+      (parameter name: (identifier) type: (type (primitive_type))))
+    return_type: (type (primitive_type))
+    body: (block (return_statement (expression (binary_expression (expression (primary_expression (identifier))) (expression (primary_expression (identifier)))))))))
+
+==================
+Tagged HTML and SQL templates
+==================
+
+fn render(name: str) -> str {
+  let q = sql"SELECT * FROM users WHERE name = ${name}"
+  return html"<p>Hello ${name}</p>"
+}
+
+---
+
+(source_file
+  (function_item
+    name: (identifier)
+    (parameter_list
+      (parameter name: (identifier) type: (type (primitive_type))))
+    return_type: (type (primitive_type))
+    body: (block
+      (let_statement
+        pattern: (pattern (identifier))
+        value: (expression (primary_expression (literal (tagged_string_literal (string_literal (string_interpolation (expression (primary_expression (identifier)))))))))
+      (return_statement
+        (expression (primary_expression (literal (tagged_string_literal (string_literal (string_interpolation (expression (primary_expression (identifier))))))))))))

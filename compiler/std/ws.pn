@@ -1,0 +1,241 @@
+import std.crypto
+import std.sys
+
+pub fn str_to_bytes(s: str) -> [u8] {
+  var out: [u8] = []
+  var i: i64 = 0
+  let n = s.byte_len()
+  while i < n {
+    out.push(s.byte_at(i))
+    i = i + 1
+  }
+  return out
+}
+pub const OP_CONT: u8 = 0
+pub const OP_TEXT: u8 = 1
+pub const OP_BINARY: u8 = 2
+pub const OP_CLOSE: u8 = 8
+pub const OP_PING: u8 = 9
+pub const OP_PONG: u8 = 10
+
+pub struct WsFrame {
+  pub fin: bool
+  pub opcode: u8
+  pub masked: bool
+  pub payload: [u8]
+}
+
+pub struct WsDecode {
+  pub ok: bool
+  pub consumed: i64
+  pub frame: WsFrame
+}
+
+pub fn accept_key(client_key: str) -> str {
+  let g1 = "258EAFA5-E914-47DA-"
+  let g2 = "95CA-C5AB0DC85B11"
+  let combined = "${client_key}${g1}${g2}"
+  let hash = crypto.sha1_bytes(str_to_bytes(combined))
+  return crypto.base64_bytes(hash)
+}
+
+pub fn build_client_handshake(host: str, path: str, key: str) -> str {
+  return "GET ${path} HTTP/1.1\r\nHost: ${host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+}
+
+pub fn build_server_handshake(client_key: str) -> str {
+  let acc = accept_key(client_key)
+  return "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acc}\r\n\r\n"
+}
+
+pub fn parse_handshake_key(raw: str) -> str {
+  let lines = raw.split("\n")
+  for line in lines {
+    let trimmed = line.trim()
+    if trimmed.starts_with("Sec-WebSocket-Key:") {
+      return trimmed.slice(18, trimmed.len()).trim()
+    }
+    if trimmed.starts_with("sec-websocket-key:") {
+      return trimmed.slice(18, trimmed.len()).trim()
+    }
+  }
+  return ""
+}
+
+pub fn encode_frame(opcode: u8, payload: [u8], fin: bool, masked: bool, mask_key: [u8]) -> [u8] {
+  var out: [u8] = []
+  let b0: u8 = (if fin { 128 } else { 0 }) | (opcode & 15)
+  out.push(b0)
+  let plen = payload.len()
+  let mask_bit: u8 = if masked { 128 } else { 0 }
+  if plen < 126 {
+    let lb: u8 = u8.from(plen) ?? 0
+    out.push(mask_bit | lb)
+  } else if plen < 65536 {
+    out.push(mask_bit | 126)
+    out.push(u8.from((plen >> 8) & 255) ?? 0)
+    out.push(u8.from(plen & 255) ?? 0)
+  } else {
+    out.push(mask_bit | 127)
+    var sh: i64 = 56
+    while sh >= 0 {
+      out.push(u8.from((plen >> sh) & 255) ?? 0)
+      sh = sh - 8
+    }
+  }
+  var k0: u8 = 0
+  var k1: u8 = 0
+  var k2: u8 = 0
+  var k3: u8 = 0
+  if masked {
+    if mask_key.len() >= 4 {
+      k0 = mask_key[0]
+      k1 = mask_key[1]
+      k2 = mask_key[2]
+      k3 = mask_key[3]
+    }
+    out.push(k0)
+    out.push(k1)
+    out.push(k2)
+    out.push(k3)
+  }
+  var i: i64 = 0
+  while i < plen {
+    let b = payload[i]
+    if masked {
+      let rem = i % 4
+      let kb = if rem == 0 { k0 } else if rem == 1 { k1 } else if rem == 2 { k2 } else { k3 }
+      out.push(b ^ kb)
+    } else {
+      out.push(b)
+    }
+    i = i + 1
+  }
+  return out
+}
+
+pub fn encode_text(msg: str, masked: bool, mask_key: [u8]) -> [u8] {
+  return encode_frame(OP_TEXT, str_to_bytes(msg), true, masked, mask_key)
+}
+
+pub fn encode_binary(data: [u8], masked: bool, mask_key: [u8]) -> [u8] {
+  return encode_frame(OP_BINARY, data, true, masked, mask_key)
+}
+
+pub fn encode_ping(payload: [u8]) -> [u8] {
+  let empty: [u8] = []
+  return encode_frame(OP_PING, payload, true, false, empty)
+}
+
+pub fn encode_pong(payload: [u8]) -> [u8] {
+  let empty: [u8] = []
+  return encode_frame(OP_PONG, payload, true, false, empty)
+}
+
+pub fn encode_close(code: u16, reason: str) -> [u8] {
+  var p: [u8] = []
+  p.push(u8.from((code >> 8) & 255) ?? 0)
+  p.push(u8.from(code & 255) ?? 0)
+  let rb = str_to_bytes(reason)
+  for b in rb { p.push(b) }
+  let empty: [u8] = []
+  return encode_frame(OP_CLOSE, p, true, false, empty)
+}
+
+pub fn decode_frame(buf: [u8]) -> WsDecode {
+  let empty_f = WsFrame { fin: false, opcode: 0, masked: false, payload: [] }
+  if buf.len() < 2 {
+    return WsDecode { ok: false, consumed: 0, frame: empty_f }
+  }
+  let b0 = buf[0]
+  let b1 = buf[1]
+  let fin = (b0 & 128) != 0
+  let opcode = b0 & 15
+  let masked = (b1 & 128) != 0
+  var plen: i64 = (b1 & 127) as i64
+  var pos: i64 = 2
+  if plen == 126 {
+    if buf.len() < 4 { return WsDecode { ok: false, consumed: 0, frame: empty_f } }
+    plen = ((buf[2] as i64) << 8) | (buf[3] as i64)
+    pos = 4
+  } else if plen == 127 {
+    if buf.len() < 10 { return WsDecode { ok: false, consumed: 0, frame: empty_f } }
+    plen = 0
+    var j: i64 = 0
+    while j < 8 {
+      plen = (plen << 8) | (buf[2 + j] as i64)
+      j = j + 1
+    }
+    pos = 10
+  }
+  var k0: u8 = 0
+  var k1: u8 = 0
+  var k2: u8 = 0
+  var k3: u8 = 0
+  if masked {
+    if buf.len() < pos + 4 { return WsDecode { ok: false, consumed: 0, frame: empty_f } }
+    k0 = buf[pos]
+    k1 = buf[pos + 1]
+    k2 = buf[pos + 2]
+    k3 = buf[pos + 3]
+    pos = pos + 4
+  }
+  if plen < 0 or buf.len() < pos + plen {
+    return WsDecode { ok: false, consumed: 0, frame: empty_f }
+  }
+  var payload: [u8] = []
+  var i: i64 = 0
+  while i < plen {
+    let raw_b = buf[pos + i]
+    if masked {
+      let rem = i % 4
+      let kb = if rem == 0 { k0 } else if rem == 1 { k1 } else if rem == 2 { k2 } else { k3 }
+      payload.push(raw_b ^ kb)
+    } else {
+      payload.push(raw_b)
+    }
+    i = i + 1
+  }
+  let frame = WsFrame { fin: fin, opcode: opcode, masked: masked, payload: payload }
+  return WsDecode { ok: true, consumed: pos + plen, frame: frame }
+}
+
+pub fn payload_text(f: WsFrame) -> str {
+  return sys.bytes_to_str(f.payload) ?? ""
+}
+
+pub fn tcp_listen(host: str, port: i64) -> i64 {
+  let fd = sys.serve(host, port) catch _ { return -1 }
+  return fd
+}
+pub fn tcp_local_port(fd: i64) -> i64 {
+  return sys.local_port(fd)
+}
+pub fn tcp_accept(fd: i64) -> i64 {
+  let cfd = sys.connection(fd) catch _ { return -1 }
+  return cfd
+}
+pub fn tcp_connect(host: str, port: i64, timeout_ms: i64) -> i64 {
+  let cfd = sys.connect(host, port, timeout_ms) catch _ { return -1 }
+  return cfd
+}
+pub fn tcp_send_text(fd: i64, data: str) -> bool {
+  sys.send(fd, data) catch _ { return false }
+  return true
+}
+pub fn tcp_recv_text(fd: i64, max_len: i64) -> str {
+  let b = tcp_recv_bytes(fd, max_len)
+  return sys.bytes_to_str(b) ?? ""
+}
+pub fn tcp_send_bytes(fd: i64, data: [u8]) -> bool {
+  sys.send_bytes(fd, data) catch _ { return false }
+  return true
+}
+pub fn tcp_recv_bytes(fd: i64, max_len: i64) -> [u8] {
+  let empty: [u8] = []
+  let b = sys.recv_bytes(fd, max_len) catch _ { return empty }
+  return b
+}
+pub fn tcp_close(fd: i64) {
+  sys.close(fd)
+}

@@ -1,0 +1,232 @@
+import std.sys
+
+pub fn escape_html(s: str) -> str {
+  var out: [u8] = []
+  var i: i64 = 0
+  while i < s.byte_len() {
+    let b = s.byte_at(i)
+    if b == 38 {
+      for c in [38 as u8, 97, 109, 112, 59] { out.push(c) }
+    } else if b == 60 {
+      for c in [38 as u8, 108, 116, 59] { out.push(c) }
+    } else if b == 62 {
+      for c in [38 as u8, 103, 116, 59] { out.push(c) }
+    } else if b == 34 {
+      for c in [38 as u8, 113, 117, 111, 116, 59] { out.push(c) }
+    } else {
+      out.push(b)
+    }
+    i = i + 1
+  }
+  return sys.bytes_to_str(out) ?? ""
+}
+
+fn slice_s(s: str, start: i64, end_pos: i64) -> str {
+  var out: [u8] = []
+  var i = start
+  while i < end_pos and i < s.byte_len() {
+    out.push(s.byte_at(i))
+    i = i + 1
+  }
+  return sys.bytes_to_str(out) ?? ""
+}
+
+fn find_byte(s: str, ch: u8, start: i64) -> i64 {
+  var i = start
+  while i < s.byte_len() {
+    if s.byte_at(i) == ch { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+fn find_pair(s: str, ch: u8, start: i64) -> i64 {
+  var i = start
+  while i + 1 < s.byte_len() {
+    if s.byte_at(i) == ch and s.byte_at(i + 1) == ch { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+fn is_safe_url(u: str) -> bool {
+  let lo = u.lower()
+  if lo.starts_with("javascript:") or lo.starts_with("data:") { return false }
+  return true
+}
+
+pub fn render_inline(s: str) -> str {
+  var out = ""
+  var i: i64 = 0
+  let n = s.byte_len()
+  while i < n {
+    let b = s.byte_at(i)
+    if b == 96 {
+      let end_c = find_byte(s, 96, i + 1)
+      if end_c > i {
+        let inner = escape_html(slice_s(s, i + 1, end_c))
+        out = "${out}<code>${inner}</code>"
+        i = end_c + 1
+        continue
+      }
+    }
+    if b == 42 and i + 1 < n and s.byte_at(i + 1) == 42 {
+      let end_b = find_pair(s, 42, i + 2)
+      if end_b > i + 1 {
+        let inner = render_inline(slice_s(s, i + 2, end_b))
+        out = "${out}<strong>${inner}</strong>"
+        i = end_b + 2
+        continue
+      }
+    }
+    if b == 42 {
+      let end_e = find_byte(s, 42, i + 1)
+      if end_e > i {
+        let inner = render_inline(slice_s(s, i + 1, end_e))
+        out = "${out}<em>${inner}</em>"
+        i = end_e + 1
+        continue
+      }
+    }
+    if b == 91 {
+      let cb = find_byte(s, 93, i + 1)
+      if cb > i and cb + 1 < n and s.byte_at(cb + 1) == 40 {
+        let cp = find_byte(s, 41, cb + 2)
+        if cp > cb + 1 {
+          let label = slice_s(s, i + 1, cb)
+          let url = slice_s(s, cb + 2, cp)
+          if is_safe_url(url) {
+            let eurl = escape_html(url)
+            let elab = render_inline(label)
+            out = "${out}<a href=\"${eurl}\">${elab}</a>"
+          } else {
+            let elab = escape_html(label)
+            out = "${out}${elab}"
+          }
+          i = cp + 1
+          continue
+        }
+      }
+    }
+    let ch = escape_html(slice_s(s, i, i + 1))
+    out = "${out}${ch}"
+    i = i + 1
+  }
+  return out
+}
+
+pub fn to_html(md: str) -> str {
+  let lines = md.split("\n")
+  var out = ""
+  var in_code = false
+  var in_ul = false
+  for raw_line in lines {
+    let line = raw_line
+    if line.starts_with("```") {
+      if in_ul {
+        out = "${out}</ul>\n"
+        in_ul = false
+      }
+      if not in_code {
+        let lang = slice_s(line, 3, line.byte_len()).trim()
+        if lang.byte_len() > 0 {
+          let elang = escape_html(lang)
+          out = "${out}<pre><code class=\"language-${elang}\">\n"
+        } else {
+          out = "${out}<pre><code>\n"
+        }
+        in_code = true
+      } else {
+        out = "${out}</code></pre>\n"
+        in_code = false
+      }
+      continue
+    }
+    if in_code {
+      let eline = escape_html(line)
+      out = "${out}${eline}\n"
+      continue
+    }
+    let trimmed = line.trim()
+    if trimmed.byte_len() == 0 {
+      if in_ul {
+        out = "${out}</ul>\n"
+        in_ul = false
+      }
+      continue
+    }
+    if trimmed == "---" or trimmed == "***" {
+      if in_ul {
+        out = "${out}</ul>\n"
+        in_ul = false
+      }
+      out = "${out}<hr>\n"
+      continue
+    }
+    if trimmed.starts_with("- ") or trimmed.starts_with("* ") {
+      if not in_ul {
+        out = "${out}<ul>\n"
+        in_ul = true
+      }
+      let item = render_inline(slice_s(trimmed, 2, trimmed.byte_len()))
+      out = "${out}<li>${item}</li>\n"
+      continue
+    }
+    if in_ul {
+      out = "${out}</ul>\n"
+      in_ul = false
+    }
+    if trimmed.starts_with("> ") {
+      let q = render_inline(slice_s(trimmed, 2, trimmed.byte_len()))
+      out = "${out}<blockquote>${q}</blockquote>\n"
+      continue
+    }
+    var hlevel: i64 = 0
+    while hlevel < 6 and hlevel < trimmed.byte_len() and trimmed.byte_at(hlevel) == 35 {
+      hlevel = hlevel + 1
+    }
+    if hlevel > 0 and hlevel < trimmed.byte_len() and trimmed.byte_at(hlevel) == 32 {
+      let htext = render_inline(slice_s(trimmed, hlevel + 1, trimmed.byte_len()))
+      out = "${out}<h${hlevel}>${htext}</h${hlevel}>\n"
+      continue
+    }
+    let ptext = render_inline(trimmed)
+    out = "${out}<p>${ptext}</p>\n"
+  }
+  if in_ul { out = "${out}</ul>\n" }
+  if in_code { out = "${out}</code></pre>\n" }
+  return out
+}
+
+pub fn word_count(md: str) -> i64 {
+  var n: i64 = 0
+  for w in md.split(" ") {
+    if w.trim().byte_len() > 0 { n = n + 1 }
+  }
+  return n
+}
+
+pub fn slug(s: str) -> str {
+  let s = s.lower()
+  var out = ""
+  var i: i64 = 0
+  while i < s.byte_len() {
+    let b = s.byte_at(i)
+    if (b >= 97 and b <= 122) or (b >= 48 and b <= 57) {
+      out = "${out}${s.slice(i, i + 1)}"
+    } else if b == 32 or b == 45 or b == 95 {
+      if out.byte_len() > 0 and out.byte_at(out.byte_len() - 1) != 45 {
+        out = "${out}-"
+      }
+    }
+    i = i + 1
+  }
+  if out.byte_len() > 0 and out.byte_at(out.byte_len() - 1) == 45 {
+    out = out.slice(0, out.byte_len() - 1)
+  }
+  return out
+}
+
+pub fn contains_code(md: str) -> bool {
+  return md.contains("```")
+}

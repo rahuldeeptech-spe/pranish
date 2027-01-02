@@ -1,0 +1,38 @@
+import std.db
+import bill
+
+pub fn open(path: str) -> db.Db fails IoError {
+  let conn = db.open(path)?
+  conn.exec(sql"CREATE TABLE IF NOT EXISTS bills (id INTEGER PRIMARY KEY, customer TEXT NOT NULL)")?
+  conn.exec(sql"CREATE TABLE IF NOT EXISTS lines (bill INTEGER NOT NULL REFERENCES bills(id), item TEXT NOT NULL, qty INTEGER NOT NULL, price INTEGER NOT NULL)")?
+  return conn
+}
+
+fn insert(conn: db.Db, b: bill.Bill) fails IoError {
+  conn.exec(sql"INSERT INTO bills (id, customer) VALUES (${b.id}, ${b.customer})")?
+  for l in b.lines {
+    conn.exec(sql"INSERT INTO lines (bill, item, qty, price) VALUES (${b.id}, ${l.item}, ${l.qty}, ${l.price})")?
+  }
+}
+
+pub fn save(conn: db.Db, b: bill.Bill) fails IoError {
+  conn.begin()?
+  insert(conn, b) catch e {
+    conn.rollback()?
+    fail e
+  }
+  conn.commit()?
+}
+
+pub fn load(conn: db.Db) -> [bill.Bill] fails IoError {
+  var bills: [bill.Bill] = []
+  for row in conn.query(sql"SELECT id, customer FROM bills ORDER BY id")? {
+    let id = row.int("id")
+    var lines: [bill.Line] = []
+    for l in conn.query(sql"SELECT item, qty, price FROM lines WHERE bill = ${id} ORDER BY rowid")? {
+      lines.push(bill.Line { item: l.text("item"), qty: l.int("qty"), price: l.int("price") })
+    }
+    bills.push(bill.Bill { id: id, customer: row.text("customer"), lines: lines })
+  }
+  return bills
+}

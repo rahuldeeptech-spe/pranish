@@ -1,0 +1,22 @@
+import std.audio
+import std.math
+
+fn main() {
+  let tone = audio.synth_sine(440.0, 0.05, 8000, 0.5)
+  print(tone.samples.len() == 400)
+  let r = audio.rms(tone.samples)
+  print(r > 0.30 and r < 0.40)
+  let norm = audio.normalize_peak(tone.samples, 1.0)
+  print(audio.rms(norm) > r)
+  let peak = audio.dominant_freq(tone, 200)
+  print(math.abs(peak.hz - 440.0) < 25.0)
+  let sq = audio.synth_square(200.0, 0.02, 8000, 0.4)
+  let filt = audio.lowpass_ma(sq.samples, 4)
+  print(filt.len() == sq.samples.len())
+  let wav = audio.encode_wav(tone)
+  print(wav.len() == 44 + 400 * 2)
+  let dec = audio.decode_wav(wav) ?? audio.WavAudio { sample_rate: 0, channels: 0, samples: [] }
+  print(dec.sample_rate == 8000 and dec.channels == 1 and dec.samples.len() == 400)
+  let err = math.abs(dec.samples[10] - tone.samples[10])
+  print(err < 0.001)
+}

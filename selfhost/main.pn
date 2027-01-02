@@ -1,0 +1,2238 @@
+import std.env
+import std.fs
+import std.log
+import std.process
+import words
+import lexer
+import ast
+import parser
+import check
+import ir
+import packages
+import arm64
+import wasm32
+import x86_64
+import pe64
+
+fn strip_bom(text: str) -> str {
+  if text.byte_len() >= 3 and text.byte_at(0) == 239 and text.byte_at(1) == 187 and text.byte_at(2) == 191 {
+    return text.slice(3, text.byte_len())
+  }
+  return text
+}
+
+fn line_starts(text: str) -> [i64] {
+  var starts: [i64] = [0]
+  let n = text.byte_len()
+  for i in 0..n {
+    if text.byte_at(i) == 10 {
+      starts.push(i + 1)
+    }
+  }
+  return starts
+}
+
+fn pos_of(text: str, starts: [i64], off_in: i64) -> (i64, i64) {
+  let n = text.byte_len()
+  var off = off_in
+  if off < 0 { off = 0 }
+  if off > n { off = n }
+  var lo = 0
+  var hi = starts.len()
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    if starts[mid] <= off {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  let l_idx = if lo > 0 { lo - 1 } else { 0 }
+  let line_start = starts[l_idx]
+  var e = off
+  while e > line_start and ((text.byte_at(e) as i64) & 192) == 128 {
+    e -= 1
+  }
+  var col = 1
+  var p = line_start
+  while p < e {
+    p += words.utf8_len(text, p)
+    col += 1
+  }
+  return (l_idx + 1, col)
+}
+
+fn run_dump(path: str) -> i32 {
+  let raw = fs.read_text(path) catch _e {
+    log.error("cannot read `${path}`")
+    return 1
+  }
+  let text = strip_bom(raw)
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let tree = parser.parse(text, 0, wm, mut ds)
+  let starts = line_starts(text)
+  var has_err = false
+  for d in ds {
+    let (line, col) = pos_of(text, starts, d.lo)
+    log.error("${path}:${line}:${col}: ${d.code}: ${d.msg}")
+    if d.code.starts_with("E") {
+      has_err = true
+    }
+  }
+  print(ast.dump_ast(tree))
+  if has_err { return 1 }
+  return 0
+}
+
+fn run_check(path: str) -> i32 {
+  let raw = fs.read_text(path) catch _e {
+    log.error("cannot read `${path}`")
+    return 1
+  }
+  let text = strip_bom(raw)
+  if package_refuses(path) { return 1 }
+  let ds = check.check_text(text)
+  let starts = line_starts(text)
+  var has_err = false
+  for d in ds {
+    let (line, col) = pos_of(text, starts, d.lo)
+    log.error("${path}:${line}:${col}: ${d.code}: ${d.msg}")
+    if d.code.starts_with("E") {
+      has_err = true
+    }
+  }
+  if has_err { return 1 }
+  var linked: [lexer.Diag] = []
+  let _tree = load_combined_ast(path, mut linked)
+  for d in linked {
+    if d.code.starts_with("E") {
+      log.error(d.msg)
+      has_err = true
+    }
+  }
+  if has_err { return 1 }
+  return 0
+}
+
+fn package_refuses(path: str) -> bool {
+  let found = packages.check(path)
+  if found == "" { return false }
+  log.error("${path}: ${found}")
+  return true
+}
+
+fn run_lock(path: str) -> i32 {
+  let found = packages.write_lock(path)
+  if found == "" { return 0 }
+  log.error("${path}: ${found}")
+  return 1
+}
+
+fn check_refuses(path: str) -> bool {
+  let raw = fs.read_text(path) catch _e { return false }
+  let text = strip_bom(raw)
+  let starts = line_starts(text)
+  if package_refuses(path) { return true }
+  var refused = false
+  for d in check.check_text(text) {
+    if d.code.starts_with("E") {
+      let (line, col) = pos_of(text, starts, d.lo)
+      log.error("${path}:${line}:${col}: ${d.code}: ${d.msg}")
+      refused = true
+    }
+  }
+  return refused
+}
+
+fn run_dump_ir(path: str) -> i32 {
+  var ds: [lexer.Diag] = []
+  let tree = load_combined_ast(path, mut ds)
+  var has_err = false
+  for d in ds {
+    log.error("${path}: ${d.code}: ${d.msg}")
+    if d.code.starts_with("E") {
+      has_err = true
+    }
+  }
+  let m = ir.lower_program(tree)
+  print(ir.dump_ir(m))
+  if has_err { return 1 }
+  return 0
+}
+
+fn has_code(ds: [lexer.Diag], code: str) -> bool {
+  for d in ds {
+    if d.code == code { return true }
+  }
+  return false
+}
+
+fn error_count(ds: [lexer.Diag]) -> i64 {
+  var n = 0
+  for d in ds {
+    if d.code.starts_with("E") { n += 1 }
+  }
+  return n
+}
+
+fn run_emit_arm64(path: str, out_path: str) -> i32 {
+  if check_refuses(path) { return 1 }
+  var ds: [lexer.Diag] = []
+  let tree = load_combined_ast(path, mut ds)
+  var has_err = false
+  for d in ds {
+    if d.code.starts_with("E") {
+      log.error(d.msg)
+      has_err = true
+    }
+  }
+  if has_err { return 1 }
+  let m = ir.optimize_module(ir.lower_program_checked(tree, true))
+  var missing: [str] = []
+  let macho = arm64.emit_macho_reporting(m, mut missing)
+  warn_missing(missing)
+  fs.write_bytes(out_path, macho) catch _e {
+    log.error("cannot write output")
+    return 1
+  }
+  return 0
+}
+
+fn warn_missing(missing: [str]) {
+  var named: [str] = []
+  for name in missing {
+    if not named.contains(name) { named.push(name.clone()) }
+  }
+  for name in named {
+    log.error("warning: the self-hosted compiler cannot build `${name}` yet, the program stops if it calls it")
+    log.error("चेतावनी: Pranish का अपना कंपाइलर अभी `${name}` नहीं बना सकता, इसे बुलाने पर प्रोग्राम रुक जाएगा")
+  }
+}
+
+fn refuses_tasks(m: ir.IrModule) -> bool {
+  if not ir.uses_libc(m) { return false }
+  log.error("tasks, channels and mutexes are only built for arm64 macOS so far")
+  log.error("कार्य, चैनल और म्यूटेक्स अभी केवल arm64 macOS के लिए बनते हैं")
+  return true
+}
+
+fn run_emit_wasm(path: str, out_path: str) -> i32 {
+  if check_refuses(path) { return 1 }
+  var ds: [lexer.Diag] = []
+  let tree = load_combined_ast(path, mut ds)
+  var has_err = false
+  for d in ds {
+    if d.code.starts_with("E") {
+      log.error(d.msg)
+      has_err = true
+    }
+  }
+  if has_err { return 1 }
+  let m = ir.optimize_module(ir.lower_program_checked(tree, false))
+  if refuses_tasks(m) { return 1 }
+  let wasm = wasm32.emit_wasm32(m)
+  fs.write_bytes(out_path, wasm) catch _e {
+    log.error("cannot write output")
+    return 1
+  }
+  return 0
+}
+
+fn run_emit_x86_64(path: str, out_path: str) -> i32 {
+  if check_refuses(path) { return 1 }
+  var ds: [lexer.Diag] = []
+  let tree = load_combined_ast(path, mut ds)
+  var has_err = false
+  for d in ds {
+    if d.code.starts_with("E") {
+      log.error(d.msg)
+      has_err = true
+    }
+  }
+  if has_err { return 1 }
+  let m = ir.optimize_module(ir.lower_program_checked(tree, false))
+  if refuses_tasks(m) { return 1 }
+  let code = x86_64.compile_ir_to_x86_64(m)
+  let elf = x86_64.emit_elf64_x86_64(code)
+  fs.write_bytes(out_path, elf) catch _e {
+    log.error("cannot write output")
+    return 1
+  }
+  return 0
+}
+
+fn run_emit_pe64(path: str, out_path: str) -> i32 {
+  if check_refuses(path) { return 1 }
+  var ds: [lexer.Diag] = []
+  let tree = load_combined_ast(path, mut ds)
+  var has_err = false
+  for d in ds {
+    if d.code.starts_with("E") {
+      has_err = true
+    }
+  }
+  if has_err { return 1 }
+  let m = ir.optimize_module(ir.lower_program_checked(tree, false))
+  if refuses_tasks(m) { return 1 }
+  let code = pe64.compile_ir_to_pe64_win64(m)
+  let exe = pe64.emit_pe64_win64(code)
+  fs.write_bytes(out_path, exe) catch _e {
+    log.error("cannot write output")
+    return 1
+  }
+  return 0
+}
+
+struct LoadedModule {
+  path: str
+  prefix: str
+  ast: ast.Ast
+  alias_map: Map<str, str>
+}
+
+fn str_list_contains(xs: [str], s: str) -> bool {
+  for x in xs {
+    if x == s { return true }
+  }
+  return false
+}
+
+fn visited_has(xs: [str], s: str) -> bool {
+  for x in xs {
+    if x == s { return true }
+  }
+  return false
+}
+
+fn parent_dir(path: str) -> str {
+  var i = path.byte_len() - 1
+  while i >= 0 {
+    if path.byte_at(i) == 47 { break }
+    i -= 1
+  }
+  if i <= 0 { return "." }
+  return path.slice(0, i)
+}
+
+fn join_path(dir: str, rel: str) -> str {
+  if dir == "." or dir == "" { return rel }
+  return "${dir}/${rel}"
+}
+
+fn file_stem(path: str) -> str {
+  var s = path
+  var i = s.byte_len() - 1
+  while i >= 0 and s.byte_at(i) != 47 {
+    i -= 1
+  }
+  if i >= 0 { s = s.slice(i + 1, s.byte_len()) }
+  if s.ends_with(".pn") { s = s.slice(0, s.byte_len() - 3) }
+  return s
+}
+
+fn last_segment(s: str) -> str {
+  var i = s.byte_len() - 1
+  while i >= 0 and s.byte_at(i) != 46 {
+    i -= 1
+  }
+  if i < 0 { return s }
+  return s.slice(i + 1, s.byte_len())
+}
+
+fn resolve_import_path(parent: str, mod_path: str) -> str {
+  let dir = parent_dir(parent)
+  let rel = mod_path.replace(".", "/")
+  return join_path(dir, "${rel}.pn")
+}
+
+fn is_builtin_std(name: str) -> bool {
+  return name == "fs" or name == "io" or name == "env" or name == "log" or name == "task" or name == "math"
+}
+
+fn std_sys_source() -> str {
+  var ls: [str] = []
+  ls.push("pub fn bytes_to_str(b: [u8]) -> str fails ParseError {")
+  ls.push("  let n = b.len()")
+  ls.push("  var i = 0")
+  ls.push("  while i < n {")
+  ls.push("    let c = b[i] as i64")
+  ls.push("    var more = 0")
+  ls.push("    var low = 128")
+  ls.push("    var high = 191")
+  ls.push("    if c >= 194 and c <= 223 {")
+  ls.push("      more = 1")
+  ls.push("    } else if c >= 224 and c <= 239 {")
+  ls.push("      more = 2")
+  ls.push("      if c == 224 { low = 160 }")
+  ls.push("      if c == 237 { high = 159 }")
+  ls.push("    } else if c >= 240 and c <= 244 {")
+  ls.push("      more = 3")
+  ls.push("      if c == 240 { low = 144 }")
+  ls.push("      if c == 244 { high = 143 }")
+  ls.push("    } else if c >= 128 {")
+  ls.push("      fail .Invalid(\"bytes are not valid UTF-8\")")
+  ls.push("    }")
+  ls.push("    if i + more >= n { fail .Invalid(\"bytes are not valid UTF-8\") }")
+  ls.push("    var k = 1")
+  ls.push("    while k <= more {")
+  ls.push("      let d = b[i + k] as i64")
+  ls.push("      if d < low or d > high { fail .Invalid(\"bytes are not valid UTF-8\") }")
+  ls.push("      low = 128")
+  ls.push("      high = 191")
+  ls.push("      k += 1")
+  ls.push("    }")
+  ls.push("    i += more + 1")
+  ls.push("  }")
+  ls.push("  let buf = __alloc_dyn(n + 16)")
+  ls.push("  let _ = __mem_set0(buf, n)")
+  ls.push("  let dst = buf + 8")
+  ls.push("  var j = 0")
+  ls.push("  while j < n {")
+  ls.push("    let _ = __byte_set(dst, j, b[j] as i64)")
+  ls.push("    j += 1")
+  ls.push("  }")
+  ls.push("  let _ = __byte_set(dst, n, 0)")
+  ls.push("  return dst")
+  ls.push("}")
+  ls.push("")
+  ls.push("pub fn from_code(code: i64) -> str {")
+  ls.push("  var c = code")
+  ls.push("  if c < 0 or c > 1114111 or (c >= 55296 and c < 57344) { c = 65533 }")
+  ls.push("  var n = 4")
+  ls.push("  if c < 65536 { n = 3 }")
+  ls.push("  if c < 2048 { n = 2 }")
+  ls.push("  if c < 128 { n = 1 }")
+  ls.push("  let buf = __alloc_dyn(n + 16)")
+  ls.push("  let _ = __mem_set0(buf, n)")
+  ls.push("  let dst = buf + 8")
+  ls.push("  var i = n - 1")
+  ls.push("  while i > 0 {")
+  ls.push("    let _ = __byte_set(dst, i, 128 | (c & 63))")
+  ls.push("    c = c >> 6")
+  ls.push("    i -= 1")
+  ls.push("  }")
+  ls.push("  var first = c")
+  ls.push("  if n == 2 { first = 192 | c }")
+  ls.push("  if n == 3 { first = 224 | c }")
+  ls.push("  if n == 4 { first = 240 | c }")
+  ls.push("  let _ = __byte_set(dst, 0, first)")
+  ls.push("  let _ = __byte_set(dst, n, 0)")
+  ls.push("  return dst")
+  ls.push("}")
+  ls.push("")
+  ls.push("fn hex_digit(v: i64) -> i64 {")
+  ls.push("  if v < 10 { return 48 + v }")
+  ls.push("  return 87 + v")
+  ls.push("}")
+  ls.push("")
+  ls.push("fn hex_value(c: i64) -> i64 {")
+  ls.push("  if c >= 48 and c <= 57 { return c - 48 }")
+  ls.push("  if c >= 97 and c <= 102 { return c - 87 }")
+  ls.push("  if c >= 65 and c <= 70 { return c - 55 }")
+  ls.push("  return -1")
+  ls.push("}")
+  ls.push("")
+  ls.push("pub fn quote(s: str) -> str {")
+  ls.push("  var out: [u8] = [34 as u8]")
+  ls.push("  var i = 0")
+  ls.push("  while i < s.byte_len() {")
+  ls.push("    let c = s.byte_at(i)")
+  ls.push("    if c == 34 or c == 92 {")
+  ls.push("      out.push(92 as u8)")
+  ls.push("      out.push(c as u8)")
+  ls.push("    } else if c < 32 {")
+  ls.push("      out.push(92 as u8)")
+  ls.push("      out.push(117 as u8)")
+  ls.push("      out.push(48 as u8)")
+  ls.push("      out.push(48 as u8)")
+  ls.push("      out.push(hex_digit(c / 16) as u8)")
+  ls.push("      out.push(hex_digit(c % 16) as u8)")
+  ls.push("    } else {")
+  ls.push("      out.push(c as u8)")
+  ls.push("    }")
+  ls.push("    i += 1")
+  ls.push("  }")
+  ls.push("  out.push(34 as u8)")
+  ls.push("  return keep(out)")
+  ls.push("}")
+  ls.push("")
+  ls.push("pub fn url_decode(s: str, plus: bool) -> str {")
+  ls.push("  var out: [u8] = []")
+  ls.push("  let n = s.byte_len()")
+  ls.push("  var i = 0")
+  ls.push("  while i < n {")
+  ls.push("    let c = s.byte_at(i)")
+  ls.push("    if c == 37 and i + 2 < n and hex_value(s.byte_at(i + 1)) >= 0 and hex_value(s.byte_at(i + 2)) >= 0 {")
+  ls.push("      out.push((hex_value(s.byte_at(i + 1)) * 16 + hex_value(s.byte_at(i + 2))) as u8)")
+  ls.push("      i += 2")
+  ls.push("    } else if plus and c == 43 {")
+  ls.push("      out.push(32 as u8)")
+  ls.push("    } else {")
+  ls.push("      out.push(c as u8)")
+  ls.push("    }")
+  ls.push("    i += 1")
+  ls.push("  }")
+  ls.push("  return keep(out)")
+  ls.push("}")
+  ls.push("")
+  ls.push("fn keep(b: [u8]) -> str {")
+  ls.push("  let n = b.len()")
+  ls.push("  let buf = __alloc_dyn(n + 16)")
+  ls.push("  let _ = __mem_set0(buf, n)")
+  ls.push("  let dst = buf + 8")
+  ls.push("  var j = 0")
+  ls.push("  while j < n {")
+  ls.push("    let _ = __byte_set(dst, j, b[j] as i64)")
+  ls.push("    j += 1")
+  ls.push("  }")
+  ls.push("  let _ = __byte_set(dst, n, 0)")
+  ls.push("  return dst")
+  ls.push("}")
+  ls.push("")
+  ls.push("pub fn random() -> str fails IoError {")
+  ls.push("  let raw = __alloc_dyn(48)")
+  ls.push("  let _ = __c_arc4random_buf(raw, 32)")
+  ls.push("  var out: [u8] = []")
+  ls.push("  var i = 0")
+  ls.push("  while i < 32 {")
+  ls.push("    let v = __byte_get(raw, i)")
+  ls.push("    out.push(hex_digit(v / 16) as u8)")
+  ls.push("    out.push(hex_digit(v % 16) as u8)")
+  ls.push("    i += 1")
+  ls.push("  }")
+  ls.push("  return keep(out)")
+  ls.push("}")
+  ls.push("")
+  ls.push("pub fn now_ms() -> i64 {")
+  ls.push("  return __c_clock_gettime_nsec_np(0) / 1000000")
+  ls.push("}")
+  ls.push("")
+  ls.push("pub fn mono_ns() -> i64 {")
+  ls.push("  return __c_clock_gettime_nsec_np(6)")
+  ls.push("}")
+  ls.push("")
+  ls.push("pub fn sleep_ms(ms: i64) {")
+  ls.push("  var left = ms")
+  ls.push("  while left > 0 {")
+  ls.push("    let part = if left > 500 { 500 } else { left }")
+  ls.push("    let _ = __c_usleep(part * 1000)")
+  ls.push("    left -= part")
+  ls.push("  }")
+  ls.push("}")
+  ls.push("")
+  ls.push("pub fn local_offset_s(unix_s: i64) -> i64 {")
+  ls.push("  let at = __alloc_dyn(16)")
+  ls.push("  let tm = __alloc_dyn(80)")
+  ls.push("  let _ = __mem_set0(at, unix_s)")
+  ls.push("  if __c_localtime_r(at, tm) == 0 { return 0 }")
+  ls.push("  return __mem_get0(tm + 40)")
+  ls.push("}")
+  ls.push("")
+  ls.push("pub fn platform() -> str {")
+  ls.push("  return \"macos\"")
+  ls.push("}")
+  ls.push("")
+  ls.push("pub fn exit(code: i32) -> never {")
+  ls.push("  let _ = __c__exit(code)")
+  ls.push("}")
+  ls.push("")
+  ls.push("pub fn gpu_name() -> str fails IoError {")
+  ls.push("  fail .Other(\"no gpu\")")
+  ls.push("}")
+  ls.push("")
+  ls.push("pub fn metal_available() -> bool {")
+  ls.push("  return false")
+  ls.push("}")
+  ls.push("")
+  ls.push("pub fn metal_device_name() -> str {")
+  ls.push("  return \"\"")
+  ls.push("}")
+  ls.push("")
+  ls.push("pub fn metal_matmul(a: [f64], b: [f64], rows: i64, inner: i64, cols: i64) -> [f64] {")
+  ls.push("  let _ = a.len() + b.len() + rows + inner + cols")
+  ls.push("  return []")
+  ls.push("}")
+  ls.push("")
+  ls.push("pub fn simd_isa() -> str {")
+  ls.push("  return \"arm64-neon\"")
+  ls.push("}")
+  ls.push("")
+  ls.push("pub fn simd_dot_f64(a: [f64], b: [f64]) -> f64 {")
+  ls.push("  var n = a.len()")
+  ls.push("  if b.len() < n { n = b.len() }")
+  ls.push("  var acc = 0.0")
+  ls.push("  var i = 0")
+  ls.push("  while i < n {")
+  ls.push("    acc = acc + a[i] * b[i]")
+  ls.push("    i += 1")
+  ls.push("  }")
+  ls.push("  return acc")
+  ls.push("}")
+  ls.push("")
+  ls.push("pub fn simd_add_f64(a: [f64], b: [f64]) -> [f64] {")
+  ls.push("  var n = a.len()")
+  ls.push("  if b.len() < n { n = b.len() }")
+  ls.push("  var out: [f64] = []")
+  ls.push("  var i = 0")
+  ls.push("  while i < n {")
+  ls.push("    out.push(a[i] + b[i])")
+  ls.push("    i += 1")
+  ls.push("  }")
+  ls.push("  return out")
+  ls.push("}")
+  ls.push("")
+  ls.push("pub fn simd_mul_f64(a: [f64], b: [f64]) -> [f64] {")
+  ls.push("  var n = a.len()")
+  ls.push("  if b.len() < n { n = b.len() }")
+  ls.push("  var out: [f64] = []")
+  ls.push("  var i = 0")
+  ls.push("  while i < n {")
+  ls.push("    out.push(a[i] * b[i])")
+  ls.push("    i += 1")
+  ls.push("  }")
+  ls.push("  return out")
+  ls.push("}")
+  ls.push("")
+  ls.push("pub fn simd_axpy_f64(alpha: f64, x: [f64], y: [f64]) -> [f64] {")
+  ls.push("  var n = x.len()")
+  ls.push("  if y.len() < n { n = y.len() }")
+  ls.push("  var out: [f64] = []")
+  ls.push("  var i = 0")
+  ls.push("  while i < n {")
+  ls.push("    out.push(alpha * x[i] + y[i])")
+  ls.push("    i += 1")
+  ls.push("  }")
+  ls.push("  return out")
+  ls.push("}")
+  ls.push("")
+  ls.push("pub fn simd_xor_bytes(a: [u8], b: [u8]) -> [u8] {")
+  ls.push("  var n = a.len()")
+  ls.push("  if b.len() < n { n = b.len() }")
+  ls.push("  var out: [u8] = []")
+  ls.push("  var i = 0")
+  ls.push("  while i < n {")
+  ls.push("    out.push((((a[i] as i64) ^ (b[i] as i64)) & 255) as u8)")
+  ls.push("    i += 1")
+  ls.push("  }")
+  ls.push("  return out")
+  ls.push("}")
+  ls.push("")
+  ls.push("fn as_i32(v: i64) -> i64 {")
+  ls.push("  let lo = v & 4294967295")
+  ls.push("  if lo >= 2147483648 { return lo - 4294967296 }")
+  ls.push("  return lo")
+  ls.push("}")
+  ls.push("")
+  ls.push("fn set_i32(p: i64, v: i64) {")
+  ls.push("  let x = v & 4294967295")
+  ls.push("  let _ = __byte_set(p, 0, x & 255)")
+  ls.push("  let _ = __byte_set(p, 1, (x >> 8) & 255)")
+  ls.push("  let _ = __byte_set(p, 2, (x >> 16) & 255)")
+  ls.push("  let _ = __byte_set(p, 3, (x >> 24) & 255)")
+  ls.push("}")
+  ls.push("")
+  ls.push("fn get_i32(p: i64) -> i64 {")
+  ls.push("  let b0 = __byte_get(p, 0)")
+  ls.push("  let b1 = __byte_get(p, 1)")
+  ls.push("  let b2 = __byte_get(p, 2)")
+  ls.push("  let b3 = __byte_get(p, 3)")
+  ls.push("  return as_i32(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))")
+  ls.push("}")
+  ls.push("")
+  ls.push("fn set_i16(p: i64, v: i64) {")
+  ls.push("  let x = v & 65535")
+  ls.push("  let _ = __byte_set(p, 0, x & 255)")
+  ls.push("  let _ = __byte_set(p, 1, (x >> 8) & 255)")
+  ls.push("}")
+  ls.push("")
+  ls.push("fn get_i16(p: i64) -> i64 {")
+  ls.push("  let lo = __byte_get(p, 0) | (__byte_get(p, 1) << 8)")
+  ls.push("  if lo >= 32768 { return lo - 65536 }")
+  ls.push("  return lo")
+  ls.push("}")
+  ls.push("")
+  ls.push("fn last_errno() -> i64 {")
+  ls.push("  return get_i32(__c___error())")
+  ls.push("}")
+  ls.push("")
+  ls.push("fn close_fd(fd: i64) {")
+  ls.push("  if fd >= 0 { let _ = __c_close(fd) }")
+  ls.push("}")
+  ls.push("")
+  ls.push("fn cloexec(fd: i64) {")
+  ls.push("  let _ = __c_fcntl(fd, 2, 1)")
+  ls.push("}")
+  ls.push("")
+  ls.push("fn i64_text(v: i64) -> str {")
+  ls.push("  if v == 0 { return from_code(48) }")
+  ls.push("  var neg = false")
+  ls.push("  var x = v")
+  ls.push("  if x < 0 {")
+  ls.push("    neg = true")
+  ls.push("    x = 0 - x")
+  ls.push("  }")
+  ls.push("  var digits: [u8] = []")
+  ls.push("  while x > 0 {")
+  ls.push("    digits.push(((x % 10) + 48) as u8)")
+  ls.push("    x = x / 10")
+  ls.push("  }")
+  ls.push("  var out: [u8] = []")
+  ls.push("  if neg { out.push(45 as u8) }")
+  ls.push("  var i = digits.len() - 1")
+  ls.push("  while i >= 0 {")
+  ls.push("    out.push(digits[i])")
+  ls.push("    if i == 0 { break }")
+  ls.push("    i -= 1")
+  ls.push("  }")
+  ls.push("  return keep(out)")
+  ls.push("}")
+  ls.push("")
+  ls.push("fn buf_new() -> i64 {")
+  ls.push("  let h = __alloc_dyn(24)")
+  ls.push("  let _ = __mem_set0(h, 0)")
+  ls.push("  let _ = __mem_set0(h + 8, 4096)")
+  ls.push("  let _ = __mem_set0(h + 16, __alloc_dyn(4096))")
+  ls.push("  return h")
+  ls.push("}")
+  ls.push("")
+  ls.push("fn buf_add(h: i64, src: i64, n: i64) {")
+  ls.push("  let len = __mem_get0(h)")
+  ls.push("  var cap = __mem_get0(h + 8)")
+  ls.push("  var data = __mem_get0(h + 16)")
+  ls.push("  if len + n > cap {")
+  ls.push("    var ncap = cap")
+  ls.push("    while ncap < len + n { ncap = ncap * 2 }")
+  ls.push("    let nd = __alloc_dyn(ncap)")
+  ls.push("    var i = 0")
+  ls.push("    while i < len {")
+  ls.push("      let _ = __byte_set(nd, i, __byte_get(data, i))")
+  ls.push("      i += 1")
+  ls.push("    }")
+  ls.push("    data = nd")
+  ls.push("    cap = ncap")
+  ls.push("    let _ = __mem_set0(h + 8, cap)")
+  ls.push("    let _ = __mem_set0(h + 16, data)")
+  ls.push("  }")
+  ls.push("  var j = 0")
+  ls.push("  while j < n {")
+  ls.push("    let _ = __byte_set(data, len + j, __byte_get(src, j))")
+  ls.push("    j += 1")
+  ls.push("  }")
+  ls.push("  let _ = __mem_set0(h, len + n)")
+  ls.push("}")
+  ls.push("")
+  ls.push("fn raw_str(ptr: i64, n: i64) -> str {")
+  ls.push("  let buf = __alloc_dyn(n + 16)")
+  ls.push("  let _ = __mem_set0(buf, n)")
+  ls.push("  let dst = buf + 8")
+  ls.push("  var j = 0")
+  ls.push("  while j < n {")
+  ls.push("    let _ = __byte_set(dst, j, __byte_get(ptr, j))")
+  ls.push("    j += 1")
+  ls.push("  }")
+  ls.push("  let _ = __byte_set(dst, n, 0)")
+  ls.push("  return dst")
+  ls.push("}")
+  ls.push("")
+  ls.push("fn take_str(h: i64) -> str {")
+  ls.push("  return raw_str(__mem_get0(h + 16), __mem_get0(h))")
+  ls.push("}")
+  ls.push("")
+  ls.push("fn set_poll(base: i64, i: i64, fd: i64, ev: i64) {")
+  ls.push("  let p = base + i * 8")
+  ls.push("  set_i32(p, fd)")
+  ls.push("  set_i16(p + 4, ev)")
+  ls.push("  set_i16(p + 6, 0)")
+  ls.push("}")
+  ls.push("")
+  ls.push("fn poll_rev(base: i64, i: i64) -> i64 {")
+  ls.push("  return get_i16(base + i * 8 + 6)")
+  ls.push("}")
+  ls.push("")
+  ls.push("pub fn run(command: [str], input: str) -> [str] fails IoError {")
+  ls.push("  let _ = __c_signal(13, 1)")
+  ls.push("  let _ = __c_fflush(0)")
+  ls.push("  let ib = __alloc_dyn(8)")
+  ls.push("  let ob = __alloc_dyn(8)")
+  ls.push("  let eb = __alloc_dyn(8)")
+  ls.push("  let xb = __alloc_dyn(8)")
+  ls.push("  let why = __alloc_dyn(8)")
+  ls.push("  if as_i32(__c_pipe(ib)) != 0 { fail .Other(__rt_str_concat(\"cannot run \", command[0])) }")
+  ls.push("  if as_i32(__c_pipe(ob)) != 0 { fail .Other(__rt_str_concat(\"cannot run \", command[0])) }")
+  ls.push("  if as_i32(__c_pipe(eb)) != 0 { fail .Other(__rt_str_concat(\"cannot run \", command[0])) }")
+  ls.push("  if as_i32(__c_pipe(xb)) != 0 { fail .Other(__rt_str_concat(\"cannot run \", command[0])) }")
+  ls.push("  let i0 = get_i32(ib)")
+  ls.push("  let i1 = get_i32(ib + 4)")
+  ls.push("  let o0 = get_i32(ob)")
+  ls.push("  let o1 = get_i32(ob + 4)")
+  ls.push("  let e0 = get_i32(eb)")
+  ls.push("  let e1 = get_i32(eb + 4)")
+  ls.push("  let x0 = get_i32(xb)")
+  ls.push("  let x1 = get_i32(xb + 4)")
+  ls.push("  cloexec(i0)")
+  ls.push("  cloexec(i1)")
+  ls.push("  cloexec(o0)")
+  ls.push("  cloexec(o1)")
+  ls.push("  cloexec(e0)")
+  ls.push("  cloexec(e1)")
+  ls.push("  cloexec(x0)")
+  ls.push("  cloexec(x1)")
+  ls.push("  let ncmd = command.len()")
+  ls.push("  let argv = __alloc_dyn((ncmd + 1) * 8)")
+  ls.push("  var ai = 0")
+  ls.push("  while ai < ncmd {")
+  ls.push("    let _ = __mem_set0(argv + ai * 8, command[ai])")
+  ls.push("    ai += 1")
+  ls.push("  }")
+  ls.push("  let _ = __mem_set0(argv + ncmd * 8, 0)")
+  ls.push("  let pid = as_i32(__c_fork())")
+  ls.push("  if pid == 0 {")
+  ls.push("    let _ = __c_signal(13, 0)")
+  ls.push("    var dup_ok = as_i32(__c_dup2(i0, 0))")
+  ls.push("    if dup_ok >= 0 { dup_ok = as_i32(__c_dup2(o1, 1)) }")
+  ls.push("    if dup_ok >= 0 { dup_ok = as_i32(__c_dup2(e1, 2)) }")
+  ls.push("    if dup_ok >= 0 { let _ = __c_execvp(command[0], argv) }")
+  ls.push("    set_i32(why, last_errno())")
+  ls.push("    let _ = __c_write(x1, why, 4)")
+  ls.push("    let _ = __c__exit(127)")
+  ls.push("    return []")
+  ls.push("  }")
+  ls.push("  if pid < 0 {")
+  ls.push("    close_fd(i0)")
+  ls.push("    close_fd(i1)")
+  ls.push("    close_fd(o0)")
+  ls.push("    close_fd(o1)")
+  ls.push("    close_fd(e0)")
+  ls.push("    close_fd(e1)")
+  ls.push("    close_fd(x0)")
+  ls.push("    close_fd(x1)")
+  ls.push("    fail .Other(__rt_str_concat(\"cannot run \", command[0]))")
+  ls.push("  }")
+  ls.push("  close_fd(i0)")
+  ls.push("  close_fd(o1)")
+  ls.push("  close_fd(e1)")
+  ls.push("  close_fd(x1)")
+  ls.push("  var got = __c_read(x0, why, 4)")
+  ls.push("  while got < 0 and last_errno() == 4 {")
+  ls.push("    got = __c_read(x0, why, 4)")
+  ls.push("  }")
+  ls.push("  close_fd(x0)")
+  ls.push("  if got == 4 {")
+  ls.push("    let errn = get_i32(why)")
+  ls.push("    let st = __alloc_dyn(8)")
+  ls.push("    let _ = __c_waitpid(pid, st, 0)")
+  ls.push("    close_fd(i1)")
+  ls.push("    close_fd(o0)")
+  ls.push("    close_fd(e0)")
+  ls.push("    if errn == 2 { fail .NotFound(command[0]) }")
+  ls.push("    if errn == 13 or errn == 1 { fail .Denied(command[0]) }")
+  ls.push("    fail .Other(__rt_str_concat(\"cannot run \", command[0]))")
+  ls.push("  }")
+  ls.push("  let _ = __c_fcntl(i1, 4, 4)")
+  ls.push("  let tmp = __alloc_dyn(4096)")
+  ls.push("  let bo = buf_new()")
+  ls.push("  let be = buf_new()")
+  ls.push("  var sent = 0")
+  ls.push("  let in_n = input.byte_len()")
+  ls.push("  var wfd = i1")
+  ls.push("  if in_n == 0 {")
+  ls.push("    close_fd(wfd)")
+  ls.push("    wfd = -1")
+  ls.push("  }")
+  ls.push("  var r0 = o0")
+  ls.push("  var r1 = e0")
+  ls.push("  let pf = __alloc_dyn(32)")
+  ls.push("  while r0 >= 0 or r1 >= 0 {")
+  ls.push("    set_poll(pf, 0, r0, 1)")
+  ls.push("    set_poll(pf, 1, r1, 1)")
+  ls.push("    set_poll(pf, 2, wfd, 4)")
+  ls.push("    let pr = as_i32(__c_poll(pf, 3, -1))")
+  ls.push("    if pr < 0 {")
+  ls.push("      if last_errno() != 4 { break }")
+  ls.push("    } else {")
+  ls.push("      if r0 >= 0 and poll_rev(pf, 0) != 0 {")
+  ls.push("        let n = __c_read(r0, tmp, 4096)")
+  ls.push("        if n > 0 {")
+  ls.push("          buf_add(bo, tmp, n)")
+  ls.push("        } else {")
+  ls.push("          let again = n < 0 and last_errno() == 4")
+  ls.push("          if not again {")
+  ls.push("            close_fd(r0)")
+  ls.push("            r0 = -1")
+  ls.push("          }")
+  ls.push("        }")
+  ls.push("      }")
+  ls.push("      if r1 >= 0 and poll_rev(pf, 1) != 0 {")
+  ls.push("        let n = __c_read(r1, tmp, 4096)")
+  ls.push("        if n > 0 {")
+  ls.push("          buf_add(be, tmp, n)")
+  ls.push("        } else {")
+  ls.push("          let again = n < 0 and last_errno() == 4")
+  ls.push("          if not again {")
+  ls.push("            close_fd(r1)")
+  ls.push("            r1 = -1")
+  ls.push("          }")
+  ls.push("        }")
+  ls.push("      }")
+  ls.push("      if wfd >= 0 and poll_rev(pf, 2) != 0 {")
+  ls.push("        var chunk = in_n - sent")
+  ls.push("        if chunk > 4096 { chunk = 4096 }")
+  ls.push("        var k = 0")
+  ls.push("        while k < chunk {")
+  ls.push("          let _ = __byte_set(tmp, k, input.byte_at(sent + k))")
+  ls.push("          k += 1")
+  ls.push("        }")
+  ls.push("        let n = __c_write(wfd, tmp, chunk)")
+  ls.push("        if n > 0 { sent = sent + n }")
+  ls.push("        if sent == in_n or (n < 0 and last_errno() != 35 and last_errno() != 4) {")
+  ls.push("          close_fd(wfd)")
+  ls.push("          wfd = -1")
+  ls.push("        }")
+  ls.push("      }")
+  ls.push("    }")
+  ls.push("  }")
+  ls.push("  close_fd(wfd)")
+  ls.push("  close_fd(r0)")
+  ls.push("  close_fd(r1)")
+  ls.push("  let st = __alloc_dyn(8)")
+  ls.push("  let _ = __mem_set0(st, 0)")
+  ls.push("  var wr = as_i32(__c_waitpid(pid, st, 0))")
+  ls.push("  while wr < 0 and last_errno() == 4 {")
+  ls.push("    wr = as_i32(__c_waitpid(pid, st, 0))")
+  ls.push("  }")
+  ls.push("  let status = get_i32(st)")
+  ls.push("  var code = status & 127")
+  ls.push("  if code == 0 {")
+  ls.push("    code = (status >> 8) & 255")
+  ls.push("  } else {")
+  ls.push("    code = 128 + code")
+  ls.push("  }")
+  ls.push("  var result: [str] = []")
+  ls.push("  result.push(i64_text(code))")
+  ls.push("  result.push(take_str(bo))")
+  ls.push("  result.push(take_str(be))")
+  ls.push("  return result")
+  ls.push("}")
+  ls.push("")
+  ls.push("pub fn move_file(from: str, to: str) fails IoError {")
+  ls.push("  if as_i32(__c_rename(from, to)) != 0 { fail .Other(__rt_str_concat(\"cannot move \", from)) }")
+  ls.push("}")
+  ls.push("")
+  ls.push("fn make_folders(path: str) {")
+  ls.push("  var i = 1")
+  ls.push("  while i < path.byte_len() {")
+  ls.push("    if path.byte_at(i) == 47 {")
+  ls.push("      let _ = __c_mkdir(path.slice(0, i), 448)")
+  ls.push("    }")
+  ls.push("    i += 1")
+  ls.push("  }")
+  ls.push("}")
+  ls.push("")
+  ls.push("pub fn save_file(path: str, text: str) fails IoError {")
+  ls.push("  make_folders(path)")
+  ls.push("  let part = __rt_str_concat(path, \".part\")")
+  ls.push("  let f = __c_fopen(part, \"wb\")")
+  ls.push("  if f == 0 { fail .Other(__rt_str_concat(\"cannot write \", path)) }")
+  ls.push("  let _ = __c_chmod(part, 384)")
+  ls.push("  let n = text.byte_len()")
+  ls.push("  let wrote = __c_fwrite(text, 1, n, f)")
+  ls.push("  let closed = as_i32(__c_fclose(f))")
+  ls.push("  if wrote != n or closed != 0 { fail .Other(__rt_str_concat(\"cannot write \", path)) }")
+  ls.push("  move_file(part, path)?")
+  ls.push("}")
+  ls.push("")
+  ls.push("fn io_fail(e: i64, about: str) fails IoError {")
+  ls.push("  if e == 2 { fail .NotFound(about) }")
+  ls.push("  if e == 13 or e == 1 { fail .Denied(about) }")
+  ls.push("  let m = __c_strerror(e)")
+  ls.push("  let why = raw_str(m, __c_strlen(m))")
+  ls.push("  fail .Other(__rt_str_concat(__rt_str_concat(about, \": \"), why))")
+  ls.push("}")
+  ls.push("")
+  ls.push("fn set_seconds(fd: i64, name: i64, secs: i64) {")
+  ls.push("  let tv = __alloc_dyn(16)")
+  ls.push("  let _ = __mem_set0(tv, secs)")
+  ls.push("  let _ = __mem_set0(tv + 8, 0)")
+  ls.push("  let _ = __c_setsockopt(fd, 65535, name, tv, 16)")
+  ls.push("}")
+  ls.push("")
+  ls.push("fn set_option(fd: i64, level: i64, name: i64, value: i64) {")
+  ls.push("  let at = __alloc_dyn(8)")
+  ls.push("  set_i32(at, value)")
+  ls.push("  let _ = __c_setsockopt(fd, level, name, at, 4)")
+  ls.push("}")
+  ls.push("")
+  ls.push("pub fn connect(host: str, port: i64, wait: i64) -> i64 fails IoError {")
+  ls.push("  if port < 0 or port > 65535 { io_fail(22, host)? }")
+  ls.push("  var name = host")
+  ls.push("  let len = host.byte_len()")
+  ls.push("  if len > 2 and host.byte_at(0) == 91 and host.byte_at(len - 1) == 93 and host.contains(\":\") {")
+  ls.push("    name = host.slice(1, len - 1)")
+  ls.push("  }")
+  ls.push("  let hints = __alloc_dyn(48)")
+  ls.push("  var at = 0")
+  ls.push("  while at < 48 {")
+  ls.push("    let _ = __mem_set0(hints + at, 0)")
+  ls.push("    at += 8")
+  ls.push("  }")
+  ls.push("  set_i32(hints + 8, 1)")
+  ls.push("  let found = __alloc_dyn(8)")
+  ls.push("  let _ = __mem_set0(found, 0)")
+  ls.push("  if as_i32(__c_getaddrinfo(name, i64_text(port), hints, found)) != 0 { io_fail(2, host)? }")
+  ls.push("  var ms = wait")
+  ls.push("  if ms < 1 { ms = 1 }")
+  ls.push("  if ms > 60000 { ms = 60000 }")
+  ls.push("  let all = __mem_get0(found)")
+  ls.push("  var a = all")
+  ls.push("  var why = 61")
+  ls.push("  while a != 0 {")
+  ls.push("    let fd = as_i32(__c_socket(get_i32(a + 4), get_i32(a + 8), get_i32(a + 12)))")
+  ls.push("    if fd < 0 {")
+  ls.push("      why = last_errno()")
+  ls.push("    } else {")
+  ls.push("      set_option(fd, 6, 32, (ms + 999) / 1000)")
+  ls.push("      if as_i32(__c_connect(fd, __mem_get0(a + 32), get_i32(a + 16))) == 0 {")
+  ls.push("        cloexec(fd)")
+  ls.push("        set_option(fd, 65535, 4130, 1)")
+  ls.push("        set_seconds(fd, 4101, 30)")
+  ls.push("        set_seconds(fd, 4102, 30)")
+  ls.push("        let _ = __c_freeaddrinfo(all)")
+  ls.push("        return fd")
+  ls.push("      }")
+  ls.push("      why = last_errno()")
+  ls.push("      close_fd(fd)")
+  ls.push("    }")
+  ls.push("    a = __mem_get0(a + 40)")
+  ls.push("  }")
+  ls.push("  let _ = __c_freeaddrinfo(all)")
+  ls.push("  io_fail(why, host)?")
+  ls.push("  return -1")
+  ls.push("}")
+  ls.push("")
+  ls.push("fn send_all(fd: i64, buf: i64, n: i64) fails IoError {")
+  ls.push("  var sent = 0")
+  ls.push("  while sent < n {")
+  ls.push("    var chunk = n - sent")
+  ls.push("    if chunk > 65536 { chunk = 65536 }")
+  ls.push("    let k = __c_send(fd, buf + sent, chunk, 0)")
+  ls.push("    if k > 0 {")
+  ls.push("      sent += k")
+  ls.push("    } else {")
+  ls.push("      let e = last_errno()")
+  ls.push("      if e != 4 { io_fail(if e == 0 { 5 } else { e }, \"the connection\")? }")
+  ls.push("    }")
+  ls.push("  }")
+  ls.push("}")
+  ls.push("")
+  ls.push("pub fn send(id: i64, text: str) fails IoError {")
+  ls.push("  if id < 0 { io_fail(9, \"the connection\")? }")
+  ls.push("  let n = text.byte_len()")
+  ls.push("  let buf = __alloc_dyn(n + 1)")
+  ls.push("  var i = 0")
+  ls.push("  while i < n {")
+  ls.push("    let _ = __byte_set(buf, i, text.byte_at(i))")
+  ls.push("    i += 1")
+  ls.push("  }")
+  ls.push("  send_all(id, buf, n)?")
+  ls.push("}")
+  ls.push("")
+  ls.push("pub fn send_bytes(id: i64, data: [u8]) fails IoError {")
+  ls.push("  if id < 0 { io_fail(9, \"the connection\")? }")
+  ls.push("  let n = data.len()")
+  ls.push("  let buf = __alloc_dyn(n + 1)")
+  ls.push("  var i = 0")
+  ls.push("  while i < n {")
+  ls.push("    let _ = __byte_set(buf, i, data[i] as i64)")
+  ls.push("    i += 1")
+  ls.push("  }")
+  ls.push("  send_all(id, buf, n)?")
+  ls.push("}")
+  ls.push("")
+  ls.push("pub fn recv_bytes(id: i64, max: i64) -> [u8] fails IoError {")
+  ls.push("  var out: [u8] = []")
+  ls.push("  if max <= 0 { return out }")
+  ls.push("  if id < 0 { io_fail(9, \"the connection\")? }")
+  ls.push("  var cap = max")
+  ls.push("  if cap > 65536 { cap = 65536 }")
+  ls.push("  let buf = __alloc_dyn(cap)")
+  ls.push("  var n = __c_recv(id, buf, cap, 0)")
+  ls.push("  while n < 0 and last_errno() == 4 {")
+  ls.push("    n = __c_recv(id, buf, cap, 0)")
+  ls.push("  }")
+  ls.push("  if n < 0 {")
+  ls.push("    var e = last_errno()")
+  ls.push("    if e == 35 { e = 60 }")
+  ls.push("    io_fail(if e == 0 { 54 } else { e }, \"the connection\")?")
+  ls.push("  }")
+  ls.push("  var i = 0")
+  ls.push("  while i < n {")
+  ls.push("    out.push(__byte_get(buf, i) as u8)")
+  ls.push("    i += 1")
+  ls.push("  }")
+  ls.push("  return out")
+  ls.push("}")
+  ls.push("")
+  ls.push("pub fn close(id: i64) {")
+  ls.push("  if id > 2 { close_fd(id) }")
+  ls.push("}")
+  return ls.join("\n")
+}
+
+fn find_std_dir(entry_path: str) -> str {
+  let args = env.args()
+  if args.len() >= 2 and args[0] == "--std" and fs.exists("${args[1]}/list.pn") { return args[1].clone() }
+  var dir = parent_dir(entry_path)
+  for _step in 0..64 {
+    let candidate = join_path(dir, "compiler/std")
+    if fs.exists("${candidate}/list.pn") { return candidate }
+    if dir == "." { break }
+    let up = parent_dir(dir)
+    if up == dir { break }
+    dir = up
+  }
+  if fs.exists("compiler/std/list.pn") { return "compiler/std" }
+  return ""
+}
+
+fn native_part(mod_path: str) -> str {
+  if mod_path == "std.db" { return "db" }
+  if mod_path == "std.tensor" { return "metal" }
+  return ""
+}
+
+fn prefix_name(p: str, name: str) -> str {
+  if p == "" { return name }
+  return "${p}__${name}"
+}
+
+fn map_has_str(m: Map<str, str>, key: str) -> bool {
+  return m.has(key)
+}
+
+fn map_get_str(m: Map<str, str>, key: str) -> str {
+  if m.has(key) { return m.get(key) ?? "" }
+  return ""
+}
+
+fn transform_type_or_module_ident(s: str, prefix: str, amap: Map<str, str>, own_types: [str]) -> str {
+  if s.contains(".") {
+    var idx = 0
+    while idx < s.byte_len() and s.byte_at(idx) != 46 {
+      idx += 1
+    }
+    let first = s.slice(0, idx)
+    var rest = ""
+    if idx < s.byte_len() { rest = s.slice(idx + 1, s.byte_len()) }
+    if map_has_str(amap, first) {
+      let cp = map_get_str(amap, first)
+      if rest == "" { return cp }
+      let r2 = rest.replace(".", "__")
+      return "${cp}__${r2}"
+    }
+    return s
+  }
+  if str_list_contains(own_types, s) {
+    return prefix_name(prefix, s)
+  }
+  return s
+}
+
+fn transform_ty(src: ast.Ast, mut dst: ast.Ast, prefix: str, amap: Map<str, str>, own_types: [str], old_id: i64) -> i64 {
+  if old_id < 0 { return -1 }
+  let node = src.tys[old_id].clone()
+  let lo = node.lo
+  let hi = node.hi
+  match node.kind {
+    .Name(s) => {
+      var ns = s
+      if s.contains(".") {
+        ns = transform_type_or_module_ident(s, prefix, amap, own_types)
+      } else if str_list_contains(own_types, s) {
+        ns = prefix_name(prefix, s)
+      }
+      return ast.add_ty(mut dst, lo, hi, .Name(ns))
+    }
+    .List(inner) => {
+      let ni = transform_ty(src, mut dst, prefix, amap, own_types, inner)
+      return ast.add_ty(mut dst, lo, hi, .List(ni))
+    }
+    .Array(inner, neg, cnt) => {
+      let ni = transform_ty(src, mut dst, prefix, amap, own_types, inner)
+      return ast.add_ty(mut dst, lo, hi, .Array(ni, neg, cnt))
+    }
+    .Map(k, v) => {
+      let nk = transform_ty(src, mut dst, prefix, amap, own_types, k)
+      let nv = transform_ty(src, mut dst, prefix, amap, own_types, v)
+      return ast.add_ty(mut dst, lo, hi, .Map(nk, nv))
+    }
+    .Opt(inner) => {
+      let ni = transform_ty(src, mut dst, prefix, amap, own_types, inner)
+      return ast.add_ty(mut dst, lo, hi, .Opt(ni))
+    }
+    .Of(name, args) => {
+      var nname = name
+      if str_list_contains(own_types, name) { nname = prefix_name(prefix, name) }
+      nname = transform_type_or_module_ident(nname, prefix, amap, own_types)
+      var nargs: [i64] = []
+      for a in args { nargs.push(transform_ty(src, mut dst, prefix, amap, own_types, a)) }
+      return ast.add_ty(mut dst, lo, hi, .Of(nname, nargs))
+    }
+    .Tuple(ts) => {
+      var nts: [i64] = []
+      for t in ts { nts.push(transform_ty(src, mut dst, prefix, amap, own_types, t)) }
+      return ast.add_ty(mut dst, lo, hi, .Tuple(nts))
+    }
+    .Fn(ps, ret) => {
+      var nps: [i64] = []
+      for p in ps { nps.push(transform_ty(src, mut dst, prefix, amap, own_types, p)) }
+      let nret = transform_ty(src, mut dst, prefix, amap, own_types, ret)
+      return ast.add_ty(mut dst, lo, hi, .Fn(nps, nret))
+    }
+  }
+}
+
+fn transform_part(src: ast.Ast, mut dst: ast.Ast, prefix: str, amap: Map<str, str>, own_types: [str], own_funcs: [str], own_consts: [str], pt: ast.Part) -> ast.Part {
+  match pt {
+    .Text(t) => return ast.Part.Text(t)
+    .Expr(e) => return ast.Part.Expr(transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, e))
+  }
+}
+
+fn transform_arm_body(src: ast.Ast, mut dst: ast.Ast, prefix: str, amap: Map<str, str>, own_types: [str], own_funcs: [str], own_consts: [str], body: ast.ArmBody) -> ast.ArmBody {
+  match body {
+    .Expr(e) => return ast.ArmBody.Expr(transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, e))
+    .Block(b) => return ast.ArmBody.Block(transform_block(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, b))
+  }
+}
+
+fn transform_pat(src: ast.Ast, mut dst: ast.Ast, prefix: str, amap: Map<str, str>, own_types: [str], own_funcs: [str], own_consts: [str], old_id: i64) -> i64 {
+  if old_id < 0 { return -1 }
+  let p = src.pats[old_id].clone()
+  let lo = p.lo
+  let hi = p.hi
+  match p.kind {
+    .Any => return ast.add_pat(mut dst, lo, hi, .Any)
+    .Bind(ident) => return ast.add_pat(mut dst, lo, hi, .Bind(ident.clone()))
+    .Int(neg, val) => return ast.add_pat(mut dst, lo, hi, .Int(neg, val))
+    .Range(an, a, zn, z) => return ast.add_pat(mut dst, lo, hi, .Range(an, a, zn, z))
+    .Str(s) => return ast.add_pat(mut dst, lo, hi, .Str(s))
+    .Bool(b) => return ast.add_pat(mut dst, lo, hi, .Bool(b))
+    .Then => return ast.add_pat(mut dst, lo, hi, .Then)
+    .Variant(owner_opt, vname, subpats) => {
+      var noo = owner_opt.clone()
+      if owner_opt != .None {
+        let o = owner_opt.clone() ?? ast.Ident { name: "", lo: 0, hi: 0, id: 0 }
+        let on = transform_type_or_module_ident(o.name, prefix, amap, own_types)
+        noo = .Some(ast.Ident { name: on, lo: o.lo, hi: o.hi, id: o.id })
+      }
+      var nsubs: [i64] = []
+      for sp in subpats {
+        nsubs.push(transform_pat(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, sp))
+      }
+      return ast.add_pat(mut dst, lo, hi, .Variant(noo, vname.clone(), nsubs))
+    }
+  }
+}
+
+fn transform_arm(src: ast.Ast, mut dst: ast.Ast, prefix: str, amap: Map<str, str>, own_types: [str], own_funcs: [str], own_consts: [str], arm: ast.Arm) -> ast.Arm {
+  var npats: [i64] = []
+  for pid in arm.pats {
+    npats.push(transform_pat(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, pid))
+  }
+  let nguard = if arm.guard >= 0 { transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, arm.guard) } else { -1 }
+  let nbody = transform_arm_body(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, arm.body)
+  return ast.Arm { pats: npats, guard: nguard, body: nbody, lo: arm.lo, hi: arm.hi }
+}
+
+fn transform_block(src: ast.Ast, mut dst: ast.Ast, prefix: str, amap: Map<str, str>, own_types: [str], own_funcs: [str], own_consts: [str], old_id: i64) -> i64 {
+  if old_id < 0 { return -1 }
+  let b = src.blocks[old_id].clone()
+  var nstmts: [i64] = []
+  for sid in b.stmts {
+    nstmts.push(transform_stmt(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, sid))
+  }
+  return ast.add_block(mut dst, take nstmts, b.lo, b.hi)
+}
+
+fn transform_handler(src: ast.Ast, mut dst: ast.Ast, prefix: str, amap: Map<str, str>, own_types: [str], own_funcs: [str], own_consts: [str], h: ast.Handler) -> ast.Handler {
+  match h {
+    .None => return ast.Handler.None
+    .Catch(ident, b) => return ast.Handler.Catch(ident.clone(), transform_block(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, b))
+    .Else(b) => return ast.Handler.Else(transform_block(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, b))
+  }
+}
+
+fn transform_target(src: ast.Ast, mut dst: ast.Ast, prefix: str, amap: Map<str, str>, own_types: [str], own_funcs: [str], own_consts: [str], old_id: i64) -> i64 {
+  if old_id < 0 { return -1 }
+  let t = src.targets[old_id].clone()
+  match t.kind.clone() {
+    .Tuple(items) => {
+      var nitems: [i64] = []
+      for it in items {
+        nitems.push(transform_target(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, it))
+      }
+      return ast.add_target(mut dst, t.lo, t.hi, .Tuple(nitems))
+    }
+    _ => return ast.add_target(mut dst, t.lo, t.hi, t.kind.clone())
+  }
+}
+
+fn transform_stmt(src: ast.Ast, mut dst: ast.Ast, prefix: str, amap: Map<str, str>, own_types: [str], own_funcs: [str], own_consts: [str], old_id: i64) -> i64 {
+  if old_id < 0 { return -1 }
+  let st = src.stmts[old_id].clone()
+  let lo = st.lo
+  let hi = st.hi
+  match st.kind {
+    .Let(is_mut, target_id, ty_id, value_id, handler) => {
+      let nt = transform_target(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, target_id)
+      let nty = transform_ty(src, mut dst, prefix, amap, own_types, ty_id)
+      let nv = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, value_id)
+      let nh = transform_handler(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, handler)
+      return ast.add_stmt(mut dst, lo, hi, .Let(is_mut, nt, nty, nv, nh))
+    }
+    .Assign(lhs, op, rhs) => {
+      let nlhs = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, lhs)
+      let nrhs = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, rhs)
+      return ast.add_stmt(mut dst, lo, hi, .Assign(nlhs, op, nrhs))
+    }
+    .Expr(e) => {
+      let ne = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, e)
+      return ast.add_stmt(mut dst, lo, hi, .Expr(ne))
+    }
+    .Return(e) => {
+      if e < 0 { return ast.add_stmt(mut dst, lo, hi, .Return(-1)) }
+      let ne = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, e)
+      return ast.add_stmt(mut dst, lo, hi, .Return(ne))
+    }
+    .Fail(e) => {
+      if e < 0 { return ast.add_stmt(mut dst, lo, hi, .Fail(-1)) }
+      let ne = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, e)
+      return ast.add_stmt(mut dst, lo, hi, .Fail(ne))
+    }
+    .Break => return ast.add_stmt(mut dst, lo, hi, .Break)
+    .Continue => return ast.add_stmt(mut dst, lo, hi, .Continue)
+    .If(cond, then_b, else_stmt) => {
+      let nc = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, cond)
+      let nt = transform_block(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, then_b)
+      let ne = if else_stmt >= 0 { transform_stmt(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, else_stmt) } else { -1 }
+      return ast.add_stmt(mut dst, lo, hi, .If(nc, nt, ne))
+    }
+    .Block(b) => {
+      let nb = transform_block(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, b)
+      return ast.add_stmt(mut dst, lo, hi, .Block(nb))
+    }
+    .While(cond, body_b) => {
+      let nc = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, cond)
+      let nb = transform_block(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, body_b)
+      return ast.add_stmt(mut dst, lo, hi, .While(nc, nb))
+    }
+    .For(v, opt, iter_expr, body_b) => {
+      let ni = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, iter_expr)
+      let nb = transform_block(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, body_b)
+      return ast.add_stmt(mut dst, lo, hi, .For(v.clone(), opt.clone(), ni, nb))
+    }
+    .Assert(e, msg_e) => {
+      let ne = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, e)
+      let nm = if msg_e >= 0 { transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, msg_e) } else { -1 }
+      return ast.add_stmt(mut dst, lo, hi, .Assert(ne, nm))
+    }
+    .Unsafe(b) => {
+      let nb = transform_block(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, b)
+      return ast.add_stmt(mut dst, lo, hi, .Unsafe(nb))
+    }
+    .Scope(b) => {
+      let nb = transform_block(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, b)
+      return ast.add_stmt(mut dst, lo, hi, .Scope(nb))
+    }
+    .Defer(e) => {
+      let ne = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, e)
+      return ast.add_stmt(mut dst, lo, hi, .Defer(ne))
+    }
+    .Arena(name, b) => {
+      let nb = transform_block(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, b)
+      return ast.add_stmt(mut dst, lo, hi, .Arena(name.clone(), nb))
+    }
+    .Try(e, ident, b) => {
+      let ne = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, e)
+      let nb = transform_block(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, b)
+      return ast.add_stmt(mut dst, lo, hi, .Try(ne, ident.clone(), nb))
+    }
+  }
+}
+
+fn transform_expr(src: ast.Ast, mut dst: ast.Ast, prefix: str, amap: Map<str, str>, own_types: [str], own_funcs: [str], own_consts: [str], old_id: i64) -> i64 {
+  if old_id < 0 { return -1 }
+  let e = src.exprs[old_id].clone()
+  let lo = e.lo
+  let hi = e.hi
+  let id = e.id
+  match e.kind {
+    .Int(n) => return ast.add_expr(mut dst, id, lo, hi, .Int(n))
+    .Float(n) => return ast.add_expr(mut dst, id, lo, hi, .Float(n))
+    .Bool(b) => return ast.add_expr(mut dst, id, lo, hi, .Bool(b))
+    .Str(parts) => {
+      var np: [ast.Part] = []
+      for pt in parts { np.push(transform_part(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, pt)) }
+      return ast.add_expr(mut dst, id, lo, hi, .Str(np))
+    }
+    .Sql(parts) => {
+      var np: [ast.Part] = []
+      for pt in parts { np.push(transform_part(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, pt)) }
+      return ast.add_expr(mut dst, id, lo, hi, .Sql(np))
+    }
+    .Html(parts) => {
+      var np: [ast.Part] = []
+      for pt in parts { np.push(transform_part(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, pt)) }
+      return ast.add_expr(mut dst, id, lo, hi, .Html(np))
+    }
+    .Name(s) => {
+      var ns = s
+      if str_list_contains(own_consts, s) or str_list_contains(own_types, s) {
+        ns = prefix_name(prefix, s)
+      }
+      return ast.add_expr(mut dst, id, lo, hi, .Name(ns))
+    }
+    .List(elems) => {
+      var ne: [i64] = []
+      for x in elems { ne.push(transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, x)) }
+      return ast.add_expr(mut dst, id, lo, hi, .List(ne))
+    }
+    .Repeat(a, b) => {
+      let na = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, a)
+      let nb = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, b)
+      return ast.add_expr(mut dst, id, lo, hi, .Repeat(na, nb))
+    }
+    .MapOf(pairs) => {
+      var np: [ast.MapPair] = []
+      for mp in pairs {
+        np.push(ast.MapPair { key: transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, mp.key), val: transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, mp.val) })
+      }
+      return ast.add_expr(mut dst, id, lo, hi, .MapOf(np))
+    }
+    .Struct(ident, finits) => {
+      let nid_name = transform_type_or_module_ident(ident.name, prefix, amap, own_types)
+      let nid = ast.Ident { name: nid_name, lo: ident.lo, hi: ident.hi, id: ident.id }
+      var nfs: [ast.FieldLit] = []
+      for fl in finits {
+        let ne = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, fl.expr)
+        nfs.push(ast.FieldLit { name: fl.name.clone(), expr: ne })
+      }
+      return ast.add_expr(mut dst, id, lo, hi, .Struct(nid, nfs))
+    }
+    .Tuple(es) => {
+      var ne: [i64] = []
+      for x in es { ne.push(transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, x)) }
+      return ast.add_expr(mut dst, id, lo, hi, .Tuple(ne))
+    }
+    .Variant(owner_opt, vname, args, has_a) => {
+      var noo = owner_opt.clone()
+      if owner_opt != .None {
+        let o = owner_opt.clone() ?? ast.Ident { name: "", lo: 0, hi: 0, id: 0 }
+        let on = transform_type_or_module_ident(o.name, prefix, amap, own_types)
+        noo = .Some(ast.Ident { name: on, lo: o.lo, hi: o.hi, id: o.id })
+      }
+      var nargs: [ast.Arg] = []
+      for a in args {
+        nargs.push(ast.Arg { mode: a.mode, expr: transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, a.expr) })
+      }
+      return ast.add_expr(mut dst, id, lo, hi, .Variant(noo, vname.clone(), nargs, has_a))
+    }
+    .Static(owner, vname) => {
+      if map_has_str(amap, owner.name) {
+        let cp = map_get_str(amap, owner.name)
+        let newname = prefix_name(cp, vname.name)
+        return ast.add_expr(mut dst, id, lo, hi, .Name(newname))
+      }
+      let on = transform_type_or_module_ident(owner.name, prefix, amap, own_types)
+      let no = ast.Ident { name: on, lo: owner.lo, hi: owner.hi, id: owner.id }
+      return ast.add_expr(mut dst, id, lo, hi, .Static(no, vname.clone()))
+    }
+    .Call(callee, args) => {
+      var ncallee = -1
+      match src.exprs[callee].kind {
+        .Name(cname) => {
+          if str_list_contains(own_funcs, cname) {
+            let ce = src.exprs[callee].clone()
+            ncallee = ast.add_expr(mut dst, ce.id, ce.lo, ce.hi, .Name(prefix_name(prefix, cname)))
+          } else {
+            ncallee = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, callee)
+          }
+        }
+        _ => {
+          ncallee = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, callee)
+        }
+      }
+      var nargs: [ast.Arg] = []
+      for a in args {
+        nargs.push(ast.Arg { mode: a.mode, expr: transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, a.expr) })
+      }
+      return ast.add_expr(mut dst, id, lo, hi, .Call(ncallee, nargs))
+    }
+    .TyCall(callee, targs, args) => {
+      let ncallee = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, callee)
+      var ntargs: [i64] = []
+      for t in targs { ntargs.push(transform_ty(src, mut dst, prefix, amap, own_types, t)) }
+      var nargs: [ast.Arg] = []
+      for a in args {
+        nargs.push(ast.Arg { mode: a.mode, expr: transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, a.expr) })
+      }
+      return ast.add_expr(mut dst, id, lo, hi, .TyCall(ncallee, ntargs, nargs))
+    }
+    .Asm(e, ops) => {
+      let ne = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, e)
+      return ast.add_expr(mut dst, id, lo, hi, .Asm(ne, ops.clone()))
+    }
+    .Index(a, b) => {
+      let na = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, a)
+      let nb = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, b)
+      return ast.add_expr(mut dst, id, lo, hi, .Index(na, nb))
+    }
+    .Field(obj, mem) => {
+      var is_mod = false
+      var cp = ""
+      match src.exprs[obj].kind {
+        .Name(modname) => {
+          if map_has_str(amap, modname) and not map_has_str(amap, "!${obj}") {
+            is_mod = true
+            cp = map_get_str(amap, modname)
+          }
+        }
+        _ => {}
+      }
+      if is_mod {
+        let newname = prefix_name(cp, mem.name)
+        return ast.add_expr(mut dst, id, lo, hi, .Name(newname))
+      }
+      let nobj = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, obj)
+      return ast.add_expr(mut dst, id, lo, hi, .Field(nobj, mem.clone()))
+    }
+    .Try(e) => {
+      let ne = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, e)
+      return ast.add_expr(mut dst, id, lo, hi, .Try(ne))
+    }
+    .Neg(x) => {
+      let nx = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, x)
+      return ast.add_expr(mut dst, id, lo, hi, .Neg(nx))
+    }
+    .BitNot(x) => {
+      let nx = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, x)
+      return ast.add_expr(mut dst, id, lo, hi, .BitNot(nx))
+    }
+    .Not(x) => {
+      let nx = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, x)
+      return ast.add_expr(mut dst, id, lo, hi, .Not(nx))
+    }
+    .Bin(op, l, r) => {
+      let nl = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, l)
+      let nr = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, r)
+      return ast.add_expr(mut dst, id, lo, hi, .Bin(op, nl, nr))
+    }
+    .And(l, r) => {
+      let nl = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, l)
+      let nr = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, r)
+      return ast.add_expr(mut dst, id, lo, hi, .And(nl, nr))
+    }
+    .Or(l, r) => {
+      let nl = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, l)
+      let nr = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, r)
+      return ast.add_expr(mut dst, id, lo, hi, .Or(nl, nr))
+    }
+    .Coalesce(l, r) => {
+      let nl = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, l)
+      let nr = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, r)
+      return ast.add_expr(mut dst, id, lo, hi, .Coalesce(nl, nr))
+    }
+    .Range(l, r) => {
+      let nl = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, l)
+      let nr = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, r)
+      return ast.add_expr(mut dst, id, lo, hi, .Range(nl, nr))
+    }
+    .Cast(e, s) => {
+      let ne = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, e)
+      return ast.add_expr(mut dst, id, lo, hi, .Cast(ne, s))
+    }
+    .Match(scrut, arms) => {
+      let nscrut = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, scrut)
+      var narms: [ast.Arm] = []
+      for arm in arms {
+        narms.push(transform_arm(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, arm))
+      }
+      return ast.add_expr(mut dst, id, lo, hi, .Match(nscrut, narms))
+    }
+    .Lambda(params, ret, body) => {
+      var nparams: [ast.LambdaParam] = []
+      for lp in params {
+        let nty = transform_ty(src, mut dst, prefix, amap, own_types, lp.ty)
+        nparams.push(ast.LambdaParam { name: lp.name.clone(), ty: nty })
+      }
+      let nret = transform_ty(src, mut dst, prefix, amap, own_types, ret)
+      let nbody = transform_arm_body(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, body)
+      return ast.add_expr(mut dst, id, lo, hi, .Lambda(nparams, nret, nbody))
+    }
+    .Comptime(body) => {
+      let nb = transform_arm_body(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, body)
+      return ast.add_expr(mut dst, id, lo, hi, .Comptime(nb))
+    }
+    .Spawn(e) => {
+      let ne = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, e)
+      return ast.add_expr(mut dst, id, lo, hi, .Spawn(ne))
+    }
+    .With(e, ident, body) => {
+      let ne = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, e)
+      let nb = transform_arm_body(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, body)
+      return ast.add_expr(mut dst, id, lo, hi, .With(ne, ident.clone(), nb))
+    }
+    .Bad => return ast.add_expr(mut dst, id, lo, hi, .Bad)
+  }
+}
+
+fn transform_func(src: ast.Ast, mut dst: ast.Ast, prefix: str, amap: Map<str, str>, own_types: [str], own_funcs: [str], own_consts: [str], f: ast.Func) -> ast.Func {
+  var fname = f.name.clone()
+  if f.owner == .None {
+    fname.name = prefix_name(prefix, fname.name)
+  }
+  var fowner = f.owner.clone()
+  if fowner != .None {
+    let o = fowner.clone() ?? ast.Ident { name: "", lo: 0, hi: 0, id: 0 }
+    let on = transform_type_or_module_ident(o.name, prefix, amap, own_types)
+    fowner = .Some(ast.Ident { name: on, lo: o.lo, hi: o.hi, id: o.id })
+  }
+  var nparams: [ast.Param] = []
+  for p in f.params {
+    let nty = transform_ty(src, mut dst, prefix, amap, own_types, p.ty)
+    nparams.push(ast.Param { mode: p.mode, name: p.name.clone(), ty: nty })
+  }
+  let nret = transform_ty(src, mut dst, prefix, amap, own_types, f.ret)
+  var nerr = f.err_spec.clone()
+  match f.err_spec.clone() {
+    .Set(tys) => {
+      var mapped: [i64] = []
+      for t in tys { mapped.push(transform_ty(src, mut dst, prefix, amap, own_types, t)) }
+      nerr = .Set(mapped)
+    }
+    _ => {}
+  }
+  let nbody = transform_block(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, f.body)
+  return ast.Func {
+    name: fname,
+    owner: fowner,
+    owner_args: f.owner_args.clone(),
+    generics: f.generics.clone(),
+    params: nparams,
+    ret: nret,
+    err_spec: nerr,
+    needs: f.needs.clone(),
+    body: nbody,
+    c: f.c,
+    is_const: f.is_const,
+    attrs: f.attrs.clone()
+  }
+}
+
+fn transform_module(src: ast.Ast, mut dst: ast.Ast, prefix: str, amap: Map<str, str>, own_types: [str], own_funcs: [str], own_consts: [str]) {
+  for item in src.items {
+    match item {
+      .Import(_, _, _, _) => {}
+      .Const(n, ty, e, attrs) => {
+        let nn = ast.Ident { name: prefix_name(prefix, n.name), lo: n.lo, hi: n.hi, id: n.id }
+        let nty = transform_ty(src, mut dst, prefix, amap, own_types, ty)
+        let ne = transform_expr(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, e)
+        dst.items.push(.Const(nn, nty, ne, attrs.clone()))
+      }
+      .Struct(n, gs, fs, attrs) => {
+        let nn = ast.Ident { name: prefix_name(prefix, n.name), lo: n.lo, hi: n.hi, id: n.id }
+        var nfs: [ast.FieldDef] = []
+        for f in fs {
+          let nfty = transform_ty(src, mut dst, prefix, amap, own_types, f.ty)
+          nfs.push(ast.FieldDef { name: f.name.clone(), ty: nfty })
+        }
+        dst.items.push(.Struct(nn, gs.clone(), nfs, attrs.clone()))
+      }
+      .Enum(n, gs, vs) => {
+        let nn = ast.Ident { name: prefix_name(prefix, n.name), lo: n.lo, hi: n.hi, id: n.id }
+        var nvs: [ast.EnumVar] = []
+        for v in vs {
+          var ntys: [i64] = []
+          for t in v.tys { ntys.push(transform_ty(src, mut dst, prefix, amap, own_types, t)) }
+          nvs.push(ast.EnumVar { name: v.name.clone(), tys: ntys })
+        }
+        dst.items.push(.Enum(nn, gs.clone(), nvs))
+      }
+      .Interface(n, assocs, fns) => {
+        let nn = ast.Ident { name: prefix_name(prefix, n.name), lo: n.lo, hi: n.hi, id: n.id }
+        var nfns: [ast.Func] = []
+        for f in fns { nfns.push(transform_func(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, f)) }
+        dst.items.push(.Interface(nn, assocs.clone(), nfns))
+      }
+      .Impl(iface, owner, names, assocs) => {
+        let niface_name = transform_type_or_module_ident(iface.name, prefix, amap, own_types)
+        let nowner_name = transform_type_or_module_ident(owner.name, prefix, amap, own_types)
+        let niface = ast.Ident { name: niface_name, lo: iface.lo, hi: iface.hi, id: iface.id }
+        let nowner = ast.Ident { name: nowner_name, lo: owner.lo, hi: owner.hi, id: owner.id }
+        var nassocs: [ast.AssocBind] = []
+        for a in assocs {
+          nassocs.push(ast.AssocBind { name: a.name.clone(), ty: transform_ty(src, mut dst, prefix, amap, own_types, a.ty) })
+        }
+        dst.items.push(.Impl(niface, nowner, names.clone(), nassocs))
+      }
+      .Fn(f) => {
+        let nf = transform_func(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, f)
+        dst.items.push(.Fn(nf))
+      }
+      .Test(name, block) => {
+        let nb = transform_block(src, mut dst, prefix, amap, own_types, own_funcs, own_consts, block)
+        dst.items.push(.Test(name, nb))
+      }
+      .Extern(uses) => {
+        dst.items.push(.Extern(uses.clone()))
+      }
+    }
+  }
+}
+
+fn collect_modules(entry_path: str, is_entry: bool, root: str, std_dir: str, mut mods: [LoadedModule], mut visited: [str], mut diags: [lexer.Diag]) {
+  if visited_has(visited, entry_path) { return }
+  visited.push(entry_path)
+  if not is_entry and entry_path != "<std>/sys.pn" and not fs.exists(entry_path) and fs.exists("${parent_dir(entry_path)}.pn") { return }
+  var text = ""
+  if entry_path == "<std>/sys.pn" {
+    text = std_sys_source()
+  } else {
+    let raw = fs.read_text(entry_path) catch _e {
+      diags.push(lexer.Diag { code: "E0109", lo: 0, hi: 0, msg: "cannot read `${entry_path}`" })
+      return
+    }
+    text = strip_bom(raw)
+  }
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let tree = parser.parse(text, 0, wm, mut ds)
+  for d in ds { diags.push(d.clone()) }
+  let prefix = if is_entry { "" } else { module_prefix(root, entry_path) }
+  var amap: Map<str, str> = Map.new()
+  for item in tree.items {
+    match item {
+      .Import(mod_path, alias_opt, _, _) => {
+        var child_path = ""
+        if mod_path == "std" or mod_path.starts_with("std.") {
+          if mod_path == "std" { continue }
+          let std_name = mod_path.slice(4, mod_path.byte_len())
+          if is_builtin_std(std_name) { continue }
+          if std_dir == "" and std_name != "sys" and std_name != "process" {
+            diags.push(lexer.Diag { code: "E0109", lo: 0, hi: 0, msg: "E0109: the standard library for `${mod_path}` was not found; give its folder with --std\n`${mod_path}` की standard library नहीं मिली; --std के साथ उसका folder दें" })
+            continue
+          }
+          child_path = "${std_dir}/${std_name.replace(".", "/")}.pn"
+          if std_name == "sys" { child_path = "<std>/sys.pn" }
+          if std_name != "sys" and not fs.exists(child_path) { continue }
+        } else {
+          child_path = packages.file_for(parent_dir(entry_path), mod_path)
+          if child_path == "" {
+            child_path = resolve_import_path(entry_path, mod_path)
+            if not fs.exists(child_path) {
+              let above = resolve_import_path(parent_dir(entry_path), mod_path)
+              if fs.exists(above) { child_path = above }
+            }
+          }
+        }
+        let child_prefix = module_prefix(root, child_path)
+        var alias_name = last_segment(mod_path)
+        if alias_opt != .None {
+          let a = alias_opt.clone() ?? ast.Ident { name: "", lo: 0, hi: 0, id: 0 }
+          alias_name = a.name
+        }
+        amap.set(alias_name, child_prefix)
+        let native = native_part(mod_path)
+        if native != "" { collect_modules("${std_dir}/native/${native}/sys.pn", false, root, std_dir, mut mods, mut visited, mut diags) }
+        collect_modules(child_path, false, root, std_dir, mut mods, mut visited, mut diags)
+      }
+      _ => {}
+    }
+  }
+  mark_shadowed(tree, mut amap)
+  mods.push(LoadedModule { path: entry_path, prefix: prefix, ast: tree, alias_map: amap })
+}
+
+fn module_prefix(root: str, path: str) -> str {
+  let named = packages.prefix_of(root, path)
+  return if named == "" { file_stem(path) } else { named }
+}
+
+fn note_binding(name: str, at: i64, amap: Map<str, str>, mut names: [str], mut places: [i64]) {
+  if not map_has_str(amap, name) { return }
+  names.push(name)
+  places.push(at)
+}
+
+fn body_start(tree: ast.Ast, block: i64, pos: i64) -> bool {
+  if block < 0 { return false }
+  return pos >= tree.blocks[block].lo and pos < tree.blocks[block].hi
+}
+
+fn bound_before(tree: ast.Ast, name: str, pos: i64, names: [str], places: [i64]) -> bool {
+  for item in tree.items {
+    match item {
+      .Fn(f) => {
+        if body_start(tree, f.body, pos) {
+          for p in f.params {
+            if p.name.name == name { return true }
+          }
+          for i in 0..names.len() {
+            if names[i] == name and places[i] >= tree.blocks[f.body].lo and places[i] < pos { return true }
+          }
+        }
+      }
+      .Test(_, block) => {
+        if body_start(tree, block, pos) {
+          for i in 0..names.len() {
+            if names[i] == name and places[i] >= tree.blocks[block].lo and places[i] < pos { return true }
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+  return false
+}
+
+fn mark_shadowed(tree: ast.Ast, mut amap: Map<str, str>) {
+  var names: [str] = []
+  var places: [i64] = []
+  for t in tree.targets {
+    match t.kind {
+      .One(id) => note_binding(id.name, id.lo, amap, mut names, mut places)
+      _ => {}
+    }
+  }
+  for p in tree.pats {
+    match p.kind {
+      .Bind(id) => note_binding(id.name, id.lo, amap, mut names, mut places)
+      _ => {}
+    }
+  }
+  for s in tree.stmts {
+    match s.kind {
+      .For(first, second, _, _) => {
+        note_binding(first.name, first.lo, amap, mut names, mut places)
+        let other = second.clone() ?? first.clone()
+        note_binding(other.name, other.lo, amap, mut names, mut places)
+      }
+      .Arena(id, _) => note_binding(id.name, id.lo, amap, mut names, mut places)
+      .Try(_, id, _) => note_binding(id.name, id.lo, amap, mut names, mut places)
+      _ => {}
+    }
+  }
+  var shadowed: [i64] = []
+  for e in tree.exprs {
+    match e.kind {
+      .Field(obj, _) => {
+        match tree.exprs[obj].kind {
+          .Name(owner) => {
+            if map_has_str(amap, owner) and bound_before(tree, owner, tree.exprs[obj].lo, names, places) { shadowed.push(obj) }
+          }
+          _ => {}
+        }
+      }
+      _ => {}
+    }
+  }
+  for obj in shadowed { amap.set("!${obj}", "") }
+}
+
+fn module_has(mods: [LoadedModule], prefix: str, name: str) -> bool {
+  var loaded = false
+  for m in mods {
+    if m.prefix != prefix { continue }
+    loaded = true
+    for item in m.ast.items {
+      match item {
+        .Const(n, _, _, _) => {
+          if n.name == name { return true }
+        }
+        .Struct(n, _, _, _) => {
+          if n.name == name { return true }
+        }
+        .Enum(n, _, _) => {
+          if n.name == name { return true }
+        }
+        .Interface(n, _, _) => {
+          if n.name == name { return true }
+        }
+        .Fn(f) => {
+          if f.name.name == name { return true }
+        }
+        .Extern(_) => return true
+        _ => {}
+      }
+    }
+  }
+  return not loaded
+}
+
+fn refuse_unknown_members(mods: [LoadedModule], std_dir: str, mut diags: [lexer.Diag]) {
+  for m in mods {
+    if std_dir != "" and m.path.starts_with(std_dir) { continue }
+    var text = ""
+    for e in m.ast.exprs {
+      match e.kind {
+        .Field(obj, mem) => {
+          match m.ast.exprs[obj].kind {
+            .Name(owner) => {
+              if not map_has_str(m.alias_map, owner) or map_has_str(m.alias_map, "!${obj}") { continue }
+              if module_has(mods, map_get_str(m.alias_map, owner), mem.name) { continue }
+              if text == "" {
+                let raw = fs.read_text(m.path) catch _e { continue }
+                text = strip_bom(raw)
+              }
+              let (line, col) = pos_of(text, line_starts(text), m.ast.exprs[obj].lo)
+              diags.push(lexer.Diag { code: "E0100", lo: 0, hi: 0, msg: "${m.path}:${line}:${col}: E0100: `${owner}` has nothing named `${mem.name}`\n`${owner}` में `${mem.name}` नाम की कोई चीज़ नहीं है" })
+            }
+            _ => {}
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+}
+
+fn load_combined_ast(entry_path: str, mut diags: [lexer.Diag]) -> ast.Ast {
+  var mods: [LoadedModule] = []
+  var visited: [str] = []
+  let std_dir = find_std_dir(entry_path)
+  collect_modules(entry_path, true, parent_dir(entry_path), std_dir, mut mods, mut visited, mut diags)
+  refuse_unknown_members(mods, std_dir, mut diags)
+  var combined = ast.new_ast()
+  for m in mods {
+    var own_types: [str] = []
+    var own_funcs: [str] = []
+    var own_consts: [str] = []
+    for item in m.ast.items {
+      match item {
+        .Struct(n, _, _, _) => own_types.push(n.name)
+        .Enum(n, _, _) => own_types.push(n.name)
+        .Fn(f) => {
+          if f.owner == .None { own_funcs.push(f.name.name) }
+        }
+        .Const(n, _, _, _) => own_consts.push(n.name)
+        _ => {}
+      }
+    }
+    transform_module(m.ast, mut combined, m.prefix, m.alias_map, own_types, own_funcs, own_consts)
+  }
+  return combined
+}
+
+fn cli_mode(args: [str]) -> str {
+  if args.len() == 2 {
+    if args[0] == "--dump-ast" or args[0] == "--check" or args[0] == "--dump-ir" or args[0] == "lock" {
+      return args[0].clone()
+    }
+  }
+  if args.len() == 3 {
+    if args[0] == "--emit-wasm" or args[0] == "--emit-arm64" or args[0] == "--emit-x86_64" or args[0] == "--emit-pe64" {
+      return args[0].clone()
+    }
+  }
+  return ""
+}
+
+fn usage_lines() -> [str] {
+  return [
+    "usage: pranish_m1 --dump-ast <file.pn>",
+    "       pranish_m1 --check <file.pn>",
+    "       pranish_m1 --dump-ir <file.pn>",
+    "       pranish_m1 --emit-arm64 <file.pn> <out>",
+    "       pranish_m1 --emit-x86_64 <file.pn> <out>",
+    "       pranish_m1 --emit-pe64 <file.pn> <out>",
+    "       pranish_m1 --emit-wasm <file.pn> <out>"
+  ]
+}
+
+fn short_lines() -> [str] {
+  return [
+    "short: pranish-self [--std <folder>] check <file.pn>",
+    "       pranish-self [--std <folder>] build <file.pn> [-o <out>]",
+    "       pranish-self [--std <folder>] lock <file.pn>"
+  ]
+}
+
+fn friendly(raw: [str]) -> [str] {
+  var args: [str] = []
+  let skip = if raw.len() >= 2 and raw[0] == "--std" { 2 } else { 0 }
+  for i in skip..raw.len() { args.push(raw[i].clone()) }
+  if args.len() == 2 and args[0] == "check" { return ["--check", args[1].clone()] }
+  if args.len() == 2 and args[0] == "build" { return ["--emit-arm64", args[1].clone(), file_stem(args[1])] }
+  if args.len() == 4 and args[0] == "build" and args[2] == "-o" { return ["--emit-arm64", args[1].clone(), args[3].clone()] }
+  return args
+}
+
+fn main() {
+  let args = friendly(env.args())
+  let mode = cli_mode(args)
+  if mode == "--dump-ast" {
+    let code = run_dump(args[1])
+    process.exit(code)
+  }
+  if mode == "lock" {
+    let code = run_lock(args[1])
+    process.exit(code)
+  }
+  if mode == "--check" {
+    let code = run_check(args[1])
+    process.exit(code)
+  }
+  if mode == "--emit-wasm" {
+    let code = run_emit_wasm(args[1], args[2])
+    process.exit(code)
+  }
+  if mode == "--emit-arm64" {
+    let code = run_emit_arm64(args[1], args[2])
+    process.exit(code)
+  }
+  if mode == "--emit-x86_64" {
+    let code = run_emit_x86_64(args[1], args[2])
+    process.exit(code)
+  }
+  if mode == "--emit-pe64" {
+    let code = run_emit_pe64(args[1], args[2])
+    process.exit(code)
+  }
+  if mode == "--dump-ir" {
+    let code = run_dump_ir(args[1])
+    process.exit(code)
+  }
+  for line in usage_lines() { log.error(line) }
+  for line in short_lines() { log.error(line) }
+  process.exit(2)
+}
+
+test "line col positions" {
+  let src = "fn main() {\n  let x = 1\n}\n"
+  let starts = line_starts(src)
+  let (l1, c1) = pos_of(src, starts, 0)
+  assert l1 == 1 and c1 == 1
+  let (l2, c2) = pos_of(src, starts, 14)
+  assert l2 == 2 and c2 == 3
+}
+
+test "hindi sanskrit and english parse" {
+  let wm = words.build_word_map()
+  var d1: [lexer.Diag] = []
+  var d2: [lexer.Diag] = []
+  var d3: [lexer.Diag] = []
+  let en = "fn add(a: i64, b: i64) -> i64 {\n  return a + b\n}\n"
+  let hi = "फलन add(a: पूर्णांक, b: पूर्णांक) -> पूर्णांक {\n  लौटाओ a + b\n}\n"
+  let sa = "विधि add(a: पूर्णाङ्क, b: पूर्णाङ्क) -> पूर्णाङ्क {\n  प्रतिदेहि a + b\n}\n"
+  let a1 = ast.dump_ast(parser.parse(en, 0, wm, mut d1))
+  let a2 = ast.dump_ast(parser.parse(hi, 0, wm, mut d2))
+  let a3 = ast.dump_ast(parser.parse(sa, 0, wm, mut d3))
+  assert d1.is_empty() and d2.is_empty() and d3.is_empty()
+  assert a1 == a2 and a2 == a3
+}
+
+test "generics interfaces lambdas interpolation sql" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "interface Show {\n  fn show(self) -> str\n}\nstruct Box<T: Show> { pub val: T }\nimpl Show for Box {\n  fn show(self) -> str { return \"v=\${self.val}\" }\n}\nfn f(xs: [i64]) -> i64 {\n  let g = fn(x: i64) => x * 2\n  let q = sql\"select * from t where id = \${xs[0]}\"\n  return match xs[0] {\n    0 => 1\n    _ => g(1)\n  }\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let dumped = ast.dump_ast(tree)
+  assert dumped.contains("(interface priv Show")
+  assert dumped.contains("(impl Show Box")
+  assert dumped.contains("(lambda")
+  assert dumped.contains("(sql")
+  assert dumped.contains("(match")
+}
+
+test "syntax error recovery reports line and col" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let bad = "fn a() {\n  let x\n  let y = 1\n}\nfn b() {\n  return 1\n}\n"
+  let tree = parser.parse(bad, 0, wm, mut ds)
+  assert not ds.is_empty()
+  let starts = line_starts(bad)
+  let (line, _) = pos_of(bad, starts, ds[0].lo)
+  assert line == 2
+  let dumped = ast.dump_ast(tree)
+  assert dumped.contains("fn priv pn _ () b")
+}
+
+test "check accepts scoped typed code" {
+  let src = "struct Pair<A, B> { left: A, right: B }\nfn id<T>(take x: T) -> T { return x }\nfn add(a: i64, b: i64) -> i64 {\n  var n = a\n  n = n + b\n  return n\n}\nfn main() {\n  let p = Pair { left: 1, right: \"a\" }\n  let t: (i64, str) = (p.left, p.right)\n  let g = fn(x: i64) => x + 1\n  let n: i64 = g(t.0)\n  let m = match n {\n    0 => 1\n    x if x > 0 => x\n    _ => 0\n  }\n  let o: i64? = .None\n  if m > 0 and o == .None { }\n  while false { break }\n  var byte_val: u8 = 5\n  unsafe {\n    let p_byte = addr_of(byte_val)\n    ptr_write_u8(p_byte, 9)\n    asm(\"\")\n  }\n  let _z = id(1)\n}\n"
+  assert error_count(check.check_text(src)) == 0
+}
+
+test "duplicate top level function" {
+  let ds = check.check_text("fn a() {}\nfn a() {}\n")
+  assert has_code(ds, "E0106")
+}
+
+test "builtin function name" {
+  let ds = check.check_text("fn print() {}\n")
+  assert has_code(ds, "E0106")
+}
+
+test "let cannot be assigned" {
+  let ds = check.check_text("fn f() {\n  let x = 1\n  if true {\n    var x = 2\n    x = 3\n  }\n  x = 4\n}\n")
+  assert has_code(ds, "E0105")
+}
+
+test "var can be assigned" {
+  let ds = check.check_text("fn f() {\n  var x = 1\n  x = 2\n  x += 3\n}\n")
+  assert error_count(ds) == 0
+}
+
+test "annotated let const return and assign" {
+  let bad_let = check.check_text("fn f() {\n  let x: i64 = \"hi\"\n}\n")
+  assert has_code(bad_let, "E0101")
+  let bad_const = check.check_text("const N: i64 = \"hi\"\n")
+  assert has_code(bad_const, "E0101")
+  let bad_ret = check.check_text("fn f() -> i64 {\n  return \"hi\"\n}\n")
+  assert has_code(bad_ret, "E0101")
+  let bare = check.check_text("fn f() {\n  return 1\n}\n")
+  assert has_code(bare, "E0111")
+  let missing = check.check_text("fn f() -> i64 {\n  return\n}\n")
+  assert has_code(missing, "E0111")
+  let bad_asg = check.check_text("fn f() {\n  var x: i64 = 1\n  x = \"hi\"\n}\n")
+  assert has_code(bad_asg, "E0101")
+}
+
+test "break and continue need a loop" {
+  let b = check.check_text("fn f() {\n  break\n}\n")
+  assert has_code(b, "E0112")
+  let c = check.check_text("fn f() {\n  continue\n}\n")
+  assert has_code(c, "E0112")
+  let ok = check.check_text("fn f() {\n  var i = 0\n  while i < 2 {\n    if i == 0 { continue }\n    break\n  }\n}\n")
+  assert error_count(ok) == 0
+}
+
+test "conditions guards and logic need bool" {
+  let cif = check.check_text("fn f() {\n  if 1 { }\n}\n")
+  assert has_code(cif, "E0101")
+  let cwhile = check.check_text("fn f() {\n  while 1 { }\n}\n")
+  assert has_code(cwhile, "E0101")
+  let cassert = check.check_text("fn f() {\n  assert 1\n}\n")
+  assert has_code(cassert, "E0101")
+  let cguard = check.check_text("fn f(n: i64) -> i64 {\n  return match n {\n    x if 1 => x\n    _ => 0\n  }\n}\n")
+  assert has_code(cguard, "E0101")
+  let cnot = check.check_text("fn f() {\n  let x = not 1\n}\n")
+  assert has_code(cnot, "E0101")
+  let cand = check.check_text("fn f() {\n  let x = 1 and true\n}\n")
+  assert has_code(cand, "E0101")
+  let cor = check.check_text("fn f() {\n  let x = true or 1\n}\n")
+  assert has_code(cor, "E0101")
+  let ok = check.check_text("fn f(b: bool) -> i64 {\n  assert b\n  if b and not false { }\n  return if b { 1 } else { 0 }\n}\n")
+  assert error_count(ok) == 0
+}
+
+test "unknown struct field" {
+  let ds = check.check_text("struct Point { a: i64 }\nfn f() {\n  let p = Point { a: 1, z: 2 }\n}\n")
+  assert has_code(ds, "E0120")
+}
+
+test "unsafe intrinsics stay inside unsafe" {
+  let asm_bad = check.check_text("fn f() {\n  asm(\"\")\n}\n")
+  assert has_code(asm_bad, "E0134")
+  let addr_bad = check.check_text("fn f() {\n  var x = 1\n  let p = addr_of(x)\n}\n")
+  assert has_code(addr_bad, "E0134")
+  let vol_bad = check.check_text("fn f() {\n  let n = volatile_read_u64(1)\n}\n")
+  assert has_code(vol_bad, "E0134")
+  let ptr_bad = check.check_text("fn f() {\n  ptr_write_u8(1, 2)\n}\n")
+  assert has_code(ptr_bad, "E0134")
+  let ok = check.check_text("fn f() {\n  var x: u64 = 1\n  unsafe {\n    let p = addr_of(x)\n    volatile_write_u64(p, 2)\n    let n = volatile_read_u64(p)\n    ptr_write_u64(p, n)\n    let b = ptr_read_u8(p)\n    asm(\"\")\n  }\n}\n")
+  assert error_count(ok) == 0
+}
+
+test "name leaves the block it was made in" {
+  let ds = check.check_text("fn f() {\n  if true {\n    var y = 1\n  }\n  y = 2\n}\n")
+  assert has_code(ds, "E0105")
+}
+
+test "attributes packed align section interrupt no_mangle" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "@packed\nstruct Hdr { a: u8 }\n@align(16)\n@no_mangle\n@interrupt\n@section(\".text\")\nfn isr() {}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let dumped = ast.dump_ast(tree)
+  assert dumped.contains("(attr packed) (struct priv Hdr")
+  assert dumped.contains("(attr align 16) (attr no_mangle) (attr interrupt) (attr section \".text\") (fn priv pn")
+}
+
+test "bundling merges imported modules into one arena" {
+  let dep = "pub struct Pt { pub x: i64 }\npub enum Kind {\n  Zero\n  Num(i64)\n}\npub fn mk(n: i64) -> Pt {\n  return Pt { x: n }\n}\npub fn pick(n: i64) -> i64 {\n  var r = 0\n  let k = Kind.Num(n)\n  match k {\n    .Zero => { r = 1 }\n    .Num(v) => { r = v }\n  }\n  while r < 10 { r += 1 }\n  return r\n}\n"
+  let entry = "import pn_bundle_dep\nfn main() {\n  let p = pn_bundle_dep.mk(5)\n  let q: pn_bundle_dep.Pt = p\n  print(q.x + pn_bundle_dep.pick(1))\n}\n"
+  fs.write_text("/tmp/pn_bundle_dep.pn", dep) catch _e { assert false }
+  fs.write_text("/tmp/pn_bundle_main.pn", entry) catch _e { assert false }
+  var ds: [lexer.Diag] = []
+  let tree = load_combined_ast("/tmp/pn_bundle_main.pn", mut ds)
+  assert error_count(ds) == 0
+  assert not tree.exprs.is_empty()
+  assert not tree.blocks.is_empty()
+  let dumped = ir.dump_ir(ir.optimize_module(ir.lower_program(tree)))
+  assert dumped.contains("pn_bundle_dep__mk")
+  assert dumped.contains("pn_bundle_dep__pick")
+  assert dumped.contains("main")
+}
+
+test "bundling reports a missing module" {
+  fs.write_text("/tmp/pn_bundle_lost.pn", "import pn_bundle_nowhere\nfn main() {}\n") catch _e { assert false }
+  var ds: [lexer.Diag] = []
+  let _tree = load_combined_ast("/tmp/pn_bundle_lost.pn", mut ds)
+  assert has_code(ds, "E0109")
+}
+
+test "cli accepts emit x86_64 with input and output" {
+  assert cli_mode(["--emit-x86_64", "a.pn", "a.out"]) == "--emit-x86_64"
+  assert cli_mode(["--emit-x86_64", "a.pn"]) == ""
+  assert cli_mode(["--emit-x86_64", "a.pn", "a.out", "extra"]) == ""
+}
+
+test "cli accepts emit pe64 with input and output" {
+  assert cli_mode(["--emit-pe64", "a.pn", "a.exe"]) == "--emit-pe64"
+  assert cli_mode(["--emit-pe64", "a.pn"]) == ""
+  assert cli_mode(["--emit-pe64"]) == ""
+}
+
+test "cli accepts emit wasm with input and output" {
+  assert cli_mode(["--emit-wasm", "a.pn", "a.wasm"]) == "--emit-wasm"
+  assert cli_mode(["--emit-wasm", "a.pn"]) == ""
+  assert cli_mode(["a.pn", "--emit-wasm", "a.wasm"]) == ""
+}
+
+test "cli rejects unknown and misspelled flags" {
+  let empty: [str] = []
+  assert cli_mode(empty) == ""
+  assert cli_mode(["--help", "a.pn"]) == ""
+  assert cli_mode(["--emit-x86", "a.pn", "a.out"]) == ""
+  assert cli_mode(["--EMIT-WASM", "a.pn", "a.wasm"]) == ""
+  assert cli_mode(["a.pn", "a.out"]) == ""
+}
+
+test "usage lists every flag the cli accepts" {
+  let text = usage_lines()
+  let flags = ["--dump-ast", "--check", "--dump-ir", "--emit-arm64", "--emit-x86_64", "--emit-pe64", "--emit-wasm"]
+  assert text.len() == flags.len()
+  for i in 0..flags.len() {
+    assert text[i].contains("pranish_m1 ${flags[i]} <file.pn>")
+  }
+}
+
+test "cli emit reports failure for a missing input" {
+  let missing = "/tmp/pn_cli_no_such_input.pn"
+  assert run_emit_x86_64(missing, "/tmp/pn_cli_unused.elf") == 1
+  assert run_emit_pe64(missing, "/tmp/pn_cli_unused.exe") == 1
+  assert run_emit_wasm(missing, "/tmp/pn_cli_unused.wasm") == 1
+}
+
+test "standard modules are bundled with the program" {
+  var ds: [lexer.Diag] = []
+  fs.write_text("/tmp/pn_bundle_std.pn", "import std.sys\nimport std.math\nfn main() {\n  print(sys.from_code(65))\n}\n") catch _e { assert false }
+  let tree = load_combined_ast("/tmp/pn_bundle_std.pn", mut ds)
+  assert error_count(ds) == 0
+  let text = ir.dump_ir(ir.lower_program(tree))
+  assert text.contains("call @sys__from_code(")
+  assert text.contains("fn @sys__bytes_to_str")
+}

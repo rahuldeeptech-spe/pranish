@@ -1,0 +1,5 @@
+const N: i64 = f()
+
+fn f() -> i64 { return 1 }
+
+fn main() { print(N) }

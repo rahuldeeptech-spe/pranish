@@ -1,0 +1,18 @@
+import std.hw
+
+fn main() {
+  let info = hw.info()
+  print(not hw.os().is_empty())
+  print(not hw.arch().is_empty())
+  print(hw.cpu_cores() >= 1)
+  print(hw.ram_mb() >= 0)
+  print(not hw.cpu_brand().is_empty())
+  print(info.cpu_cores >= 1)
+  print(info.os == hw.os() and info.arch == hw.arch())
+  print(info.simd.len() >= 0)
+  let gpu_ok = match hw.gpu_name() {
+    .Some(name) => not name.is_empty()
+    .None => true
+  }
+  print(gpu_ok)
+}

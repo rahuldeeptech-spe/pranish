@@ -1,0 +1,236 @@
+import std.sys
+
+pub enum Resp {
+  Simple(str)
+  Err(str)
+  Int(i64)
+  Bulk(str)
+  Null
+  Arr([Resp])
+}
+
+pub struct DecodeResult {
+  pub value: Resp
+  pub next_offset: i64
+}
+
+fn str_bytes(s: str) -> [u8] {
+  var out: [u8] = []
+  var i: i64 = 0
+  while i < s.byte_len() {
+    out.push(s.byte_at(i))
+    i = i + 1
+  }
+  return out
+}
+
+pub fn encode(v: Resp) -> str {
+  match v {
+    .Simple(s) => return "+${s}\r\n"
+    .Err(s) => return "-${s}\r\n"
+    .Int(n) => return ":${n}\r\n"
+    .Null => return "$-1\r\n"
+    .Bulk(s) => {
+      let n = s.byte_len()
+      return "$${n}\r\n${s}\r\n"
+    }
+    .Arr(items) => {
+      var out = "*${items.len()}\r\n"
+      for it in items {
+        let part = encode(it.clone())
+        out = "${out}${part}"
+      }
+      return out
+    }
+  }
+}
+
+pub fn encode_cmd(args: [str]) -> str {
+  var items: [Resp] = []
+  for a in args {
+    items.push(.Bulk(a))
+  }
+  return encode(.Arr(items))
+}
+
+pub fn cmd_ping() -> str { return encode_cmd(["PING"]) }
+pub fn cmd_get(k: str) -> str { return encode_cmd(["GET", k]) }
+pub fn cmd_set(k: str, v: str) -> str { return encode_cmd(["SET", k, v]) }
+pub fn cmd_del(k: str) -> str { return encode_cmd(["DEL", k]) }
+pub fn cmd_incr(k: str) -> str { return encode_cmd(["INCR", k]) }
+pub fn cmd_hset(k: str, f: str, v: str) -> str { return encode_cmd(["HSET", k, f, v]) }
+pub fn cmd_hget(k: str, f: str) -> str { return encode_cmd(["HGET", k, f]) }
+pub fn cmd_lpush(k: str, v: str) -> str { return encode_cmd(["LPUSH", k, v]) }
+pub fn cmd_rpop(k: str) -> str { return encode_cmd(["RPOP", k]) }
+pub fn cmd_publish(ch: str, msg: str) -> str { return encode_cmd(["PUBLISH", ch, msg]) }
+
+fn find_crlf(bs: [u8], start: i64) -> i64 {
+  var i = start
+  while i + 1 < bs.len() {
+    if bs[i] == 13 and bs[i + 1] == 10 { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+fn slice_str(bs: [u8], start: i64, end_pos: i64) -> str {
+  var sub: [u8] = []
+  var i = start
+  while i < end_pos and i < bs.len() {
+    sub.push(bs[i])
+    i = i + 1
+  }
+  return sys.bytes_to_str(sub) ?? ""
+}
+
+fn parse_i64(s: str) -> i64 {
+  let bs = str_bytes(s)
+  var neg = false
+  var i: i64 = 0
+  if bs.len() > 0 and bs[0] == 45 {
+    neg = true
+    i = 1
+  }
+  var acc: i64 = 0
+  while i < bs.len() {
+    let c = bs[i] as i64
+    if c >= 48 and c <= 57 {
+      acc = acc * 10 + (c - 48)
+    }
+    i = i + 1
+  }
+  if neg { return 0 - acc }
+  return acc
+}
+
+pub fn decode_at(raw: str, offset: i64) -> DecodeResult fails ParseError {
+  let bs = str_bytes(raw)
+  if offset < 0 or offset >= bs.len() { fail .Invalid("empty resp buffer") }
+  let tag = bs[offset]
+  let nl = find_crlf(bs, offset + 1)
+  if nl < 0 { fail .Invalid("missing crlf") }
+  let line = slice_str(bs, offset + 1, nl)
+  if tag == 43 {
+    return DecodeResult { value: .Simple(line), next_offset: nl + 2 }
+  }
+  if tag == 45 {
+    return DecodeResult { value: .Err(line), next_offset: nl + 2 }
+  }
+  if tag == 58 {
+    return DecodeResult { value: .Int(parse_i64(line)), next_offset: nl + 2 }
+  }
+  if tag == 36 {
+    let n = parse_i64(line)
+    if n < 0 {
+      return DecodeResult { value: .Null, next_offset: nl + 2 }
+    }
+    if n > bs.len() { fail .Invalid("bulk string too large") }
+    let body_start = nl + 2
+    let body_end = body_start + n
+    if body_end + 2 > bs.len() { fail .Invalid("truncated bulk string") }
+    let val = slice_str(bs, body_start, body_end)
+    return DecodeResult { value: .Bulk(val), next_offset: body_end + 2 }
+  }
+  if tag == 42 {
+    let count = parse_i64(line)
+    if count < 0 {
+      return DecodeResult { value: .Null, next_offset: nl + 2 }
+    }
+    if count > 100000 { fail .Invalid("array too large") }
+    var pos = nl + 2
+    var items: [Resp] = []
+    var k: i64 = 0
+    while k < count {
+      let before = pos
+      let sub = decode_at(raw, pos)?
+      items.push(sub.value.clone())
+      pos = sub.next_offset
+      if pos <= before { fail .Invalid("no progress in array decode") }
+      k = k + 1
+    }
+    return DecodeResult { value: .Arr(items), next_offset: pos }
+  }
+  fail .Invalid("unknown resp prefix")
+}
+
+pub fn decode(raw: str) -> Resp fails ParseError {
+  let r = decode_at(raw, 0)?
+  return r.value.clone()
+}
+
+pub fn decode_all(raw: str) -> [Resp] fails ParseError {
+  var out: [Resp] = []
+  let bs = str_bytes(raw)
+  var pos: i64 = 0
+  while pos < bs.len() {
+    let r = decode_at(raw, pos)?
+    out.push(r.value.clone())
+    if r.next_offset <= pos { break }
+    pos = r.next_offset
+  }
+  return out
+}
+
+pub fn as_int(v: Resp) -> i64 {
+  match v {
+    .Int(n) => return n
+    .Bulk(s) => return parse_i64(s)
+    .Simple(s) => return parse_i64(s)
+    _ => return 0
+  }
+}
+
+pub fn is_null(v: Resp) -> bool {
+  match v {
+    .Null => return true
+    _ => return false
+  }
+}
+
+pub fn as_str(v: Resp) -> str {
+  match v {
+    .Simple(s) => return s
+    .Bulk(s) => return s
+    .Err(s) => return "ERR:${s}"
+    .Int(n) => return "${n}"
+    .Null => return "<nil>"
+    .Arr(a) => return "Arr(${a.len()})"
+  }
+}
+
+pub fn execute_local(cmd_raw: str, mut store: Map<str, str>) -> str {
+  let parsed = decode(cmd_raw) catch _e { return encode(.Err("ERR parse")) }
+  match parsed {
+    .Arr(items) => {
+      if items.len() == 0 { return encode(.Err("ERR empty")) }
+      let op = as_str(items[0].clone())
+      if op == "PING" { return encode(.Simple("PONG")) }
+      if op == "SET" and items.len() >= 3 {
+        store.set(as_str(items[1].clone()), as_str(items[2].clone()))
+        return encode(.Simple("OK"))
+      }
+      if op == "GET" and items.len() >= 2 {
+        let k = as_str(items[1].clone())
+        if store.has(k) { return encode(.Bulk(store.get(k) ?? "")) }
+        return encode(.Null)
+      }
+      if op == "INCR" and items.len() >= 2 {
+        let k = as_str(items[1].clone())
+        let cur = if store.has(k) { parse_i64(store.get(k) ?? "0") } else { 0 }
+        let nxt = cur + 1
+        store.set(k, "${nxt}")
+        return encode(.Int(nxt))
+      }
+      if op == "DEL" and items.len() >= 2 {
+        let k = as_str(items[1].clone())
+        if store.has(k) {
+          store.remove(k)
+          return encode(.Int(1))
+        }
+        return encode(.Int(0))
+      }
+      return encode(.Err("ERR unknown command"))
+    }
+    _ => return encode(.Err("ERR expected array"))
+  }
+}

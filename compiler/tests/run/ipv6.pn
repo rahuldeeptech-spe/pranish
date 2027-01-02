@@ -1,0 +1,64 @@
+import std.net
+
+fn unique(items: [str]) -> bool {
+  for i in 0..items.len() {
+    for j in i + 1..items.len() {
+      if items[i] == items[j] { return false }
+    }
+  }
+  return true
+}
+
+fn check_resolve() fails IoError {
+  let r6 = net.resolve("::1")?
+  let r_br = net.resolve("[::1]")?
+  let r_loc = net.resolve("localhost")?
+  print(r6.contains("::1"), unique(r6))
+  print(r_br.contains("::1"), unique(r_br))
+  print(r_loc.len() > 0, unique(r_loc))
+}
+
+fn check_tcp() fails IoError {
+  let server = net.listen("::1", 0)?
+  let client = net.connect("::1", server.port)?
+  let peer = server.accept()?
+  client.send_line("hello v6")?
+  print(peer.receive_line()? ?? "-")
+  peer.send_line("reply v6")?
+  print(client.receive_line()? ?? "-")
+  client.close()
+  peer.close()
+  server.close()
+
+  let s2 = net.listen("[::1]", 0)?
+  let c2 = net.connect("[::1]", s2.port)?
+  let p2 = s2.accept()?
+  c2.send_line("bracketed")?
+  print(p2.receive_line()? ?? "-")
+  c2.close()
+  p2.close()
+  s2.close()
+
+  let wild = net.listen("::", 0)?
+  print(wild.port > 0)
+  wild.close()
+}
+
+fn check_udp() fails IoError {
+  let a = net.udp("::1", 0)?
+  let b = net.udp("[::1]", 0)?
+  a.send("::1", b.port, "ping6")?
+  let got = b.receive(2000)? ?? net.Packet { text: "-", host: "-", port: 0 }
+  print(got.text, got.host, got.port == a.port)
+  b.send(got.host, got.port, "pong6")?
+  let back = a.receive(2000)? ?? net.Packet { text: "-", host: "-", port: 0 }
+  print(back.text)
+  a.close()
+  b.close()
+}
+
+fn main() fails IoError {
+  check_resolve()?
+  check_tcp()?
+  check_udp()?
+}

@@ -1,0 +1,7 @@
+fn main() {
+  let m = Mutex.new(0)
+  m.with(fn(mut n) => {
+    n += 1
+    return
+  })
+}

@@ -1,0 +1,93 @@
+import std.ws
+
+fn main() {
+  let n1 = "dGhlIHNhbXBs"
+  let n2 = "ZSBub25jZQ=="
+  let e1 = "s3pPLMBiTxaQ9k"
+  let e2 = "YGzzhZRbK+xOo="
+  let acc = ws.accept_key("${n1}${n2}")
+  print(acc == "${e1}${e2}")
+
+  let req = ws.build_client_handshake("localhost:8080", "/chat", "${n1}${n2}")
+  let got_key = ws.parse_handshake_key(req)
+  print(got_key == "${n1}${n2}")
+  let resp = ws.build_server_handshake(got_key)
+  print(resp.contains("101 Switching Protocols"))
+  print(resp.contains("${e1}${e2}"))
+
+  let mask: [u8] = [0x37, 0xFA, 0x21, 0x3D]
+  let f1 = ws.encode_text("Namaste Pranish!", true, mask)
+  let d1 = ws.decode_frame(f1)
+  print(d1.ok)
+  print(d1.frame.fin)
+  print(d1.frame.opcode == ws.OP_TEXT)
+  print(d1.frame.masked)
+  print(ws.payload_text(d1.frame) == "Namaste Pranish!")
+
+  var big: [u8] = []
+  var i: i64 = 0
+  while i < 300 {
+    big.push(u8.from(i % 251) ?? 0)
+    i = i + 1
+  }
+  let f2 = ws.encode_binary(big, true, mask)
+  let d2 = ws.decode_frame(f2)
+  var big_ok = d2.ok and d2.frame.opcode == ws.OP_BINARY and d2.frame.payload.len() == 300
+  i = 0
+  while i < 300 {
+    if d2.frame.payload[i] != big[i] { big_ok = false }
+    i = i + 1
+  }
+  print(big_ok)
+
+  let ping = ws.encode_ping(ws.str_to_bytes("hi"))
+  let dp = ws.decode_frame(ping)
+  print(dp.ok and dp.frame.opcode == ws.OP_PING and ws.payload_text(dp.frame) == "hi")
+
+  let cls = ws.encode_close(1000, "bye")
+  let dc = ws.decode_frame(cls)
+  print(dc.ok and dc.frame.opcode == ws.OP_CLOSE and dc.frame.payload.len() == 5)
+
+  let trunc: [u8] = [0x81, 0x05, 0x41]
+  let dt = ws.decode_frame(trunc)
+  print(not dt.ok)
+
+  let listener = ws.tcp_listen("127.0.0.1", 0)
+  let port = ws.tcp_local_port(listener)
+  var live_ok = false
+  if listener >= 0 and port > 0 {
+    scope {
+      let srv = spawn {
+        let cfd = ws.tcp_accept(listener)
+        if cfd >= 0 {
+          let raw_req = ws.tcp_recv_text(cfd, 1024)
+          let ck = ws.parse_handshake_key(raw_req)
+          let _s1 = ws.tcp_send_text(cfd, ws.build_server_handshake(ck))
+          let frame_bytes = ws.tcp_recv_bytes(cfd, 1024)
+          let dec = ws.decode_frame(frame_bytes)
+          let reply_msg = "echo:${ws.payload_text(dec.frame)}"
+          let empty_m: [u8] = []
+          let _s2 = ws.tcp_send_bytes(cfd, ws.encode_text(reply_msg, false, empty_m))
+          ws.tcp_close(cfd)
+        }
+      }
+      let cli = ws.tcp_connect("127.0.0.1", port, 3000)
+      if cli >= 0 {
+        let _c1 = ws.tcp_send_text(cli, ws.build_client_handshake("127.0.0.1", "/ws", "${n1}${n2}"))
+        let hs = ws.tcp_recv_text(cli, 1024)
+        if hs.contains("101 Switching Protocols") {
+          let _c2 = ws.tcp_send_bytes(cli, ws.encode_text("hello-ws", true, mask))
+          let rbytes = ws.tcp_recv_bytes(cli, 1024)
+          let rdec = ws.decode_frame(rbytes)
+          if rdec.ok and ws.payload_text(rdec.frame) == "echo:hello-ws" {
+            live_ok = true
+          }
+        }
+        ws.tcp_close(cli)
+      }
+      srv.wait()
+    }
+    ws.tcp_close(listener)
+  }
+  print(live_ok)
+}

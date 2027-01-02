@@ -1,0 +1,342 @@
+import std.sys
+
+const MAX_DEPTH: i64 = 200
+
+pub enum Json {
+  Null
+  Bool(bool)
+  Number(f64)
+  Text(str)
+  List([Json])
+  Object(Map<str, Json>)
+}
+
+pub enum JsonError {
+  Invalid(str, i64)
+}
+
+struct Reader {
+  text: str
+  at: i64
+  depth: i64
+}
+
+pub fn parse(text: str) -> Json fails JsonError {
+  var r = Reader { text: text, at: 0, depth: 0 }
+  r.space()
+  let v = r.value()?
+  r.space()
+  if r.at < text.byte_len() {
+    fail .Invalid("extra text after the value", r.at)
+  }
+  return v
+}
+
+pub fn quote(text: str) -> str {
+  return sys.quote(text)
+}
+
+pub fn stringify(v: Json) -> str {
+  return v.to_text()
+}
+
+pub fn parse_or(text: str, fallback: Json) -> Json {
+  let v = parse(text) catch _e { return fallback.clone() }
+  return v
+}
+
+impl Reader {
+  fn peek(self) -> u8 {
+    if self.at >= self.text.byte_len() { return 0 }
+    return self.text.byte_at(self.at)
+  }
+
+  fn space(mut self) {
+    while true {
+      match self.peek() {
+        32 | 9 | 10 | 13 => { self.at += 1 }
+        _ => return
+      }
+    }
+  }
+
+  fn word(mut self, w: str, take v: Json) -> Json fails JsonError {
+    let end = self.at + w.byte_len()
+    for i in 0..w.byte_len() {
+      if self.at + i >= self.text.byte_len() or self.text.byte_at(self.at + i) != w.byte_at(i) {
+        fail .Invalid("unknown word", self.at)
+      }
+    }
+    self.at = end
+    return v
+  }
+
+  fn value(mut self) -> Json fails JsonError {
+    match self.peek() {
+      123 => return self.object()?
+      91 => return self.list()?
+      34 => return .Text(self.string()?)
+      116 => return self.word("true", .Bool(true))?
+      102 => return self.word("false", .Bool(false))?
+      110 => return self.word("null", .Null)?
+      _ => return .Number(self.number()?)
+    }
+  }
+
+  fn digits(mut self) -> i64 {
+    let start = self.at
+    while self.peek() >= 48 and self.peek() <= 57 {
+      self.at += 1
+    }
+    return self.at - start
+  }
+
+  fn number(mut self) -> f64 fails JsonError {
+    let start = self.at
+    if self.peek() == 45 { self.at += 1 }
+    let zero = self.peek() == 48
+    let n = self.digits()
+    var good = n > 0 and (n == 1 or not zero)
+    if self.peek() == 46 {
+      self.at += 1
+      good = self.digits() > 0 and good
+    }
+    if self.peek() == 101 or self.peek() == 69 {
+      self.at += 1
+      if self.peek() == 43 or self.peek() == 45 { self.at += 1 }
+      good = self.digits() > 0 and good
+    }
+    if not good {
+      fail .Invalid("expected a value", start)
+    }
+    let v = f64.parse(self.text.slice(start, self.at)) catch _e {
+      fail .Invalid("this number is too large", start)
+    }
+    return v
+  }
+
+  fn hex(mut self) -> i64 fails JsonError {
+    var n = 0
+    for _i in 0..4 {
+      let c = self.peek() as i64
+      let d = match c {
+        _ if c >= 48 and c <= 57 => c - 48
+        _ if c >= 65 and c <= 70 => c - 55
+        _ if c >= 97 and c <= 102 => c - 87
+        _ => { fail .Invalid("expected four hex digits after \\u", self.at) }
+      }
+      n = n * 16 + d
+      self.at += 1
+    }
+    return n
+  }
+
+  fn string(mut self) -> str fails JsonError {
+    self.at += 1
+    var out = ""
+    var start = self.at
+    while true {
+      if self.at >= self.text.byte_len() {
+        fail .Invalid("the text has no closing quote", start - 1)
+      }
+      let c = self.text.byte_at(self.at)
+      if c < 32 {
+        fail .Invalid("a control character must be written as an escape", self.at)
+      }
+      if c != 34 and c != 92 {
+        self.at += 1
+        continue
+      }
+      let part = self.text.slice(start, self.at)
+      self.at += 1
+      if c == 34 {
+        return "${out}${part}"
+      }
+      let e = self.peek()
+      self.at += 1
+      let extra = match e {
+        34 => "\""
+        92 => "\\"
+        47 => "/"
+        98 => sys.from_code(8)
+        102 => sys.from_code(12)
+        110 => "\n"
+        114 => "\r"
+        116 => "\t"
+        117 => self.unicode()?
+        _ => { fail .Invalid("unknown escape", self.at - 2) }
+      }
+      out = "${out}${part}${extra}"
+      start = self.at
+    }
+  }
+
+  fn unicode(mut self) -> str fails JsonError {
+    let a = self.hex()?
+    if a < 0xD800 or a > 0xDFFF {
+      return sys.from_code(a)
+    }
+    if a > 0xDBFF or self.peek() != 92 {
+      fail .Invalid("half of a character pair", self.at)
+    }
+    self.at += 1
+    if self.peek() != 117 {
+      fail .Invalid("half of a character pair", self.at)
+    }
+    self.at += 1
+    let b = self.hex()?
+    if b < 0xDC00 or b > 0xDFFF {
+      fail .Invalid("half of a character pair", self.at)
+    }
+    return sys.from_code(0x10000 + (a - 0xD800) * 1024 + (b - 0xDC00))
+  }
+
+  fn enter(mut self) fails JsonError {
+    self.depth += 1
+    if self.depth > MAX_DEPTH {
+      fail .Invalid("nested too deeply", self.at)
+    }
+    self.at += 1
+    self.space()
+  }
+
+  fn more(mut self, close: u8) -> bool fails JsonError {
+    self.space()
+    let c = self.peek()
+    if c != 44 and c != close {
+      fail .Invalid("expected a comma or a closing bracket", self.at)
+    }
+    self.at += 1
+    self.space()
+    return c == 44
+  }
+
+  fn list(mut self) -> Json fails JsonError {
+    var items: [Json] = []
+    self.enter()?
+    if self.peek() == 93 {
+      self.at += 1
+    } else {
+      while true {
+        items.push(self.value()?)
+        if not self.more(93)? { break }
+      }
+    }
+    self.depth -= 1
+    return .List(items)
+  }
+
+  fn object(mut self) -> Json fails JsonError {
+    var items: Map<str, Json> = Map.new()
+    self.enter()?
+    if self.peek() == 125 {
+      self.at += 1
+    } else {
+      while true {
+        if self.peek() != 34 {
+          fail .Invalid("a name in quotes is needed here", self.at)
+        }
+        let name = self.string()?
+        self.space()
+        if self.peek() != 58 {
+          fail .Invalid("expected `:`", self.at)
+        }
+        self.at += 1
+        self.space()
+        items.set(name, self.value()?)
+        if not self.more(125)? { break }
+      }
+    }
+    self.depth -= 1
+    return .Object(items)
+  }
+}
+
+impl Json {
+  pub fn to_text(self) -> str {
+    match self {
+      .Null => return "null"
+      .Bool(b) => return "${b}"
+      .Number(n) => {
+        if n - n != 0.0 { return "null" }
+        let whole = i64.from(n) catch _e { return "${n}" }
+        return "${whole}"
+      }
+      .Text(s) => return sys.quote(s)
+      .List(items) => {
+        var parts: [str] = []
+        for x in items { parts.push(x.to_text()) }
+        let all = parts.join(",")
+        return "[${all}]"
+      }
+      .Object(items) => {
+        var parts: [str] = []
+        for k in items.keys() {
+          parts.push("${sys.quote(k)}:${items[k].to_text()}")
+        }
+        let all = parts.join(",")
+        return "{${all}}"
+      }
+    }
+  }
+
+  pub fn field(self, name: str) -> Json? {
+    match self {
+      .Object(items) => {
+        if items.has(name) { return items[name].clone() }
+        return .None
+      }
+      _ => return .None
+    }
+  }
+
+  pub fn text(self) -> str? {
+    match self {
+      .Text(s) => return s
+      _ => return .None
+    }
+  }
+
+  pub fn number(self) -> f64? {
+    match self {
+      .Number(n) => return n
+      _ => return .None
+    }
+  }
+
+  pub fn bool(self) -> bool? {
+    match self {
+      .Bool(b) => return b
+      _ => return .None
+    }
+  }
+
+  pub fn items(self) -> [Json] {
+    match self {
+      .List(items) => return items.clone()
+      _ => return []
+    }
+  }
+
+  pub fn len(self) -> i64 {
+    match self {
+      .List(items) => return items.len()
+      .Object(items) => return items.len()
+      _ => return 0
+    }
+  }
+
+  pub fn keys(self) -> [str] {
+    match self {
+      .Object(items) => return items.keys()
+      _ => return []
+    }
+  }
+
+  pub fn has(self, name: str) -> bool {
+    match self {
+      .Object(items) => return items.has(name)
+      _ => return false
+    }
+  }
+}

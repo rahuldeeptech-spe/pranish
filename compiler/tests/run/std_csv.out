@@ -1,0 +1,22 @@
+[]
+[[""]]
+[[""]]
+[["a", "b"]]
+[["a", "b"]]
+[["a", "b"], ["c", "d"]]
+[["a"], ["b"]]
+[["a", "", "b"]]
+[["", ""]]
+[[" a", " b"]]
+[["a,b", "c"]]
+[["say \"hi\""]]
+[["a\nb", "c"]]
+[["नमस्ते"]]
+[[""]]
+[["\""]]
+[["a"], [""], ["b"]]
+bad Invalid("a quoted field was not closed")
+bad Invalid("text after a closing quote")
+bad Invalid("a quote must wrap a whole field")
+[["a", "b"], ["नमस्ते", "x,y"], ["say \"hi\""]]
+[""] ["\n"] ["\n"] ["\"a,b\",\"c\nd\"\n"] ["\"a\rb\"\n"]

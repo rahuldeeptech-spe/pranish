@@ -1,0 +1,59 @@
+extern "C" {
+  header "board.h"
+  fn uart_put(c: i64)
+}
+
+struct Count {
+  primes: i64
+  sum: i64
+}
+
+fn say(text: str) {
+  for i in 0..text.byte_len() {
+    let b = text.byte_at(i) as i64
+    unsafe {
+      uart_put(b)
+    }
+  }
+}
+
+fn number(n: i64) {
+  if n >= 10 {
+    number(n / 10)
+  }
+  unsafe {
+    uart_put(48 + n % 10)
+  }
+}
+
+fn is_prime(n: i64) -> bool {
+  var d = 2
+  while d * d <= n {
+    if n % d == 0 {
+      return false
+    }
+    d += 1
+  }
+  return n > 1
+}
+
+fn count(limit: i64) -> Count {
+  var found = Count { primes: 0, sum: 0 }
+  for n in 2..limit {
+    if is_prime(n) {
+      found.primes += 1
+      found.sum += n
+    }
+  }
+  return found
+}
+
+fn main() {
+  say("Pranish kernel\n")
+  let found = count(1000)
+  say("primes below 1000: ")
+  number(found.primes)
+  say("\nsum: ")
+  number(found.sum)
+  say("\nनमस्ते\n")
+}

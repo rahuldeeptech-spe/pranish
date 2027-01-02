@@ -1,0 +1,199 @@
+{
+  "name": "pranish",
+  "displayName": "Pranish (.pn)",
+  "description": "Colours, live errors, completion, hover, go to definition, rename, quick fixes, run, test and debug for Pranish (.pn). Type in English, write in English, Hindi or Sanskrit",
+  "version": "0.5.1",
+  "publisher": "pranish",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "configurationDefaults": {
+      "[pranish]": {
+        "files.autoSave": "afterDelay",
+        "files.autoSaveDelay": 1000
+      }
+    },
+    "languages": [
+      {
+        "id": "pranish",
+        "aliases": [
+          "Pranish"
+        ],
+        "extensions": [
+          ".pn"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "pranish",
+        "scopeName": "source.pranish",
+        "path": "./syntaxes/pranish.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Pranish",
+      "properties": {
+        "pranish.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Where the pranish program is. Empty: ~/.cargo/bin, then PATH"
+        },
+        "pranish.output": {
+          "type": "string",
+          "enum": [
+            "terminal",
+            "box"
+          ],
+          "enumDescriptions": [
+            "In the terminal at the bottom, where the program can also read what you type",
+            "In a box of its own called Pranish Output"
+          ],
+          "default": "terminal",
+          "description": "Where a program that you run shows its output"
+        },
+        "pranish.messages": {
+          "type": "string",
+          "enum": [
+            "en",
+            "hi"
+          ],
+          "default": "en",
+          "description": "Language of error messages"
+        },
+        "pranish.words": {
+          "type": "string",
+          "enum": [
+            "en",
+            "hi",
+            "sa"
+          ],
+          "enumDescriptions": [
+            "English",
+            "हिन्दी",
+            "संस्कृत"
+          ],
+          "default": "en",
+          "description": "Language of the words in your code. You type in English and each word changes as you finish it"
+        },
+        "pranish.lldbDap": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Where the lldb-dap program is. Empty: the Xcode tools on a Mac, else PATH"
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "pranish.run",
+        "title": "Run this file",
+        "category": "Pranish",
+        "icon": "$(play)"
+      },
+      {
+        "command": "pranish.test",
+        "title": "Test this file",
+        "category": "Pranish"
+      },
+      {
+        "command": "pranish.stop",
+        "title": "Stop the program in the output box",
+        "category": "Pranish"
+      },
+      {
+        "command": "pranish.words",
+        "title": "Choose the language of the code (English, हिन्दी, संस्कृत)",
+        "category": "Pranish"
+      },
+      {
+        "command": "pranish.debug",
+        "title": "Debug this file",
+        "category": "Pranish",
+        "icon": "$(debug-alt)"
+      }
+    ],
+    "menus": {
+      "editor/title/run": [
+        {
+          "command": "pranish.run",
+          "when": "resourceLangId == pranish"
+        },
+        {
+          "command": "pranish.test",
+          "when": "resourceLangId == pranish"
+        },
+        {
+          "command": "pranish.debug",
+          "when": "resourceLangId == pranish"
+        }
+      ]
+    },
+    "breakpoints": [
+      {
+        "language": "pranish"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "pranish",
+        "label": "Pranish",
+        "languages": [
+          "pranish"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "properties": {
+              "source": {
+                "type": "string",
+                "description": "The .pn file to run"
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "What the program is given"
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "default": false
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "pranish",
+            "request": "launch",
+            "name": "Debug this file",
+            "source": "${file}"
+          }
+        ]
+      }
+    ]
+  },
+  "license": "MIT OR Apache-2.0",
+  "main": "./extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Running programs needs a trusted folder",
+      "restrictedConfigurations": [
+        "pranish.path",
+        "pranish.lldbDap"
+      ]
+    }
+  },
+  "activationEvents": [
+    "onLanguage:pranish",
+    "onDebugResolve:pranish",
+    "onDebugInitialConfigurations"
+  ]
+}

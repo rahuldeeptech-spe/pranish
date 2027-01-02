@@ -1,0 +1,27 @@
+fn primes_below(n: i64) -> [i64] {
+  var is_prime: [bool] = []
+  for _ in 0..n {
+    is_prime.push(true)
+  }
+  var found: [i64] = []
+  for i in 2..n {
+    if is_prime[i] {
+      found.push(i)
+      var k = i * i
+      while k < n {
+        is_prime[k] = false
+        k += i
+      }
+    }
+  }
+  return found
+}
+
+fn main() {
+  let p = primes_below(5_000_000)
+  print("${p.len()} primes, the last is ${p[p.len() - 1]}")
+}
+
+test "small primes" {
+  assert primes_below(20) == [2, 3, 5, 7, 11, 13, 17, 19]
+}

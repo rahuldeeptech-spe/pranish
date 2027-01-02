@@ -1,0 +1,24 @@
+type Marks = [i64]
+type Name = str
+type Table = Map<Name, Marks>
+
+struct Room {
+  pupils: Table
+}
+
+fn best(m: Marks) -> i64 {
+  var top = 0
+  for v in m {
+    if v > top { top = v }
+  }
+  return top
+}
+
+fn main() {
+  var pupils: Table = Map.new()
+  pupils.set("asha", [81, 94])
+  let room = Room { pupils: pupils }
+  if room.pupils.has("asha") { print("${best(room.pupils["asha"])}") }
+  let type = 5
+  print("${type}")
+}

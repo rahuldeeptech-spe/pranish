@@ -1,0 +1,191 @@
+import std.async_io
+
+fn spsc_prod(q: async_io.SpscQueue, n: u64) {
+  var i: u64 = 1
+  while i <= n {
+    while not q.try_push(i) {}
+    i += 1
+  }
+}
+
+fn spsc_cons(q: async_io.SpscQueue, n: u64) -> u64 {
+  var got: u64 = 0
+  var sum: u64 = 0
+  while got < n {
+    match q.try_pop() {
+      .Some(v) => {
+        sum += v
+        got += 1
+      }
+      .None => {}
+    }
+  }
+  return sum
+}
+
+fn mpsc_prod(q: async_io.MpscQueue, start: u64, n: u64) {
+  var i: u64 = 0
+  while i < n {
+    while not q.try_push(start + i) {}
+    i += 1
+  }
+}
+
+fn mpsc_cons(q: async_io.MpscQueue, n: u64) -> u64 {
+  var got: u64 = 0
+  var sum: u64 = 0
+  while got < n {
+    match q.try_pop() {
+      .Some(v) => {
+        sum += v
+        got += 1
+      }
+      .None => {}
+    }
+  }
+  return sum
+}
+
+fn spsc_basic() {
+  let q = async_io.SpscQueue.new(3)
+  assert q.capacity() == 4
+  assert q.is_empty()
+  assert not q.is_full()
+  assert q.len() == 0
+  assert q.try_push(1)
+  assert q.try_push(2)
+  assert q.try_push(3)
+  assert q.try_push(4)
+  assert not q.try_push(5)
+  assert q.is_full()
+  assert q.len() == 4
+  assert q.try_pop() == .Some(1)
+  assert q.try_push(5)
+  assert q.try_pop() == .Some(2)
+  assert q.try_pop() == .Some(3)
+  assert q.try_pop() == .Some(4)
+  assert q.try_pop() == .Some(5)
+  assert q.try_pop() == .None
+  assert q.is_empty()
+  var i: u64 = 1
+  var sum: u64 = 0
+  while i <= 20 {
+    while not q.try_push(i) {
+      match q.try_pop() {
+        .Some(v) => { sum += v }
+        .None => {}
+      }
+    }
+    i += 1
+  }
+  while true {
+    match q.try_pop() {
+      .Some(v) => { sum += v }
+      .None => { break }
+    }
+  }
+  assert sum == 210
+  assert q.len() == 0
+  assert q.is_empty()
+  assert not q.is_full()
+  print("spsc", q.capacity(), sum, q.len(), q.is_empty(), q.is_full())
+  q.free()
+}
+
+fn mpsc_basic() {
+  let q = async_io.MpscQueue.new(3)
+  assert q.capacity() == 4
+  assert q.try_push(1)
+  assert q.try_push(2)
+  assert q.try_push(3)
+  assert q.try_push(4)
+  assert not q.try_push(5)
+  assert q.is_full()
+  assert q.len() == 4
+  var d: u64 = 1
+  while d <= 4 {
+    match q.try_pop() {
+      .Some(v) => { assert v == d }
+      .None => { assert false }
+    }
+    d += 1
+  }
+  assert q.is_empty()
+  var i: u64 = 1
+  var sum: u64 = 0
+  while i <= 30 {
+    while not q.try_push(i) {
+      match q.try_pop() {
+        .Some(v) => { sum += v }
+        .None => {}
+      }
+    }
+    i += 1
+  }
+  while true {
+    match q.try_pop() {
+      .Some(v) => { sum += v }
+      .None => { break }
+    }
+  }
+  assert sum == 465
+  assert q.is_empty()
+  print("mpsc", q.capacity(), sum, q.is_empty())
+  q.free()
+}
+
+fn ev_basic() {
+  let lp = async_io.EventLoop.new()
+  let pipe = async_io.pipe_pair()
+  assert pipe.len() == 2
+  let rd = pipe[0]
+  let wr = pipe[1]
+  assert rd >= 0
+  assert wr >= 0
+  let added = lp.register_read(rd, 7)
+  let quiet = lp.poll(10)
+  assert quiet.len() == 0
+  let wrote = async_io.fd_write_u8(wr, 42)
+  let woke = lp.poll(100)
+  assert woke.len() == 1
+  let tag = woke[0].tag
+  let events = woke[0].events
+  assert tag == 7
+  assert events == async_io.EV_READ
+  let byte = async_io.fd_read_u8(rd)
+  assert byte == 42
+  let removed = lp.unregister(rd)
+  lp.close()
+  print("ev", added, quiet.len(), woke.len(), wrote, tag, events, byte, removed)
+}
+
+fn main() {
+  spsc_basic()
+  mpsc_basic()
+  let sq = async_io.SpscQueue.new(64)
+  var ssum: u64 = 0
+  scope {
+    spawn spsc_prod(sq, 1000)
+    let done = spawn spsc_cons(sq, 1000)
+    ssum = done.wait()
+  }
+  assert ssum == 500500
+  assert sq.is_empty()
+  print("spsc-threads", ssum, sq.is_empty())
+  sq.free()
+  let mq = async_io.MpscQueue.new(64)
+  var msum: u64 = 0
+  scope {
+    spawn mpsc_prod(mq, 1, 250)
+    spawn mpsc_prod(mq, 251, 250)
+    spawn mpsc_prod(mq, 501, 250)
+    spawn mpsc_prod(mq, 751, 250)
+    let done = spawn mpsc_cons(mq, 1000)
+    msum = done.wait()
+  }
+  assert msum == 500500
+  assert mq.is_empty()
+  print("mpsc-threads", msum, mq.is_empty())
+  mq.free()
+  ev_basic()
+}

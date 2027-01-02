@@ -1,0 +1,8 @@
+fn main() {
+  let a = Shared.new(1)
+  let b = a.clone()
+  a.with(fn(mut v) => {
+    v += 1
+    b.set(9)
+  })
+}

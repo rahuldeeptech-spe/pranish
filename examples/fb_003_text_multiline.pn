@@ -1,0 +1,29 @@
+fn card(name: str) -> str {
+  return """
+    Hello, "${name}"!
+      Welcome.
+    """
+}
+
+fn escaped(name: str) -> str {
+  return "line1\nline2\t\"${name}\"\\$end"
+}
+
+fn ratio(n: i64, d: i64) -> str {
+  let whole = n / d
+  let rest = n % d
+  return "${whole}.${rest}"
+}
+
+fn main() {
+  let text = card("Asha")
+  print(text.len(), text.contains("Welcome"))
+  print(escaped("Ravi"), ratio(12, 5))
+  print("value=${2 * (3 + 4)}", "pair=${1 + 2},${5 - 3}")
+}
+
+test "multiline text and escapes" {
+  assert card("A") == "Hello, \"A\"!\n  Welcome.\n"
+  assert escaped("R") == "line1\nline2\t\"R\"\\$end"
+  assert ratio(12, 5) == "2.2"
+}

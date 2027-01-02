@@ -1,0 +1,56 @@
+import std.math
+import std.vector
+
+fn c2(x: f64) -> str {
+  if math.abs(x) < 0.000001 { return "0.00" }
+  return x.fixed(2)
+}
+
+fn s2(v: vector.Vec2) -> str {
+  return "(${c2(v.x)}, ${c2(v.y)})"
+}
+
+fn s3(v: vector.Vec3) -> str {
+  return "(${c2(v.x)}, ${c2(v.y)}, ${c2(v.z)})"
+}
+
+fn s4(v: vector.Vec4) -> str {
+  return "(${c2(v.x)}, ${c2(v.y)}, ${c2(v.z)}, ${c2(v.w)})"
+}
+
+fn main() {
+  let v2a = vector.Vec2.new(3.0, 4.0)
+  let v2b = vector.Vec2 { x: 1.0, y: 2.0 }
+  print(c2(v2a.length()), s2(v2a.add(v2b)), s2(v2a.sub(v2b)), s2(v2b.scale(3.0)))
+  print(c2(v2a.dot(v2b)), c2(v2a.cross(v2b)), s2(v2a.normalize()), s2(vector.Vec2.zero().normalize()))
+
+  let v3a = vector.Vec3.new(1.0, 2.0, 2.0)
+  let v3b = vector.Vec3.new(2.0, 0.0, -1.0)
+  print(c2(v3a.length()), s3(v3a.add(v3b)), s3(v3a.sub(v3b)), s3(v3a.scale(2.0)))
+  let ex = vector.Vec3.new(1.0, 0.0, 0.0)
+  let ey = vector.Vec3.new(0.0, 1.0, 0.0)
+  print(c2(v3a.dot(v3b)), s3(ex.cross(ey)), s3(v3a.normalize()), s3(vector.Vec3.zero().normalize()))
+
+  let v4a = vector.Vec4.new(1.0, 2.0, 3.0, 4.0)
+  let v4b = vector.Vec4.new(2.0, -1.0, 0.0, 1.0)
+  print(s4(v4a.add(v4b)), s4(v4a.sub(v4b)), s4(v4b.scale(2.0)), c2(v4a.dot(v4b)))
+  let v4c = vector.Vec4.new(0.0, 3.0, 0.0, 4.0)
+  print(c2(v4c.length()), s4(v4c.normalize()))
+
+  let half_pi = math.pi() / 2.0
+  let id = vector.Mat4.identity()
+  print(s3(id.mul_vec3(vector.Vec3.new(1.0, 2.0, 3.0))))
+  let tr = vector.Mat4.translate(10.0, -5.0, 2.0)
+  print(s3(tr.mul_vec3(vector.Vec3.new(1.0, 2.0, 3.0))))
+  let rx = vector.Mat4.rotate_x(half_pi)
+  let ry = vector.Mat4.rotate_y(half_pi)
+  let rz = vector.Mat4.rotate_z(half_pi)
+  print(s3(rx.mul_vec3(ey)), s3(ry.mul_vec3(vector.Vec3.new(0.0, 0.0, 1.0))), s3(rz.mul_vec3(ex)))
+  let combined = tr.mul(rz)
+  print(s3(combined.mul_vec3(ex)))
+
+  let persp = vector.Mat4.perspective(half_pi, 1.0, 1.0, 9.0)
+  let p = persp.mul_vec3(vector.Vec3.new(2.0, -1.0, -2.0))
+  print(p.x.fixed(3), p.y.fixed(3), p.z.fixed(3))
+  print(s3(persp.mul_vec3(vector.Vec3.new(0.0, 0.0, -1.0))), s3(persp.mul_vec3(vector.Vec3.new(0.0, 0.0, -9.0))))
+}

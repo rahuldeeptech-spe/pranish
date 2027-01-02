@@ -1,0 +1,141 @@
+enum TokKind {
+  Ident
+  Num
+  StrLit
+  KwFn
+  KwLet
+  KwVar
+  KwIf
+  KwWhile
+  KwReturn
+  LParen
+  RParen
+  LBrace
+  RBrace
+  Plus
+  Minus
+  Eq
+  EqEq
+  Arrow
+  Colon
+  Comma
+  Unknown
+}
+
+fn is_alpha(b: i64) -> i64 {
+  if b >= 97 and b <= 122 { return 1 }
+  if b >= 65 and b <= 90 { return 1 }
+  if b == 95 { return 1 }
+  return 0
+}
+
+fn is_digit(b: i64) -> i64 {
+  if b >= 48 and b <= 57 { return 1 }
+  return 0
+}
+
+fn classify_word(src: str, s: i64, l: i64) -> TokKind {
+  if l == 2 {
+    let b0 = src.byte_at(s)
+    let b1 = src.byte_at(s + 1)
+    if b0 == 102 and b1 == 110 { return TokKind.KwFn }
+    if b0 == 105 and b1 == 102 { return TokKind.KwIf }
+  }
+  if l == 3 {
+    let b0 = src.byte_at(s)
+    let b1 = src.byte_at(s + 1)
+    let b2 = src.byte_at(s + 2)
+    if b0 == 108 and b1 == 101 and b2 == 116 { return TokKind.KwLet }
+    if b0 == 118 and b1 == 97 and b2 == 114 { return TokKind.KwVar }
+  }
+  if l == 5 {
+    if src.byte_at(s) == 119 and src.byte_at(s + 1) == 104 and src.byte_at(s + 2) == 105 and src.byte_at(s + 3) == 108 and src.byte_at(s + 4) == 101 {
+      return TokKind.KwWhile
+    }
+  }
+  if l == 6 {
+    if src.byte_at(s) == 114 and src.byte_at(s + 1) == 101 and src.byte_at(s + 2) == 116 and src.byte_at(s + 3) == 117 and src.byte_at(s + 4) == 114 and src.byte_at(s + 5) == 110 {
+      return TokKind.KwReturn
+    }
+  }
+  return TokKind.Ident
+}
+
+fn punct_kind(b: i64) -> TokKind {
+  return match b {
+    40 => .LParen
+    41 => .RParen
+    123 => .LBrace
+    125 => .RBrace
+    43 => .Plus
+    45 => .Minus
+    61 => .Eq
+    58 => .Colon
+    44 => .Comma
+    _ => .Unknown
+  }
+}
+
+fn main() {
+  let src = "fn add(a: i64, b: i64) -> i64 { let msg = \"hi\" if a == b { return a + 42 } return a + b }"
+  let n = src.byte_len()
+  var kinds: [TokKind] = []
+  var i = 0
+  while i < n {
+    let b = src.byte_at(i) as i64 as i64
+    if b == 32 or b == 10 or b == 9 {
+      i += 1
+    } else if b == 34 {
+      i += 1
+      while i < n and src.byte_at(i) != 34 {
+        i += 1
+      }
+      if i < n { i += 1 }
+      kinds.push(.StrLit)
+    } else if is_alpha(b) == 1 {
+      let s = i
+      while i < n and (is_alpha(src.byte_at(i) as i64) == 1 or is_digit(src.byte_at(i) as i64) == 1) {
+        i += 1
+      }
+      kinds.push(classify_word(src, s, i - s))
+    } else if is_digit(b) == 1 {
+      while i < n and is_digit(src.byte_at(i) as i64) == 1 {
+        i += 1
+      }
+      kinds.push(.Num)
+    } else if b == 45 and i + 1 < n and src.byte_at(i + 1) == 62 {
+      kinds.push(.Arrow)
+      i += 2
+    } else if b == 61 and i + 1 < n and src.byte_at(i + 1) == 61 {
+      kinds.push(.EqEq)
+      i += 2
+    } else {
+      kinds.push(punct_kind(b))
+      i += 1
+    }
+  }
+  var kws = 0
+  var idents = 0
+  var lits = 0
+  var ops = 0
+  for k in kinds {
+    let cat = match k {
+      .KwFn => 1
+      .KwLet => 1
+      .KwVar => 1
+      .KwIf => 1
+      .KwWhile => 1
+      .KwReturn => 1
+      .Ident => 2
+      .Num => 3
+      .StrLit => 3
+      _ => 4
+    }
+    if cat == 1 { kws += 1 } else if cat == 2 { idents += 1 } else if cat == 3 { lits += 1 } else { ops += 1 }
+  }
+  print(kinds.len())
+  print(kws)
+  print(idents)
+  print(lits)
+  print(ops)
+}

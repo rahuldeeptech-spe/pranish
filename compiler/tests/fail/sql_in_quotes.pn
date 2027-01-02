@@ -1,0 +1,7 @@
+import std.db
+
+fn main() fails IoError {
+  let conn = db.open(":memory:")?
+  let name = "a"
+  conn.exec(sql"DELETE FROM users WHERE name = '${name}'")?
+}

@@ -1,0 +1,9 @@
+interface Show { fn show(self) -> str }
+
+struct User { name: str }
+
+impl Show for User {
+  fn show(self) -> i64 { return 1 }
+}
+
+fn main() {}

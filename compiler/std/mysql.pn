@@ -1,0 +1,1318 @@
+import std.crypto
+import std.math
+import std.net
+import std.sys
+import std.tls
+
+const CLIENT_LONG_PASSWORD: i64 = 1
+const CLIENT_LONG_FLAG: i64 = 4
+const CLIENT_CONNECT_WITH_DB: i64 = 8
+const CLIENT_PROTOCOL_41: i64 = 512
+pub const CLIENT_SSL: i64 = 2048
+const CLIENT_TRANSACTIONS: i64 = 8192
+const CLIENT_SECURE_CONNECTION: i64 = 32768
+const CLIENT_PLUGIN_AUTH: i64 = 524288
+
+pub enum MysqlError {
+  Io(str)
+  Auth(str)
+  Protocol(str)
+  Server(i64, str, str)
+  Column(str)
+  Closed
+}
+
+pub struct MysqlConfig {
+  pub host: str
+  pub port: i64
+  pub user: str
+  pub password: str
+  pub database: str
+}
+
+pub struct HandshakeV10 {
+  pub protocol_version: i64
+  pub server_version: str
+  pub connection_id: i64
+  pub capabilities: i64
+  pub charset: i64
+  pub status_flags: i64
+  pub scramble: [u8]
+  pub auth_plugin: str
+}
+
+pub struct MysqlColumn {
+  pub catalog: str
+  pub schema: str
+  pub table: str
+  pub org_table: str
+  pub name: str
+  pub org_name: str
+  pub charset: i64
+  pub col_len: i64
+  pub col_type: i64
+  pub flags: i64
+  pub decimals: i64
+}
+
+pub struct MysqlRow {
+  pub columns: [str]
+  pub values: [str?]
+}
+
+pub struct MysqlResult {
+  pub columns: [str]
+  pub fields: [MysqlColumn]
+  pub rows: [MysqlRow]
+  pub affected_rows: i64
+  pub last_insert_id: i64
+  pub status_flags: i64
+  pub warnings: i64
+  pub info: str
+}
+
+pub struct MysqlConn {
+  conn: net.Conn
+  tls_conn: tls.TlsConn
+  use_tls: bool
+  buf: [u8]
+  buf_at: i64
+  server_ver: str
+  connection_id: i64
+  capabilities: i64
+  closed: bool
+}
+
+struct MysqlPacket {
+  seq: i64
+  payload: [u8]
+}
+
+fn str_bytes(s: str) -> [u8] {
+  var out: [u8] = []
+  for i in 0..s.byte_len() {
+    out.push(s.byte_at(i))
+  }
+  return out
+}
+
+fn bytes_to_str(bytes: [u8]) -> str fails MysqlError {
+  let s = sys.bytes_to_str(bytes) catch _e {
+    fail .Protocol("invalid UTF-8 from MySQL server")
+  }
+  return s
+}
+
+fn slice_bytes(data: [u8], start: i64, end: i64) -> [u8] {
+  var out: [u8] = []
+  for i in start..end {
+    out.push(data[i])
+  }
+  return out
+}
+
+fn append_bytes(mut dst: [u8], src: [u8]) {
+  for b in src {
+    dst.push(b)
+  }
+}
+
+fn xor_bytes(a: [u8], b: [u8]) -> [u8] {
+  var out: [u8] = []
+  for i in 0..a.len() {
+    out.push(a[i] ^ b[i])
+  }
+  return out
+}
+
+fn push_u16_le(mut buf: [u8], v: i64) {
+  buf.push(u8.from(v & 0xFF) ?? 0)
+  buf.push(u8.from((v >> 8) & 0xFF) ?? 0)
+}
+
+fn push_u24_le(mut buf: [u8], v: i64) {
+  buf.push(u8.from(v & 0xFF) ?? 0)
+  buf.push(u8.from((v >> 8) & 0xFF) ?? 0)
+  buf.push(u8.from((v >> 16) & 0xFF) ?? 0)
+}
+
+fn push_u32_le(mut buf: [u8], v: i64) {
+  buf.push(u8.from(v & 0xFF) ?? 0)
+  buf.push(u8.from((v >> 8) & 0xFF) ?? 0)
+  buf.push(u8.from((v >> 16) & 0xFF) ?? 0)
+  buf.push(u8.from((v >> 24) & 0xFF) ?? 0)
+}
+
+fn push_cstr(mut buf: [u8], s: str) {
+  for i in 0..s.byte_len() {
+    buf.push(s.byte_at(i))
+  }
+  buf.push(0)
+}
+
+fn push_lenenc_int(mut buf: [u8], v: i64) {
+  if v < 251 {
+    buf.push(u8.from(v) ?? 0)
+  } else if v < 65536 {
+    buf.push(0xFC)
+    push_u16_le(mut buf, v)
+  } else if v < 16777216 {
+    buf.push(0xFD)
+    push_u24_le(mut buf, v)
+  } else {
+    buf.push(0xFE)
+    var x = u64.from(v) ?? 0
+    for _i in 0..8 {
+      buf.push(u8.from(x & 0xFF) ?? 0)
+      x = x >> 8
+    }
+  }
+}
+
+fn push_lenenc_str(mut buf: [u8], s: str) {
+  push_lenenc_int(mut buf, s.byte_len())
+  for i in 0..s.byte_len() {
+    buf.push(s.byte_at(i))
+  }
+}
+
+fn read_u16_le(buf: [u8], at: i64) -> i64 {
+  return (buf[at] as i64) | ((buf[at + 1] as i64) << 8)
+}
+
+fn read_u24_le(buf: [u8], at: i64) -> i64 {
+  return (buf[at] as i64) | ((buf[at + 1] as i64) << 8) | ((buf[at + 2] as i64) << 16)
+}
+
+fn read_u32_le(buf: [u8], at: i64) -> i64 {
+  return (buf[at] as i64) | ((buf[at + 1] as i64) << 8) | ((buf[at + 2] as i64) << 16) | ((buf[at + 3] as i64) << 24)
+}
+
+fn read_u64_le(buf: [u8], at: i64) -> u64 {
+  var out: u64 = 0
+  var shift: u64 = 0
+  for i in 0..8 {
+    out = out | ((buf[at + i] as u64) << shift)
+    shift += 8
+  }
+  return out
+}
+
+fn read_cstr(buf: [u8], at: i64) -> (str, i64) fails MysqlError {
+  var end = at
+  while end < buf.len() and buf[end] != 0 {
+    end += 1
+  }
+  if end >= buf.len() {
+    fail .Protocol("unterminated C-string in MySQL packet")
+  }
+  let text = bytes_to_str(slice_bytes(buf, at, end))?
+  return (text, end + 1)
+}
+
+fn read_lenenc_int(buf: [u8], at: i64) -> (i64, i64) fails MysqlError {
+  if at >= buf.len() {
+    fail .Protocol("truncated length-encoded integer")
+  }
+  let first = buf[at] as i64
+  if first < 251 {
+    return (first, at + 1)
+  }
+  if first == 252 {
+    if at + 3 > buf.len() { fail .Protocol("truncated 2-byte lenenc int") }
+    return (read_u16_le(buf, at + 1), at + 3)
+  }
+  if first == 253 {
+    if at + 4 > buf.len() { fail .Protocol("truncated 3-byte lenenc int") }
+    return (read_u24_le(buf, at + 1), at + 4)
+  }
+  if first == 254 {
+    if at + 9 > buf.len() { fail .Protocol("truncated 8-byte lenenc int") }
+    let val = i64.from(read_u64_le(buf, at + 1)) catch _e {
+      fail .Protocol("lenenc integer overflows i64")
+    }
+    return (val, at + 9)
+  }
+  fail .Protocol("unexpected lenenc prefix ${first}")
+}
+
+fn read_lenenc_str(buf: [u8], at: i64) -> (str, i64) fails MysqlError {
+  let (slen, start) = read_lenenc_int(buf, at)?
+  if slen < 0 or start + slen > buf.len() {
+    fail .Protocol("truncated length-encoded string")
+  }
+  let text = bytes_to_str(slice_bytes(buf, start, start + slen))?
+  return (text, start + slen)
+}
+
+pub fn encode_packet(seq: i64, payload: [u8]) -> [u8] {
+  var out: [u8] = []
+  var cur_seq = seq
+  var at = 0
+  let total = payload.len()
+  if total == 0 {
+    push_u24_le(mut out, 0)
+    out.push(u8.from(cur_seq & 0xFF) ?? 0)
+    return out
+  }
+  while at < total {
+    let rem = total - at
+    let chunk = if rem > 16777215 { 16777215 } else { rem }
+    push_u24_le(mut out, chunk)
+    out.push(u8.from(cur_seq & 0xFF) ?? 0)
+    for i in at..at + chunk {
+      out.push(payload[i])
+    }
+    at += chunk
+    cur_seq += 1
+  }
+  if total % 16777215 == 0 {
+    push_u24_le(mut out, 0)
+    out.push(u8.from(cur_seq & 0xFF) ?? 0)
+  }
+  return out
+}
+
+pub fn decode_packet_header(header: [u8]) -> (i64, i64) fails MysqlError {
+  if header.len() < 4 {
+    fail .Protocol("truncated MySQL packet header")
+  }
+  let plen = read_u24_le(header, 0)
+  let seq = header[3] as i64
+  return (plen, seq)
+}
+
+pub fn native_password_auth(password: str, scramble: [u8]) -> [u8] {
+  if password.is_empty() { return [] }
+  let stage1 = crypto.sha1_bytes(str_bytes(password))
+  let stage2 = crypto.sha1_bytes(stage1)
+  let slen = if scramble.len() > 20 { 20 } else { scramble.len() }
+  var chal_in = slice_bytes(scramble, 0, slen)
+  append_bytes(mut chal_in, stage2)
+  let chal = crypto.sha1_bytes(chal_in)
+  return xor_bytes(stage1, chal)
+}
+
+pub fn caching_sha2_auth(password: str, scramble: [u8]) -> [u8] {
+  if password.is_empty() { return [] }
+  let s1 = crypto.sha256_bytes(str_bytes(password))
+  let s2 = crypto.sha256_bytes(s1)
+  let slen = if scramble.len() > 20 { 20 } else { scramble.len() }
+  var chal_in = s2.clone()
+  append_bytes(mut chal_in, slice_bytes(scramble, 0, slen))
+  let chal = crypto.sha256_bytes(chal_in)
+  return xor_bytes(s1, chal)
+}
+
+fn parse_err_packet(payload: [u8]) -> MysqlError {
+  if payload.len() < 3 {
+    return .Protocol("truncated MySQL ERR packet")
+  }
+  let code = read_u16_le(payload, 1)
+  var pos = 3
+  var state = ""
+  if pos < payload.len() and payload[pos] == 35 and pos + 6 <= payload.len() {
+    state = bytes_to_str(slice_bytes(payload, pos + 1, pos + 6)) ?? ""
+    pos += 6
+  }
+  let msg = if pos < payload.len() {
+    bytes_to_str(slice_bytes(payload, pos, payload.len())) ?? ""
+  } else {
+    ""
+  }
+  return .Server(code, state, msg)
+}
+
+fn is_eof_packet(payload: [u8]) -> bool {
+  return payload.len() > 0 and payload[0] == 0xFE and payload.len() < 9
+}
+
+pub fn parse_handshake_v10(payload: [u8]) -> HandshakeV10 fails MysqlError {
+  if payload.is_empty() {
+    fail .Protocol("empty MySQL handshake packet")
+  }
+  if payload[0] == 0xFF {
+    fail parse_err_packet(payload)
+  }
+  let proto = payload[0] as i64
+  if proto != 10 {
+    fail .Protocol("unsupported MySQL protocol version ${proto}")
+  }
+  let (server_ver, at0) = read_cstr(payload, 1)?
+  if at0 + 27 > payload.len() {
+    fail .Protocol("truncated MySQL handshake v10")
+  }
+  let conn_id = read_u32_le(payload, at0)
+  var at = at0 + 4
+  var scramble = slice_bytes(payload, at, at + 8)
+  at += 9
+  let cap_lo = read_u16_le(payload, at)
+  at += 2
+  let charset = payload[at] as i64
+  at += 1
+  let status_flags = read_u16_le(payload, at)
+  at += 2
+  let cap_hi = read_u16_le(payload, at)
+  at += 2
+  let caps = cap_lo | (cap_hi << 16)
+  let auth_len = payload[at] as i64
+  at += 11
+  if (caps & CLIENT_SECURE_CONNECTION) != 0 and at < payload.len() {
+    let want = if auth_len > 8 { auth_len - 8 } else { 13 }
+    let min_len = if want < 13 { 13 } else { want }
+    let avail = payload.len() - at
+    let take_len = if min_len < avail { min_len } else { avail }
+    var part2 = slice_bytes(payload, at, at + take_len)
+    if part2.len() > 0 and part2[part2.len() - 1] == 0 {
+      part2 = slice_bytes(part2, 0, part2.len() - 1)
+    }
+    append_bytes(mut scramble, part2)
+    at += take_len
+  }
+  var plugin = "mysql_native_password"
+  if (caps & CLIENT_PLUGIN_AUTH) != 0 and at < payload.len() {
+    var end = at
+    while end < payload.len() and payload[end] != 0 {
+      end += 1
+    }
+    if end > at {
+      plugin = bytes_to_str(slice_bytes(payload, at, end))?
+    }
+  }
+  return HandshakeV10 {
+    protocol_version: proto
+    server_version: server_ver
+    connection_id: conn_id
+    capabilities: caps
+    charset: charset
+    status_flags: status_flags
+    scramble: scramble
+    auth_plugin: plugin
+  }
+}
+
+fn mysql_tls_err(e: tls.TlsError) -> MysqlError {
+  return match e {
+    .Invalid(msg) => .Protocol(msg)
+    .Io(msg) => .Io(msg)
+    .AuthFailed(msg) => .Auth(msg)
+    .Alert(msg) => .Protocol(msg)
+  }
+}
+
+pub fn has_ssl_capability(capabilities: i64) -> bool {
+  return (capabilities & CLIENT_SSL) != 0
+}
+
+fn build_client_caps(cfg: MysqlConfig, server_caps: i64, use_ssl: bool) -> i64 {
+  var caps = CLIENT_LONG_PASSWORD | CLIENT_LONG_FLAG | CLIENT_PROTOCOL_41 | CLIENT_TRANSACTIONS | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH
+  if not cfg.database.is_empty() {
+    caps = caps | CLIENT_CONNECT_WITH_DB
+  }
+  if use_ssl {
+    caps = caps | CLIENT_SSL
+  }
+  if server_caps > 0 {
+    var allowed = CLIENT_PROTOCOL_41 | CLIENT_LONG_PASSWORD | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH | CLIENT_CONNECT_WITH_DB | CLIENT_TRANSACTIONS | CLIENT_LONG_FLAG
+    if use_ssl {
+      allowed = allowed | CLIENT_SSL
+    }
+    caps = caps & (server_caps | allowed)
+  }
+  return caps
+}
+
+pub fn encode_ssl_request(cfg: MysqlConfig, server_caps: i64) -> [u8] {
+  let caps = build_client_caps(cfg, server_caps, true) | CLIENT_SSL
+  var body: [u8] = []
+  push_u32_le(mut body, caps)
+  push_u32_le(mut body, 16777216)
+  body.push(45)
+  for _i in 0..23 {
+    body.push(0)
+  }
+  return body
+}
+
+pub fn is_ssl_request(payload: [u8]) -> bool {
+  if payload.len() != 32 { return false }
+  return (read_u32_le(payload, 0) & CLIENT_SSL) != 0
+}
+
+fn encode_handshake_response41_internal(
+  cfg: MysqlConfig,
+  server_caps: i64,
+  scramble: [u8],
+  plugin: str,
+  use_ssl: bool
+) -> [u8] {
+  let caps = build_client_caps(cfg, server_caps, use_ssl)
+  let chosen_plugin = if plugin == "caching_sha2_password" { "caching_sha2_password" } else { "mysql_native_password" }
+  let auth = if chosen_plugin == "caching_sha2_password" {
+    caching_sha2_auth(cfg.password, scramble)
+  } else {
+    native_password_auth(cfg.password, scramble)
+  }
+  var body: [u8] = []
+  push_u32_le(mut body, caps)
+  push_u32_le(mut body, 16777216)
+  body.push(45)
+  for _i in 0..23 {
+    body.push(0)
+  }
+  push_cstr(mut body, cfg.user)
+  if auth.is_empty() {
+    body.push(0)
+  } else {
+    body.push(u8.from(auth.len()) ?? 0)
+    append_bytes(mut body, auth)
+  }
+  if not cfg.database.is_empty() {
+    push_cstr(mut body, cfg.database)
+  }
+  push_cstr(mut body, chosen_plugin)
+  return body
+}
+
+pub fn encode_handshake_response41(cfg: MysqlConfig, server_caps: i64, scramble: [u8], plugin: str) -> [u8] {
+  return encode_handshake_response41_internal(cfg, server_caps, scramble, plugin, false)
+}
+
+pub fn encode_handshake_response41_ssl(cfg: MysqlConfig, server_caps: i64, scramble: [u8], plugin: str) -> [u8] {
+  return encode_handshake_response41_internal(cfg, server_caps, scramble, plugin, true)
+}
+
+fn parse_ok_packet(payload: [u8]) -> MysqlResult fails MysqlError {
+  let (affected, at1) = read_lenenc_int(payload, 1)?
+  let (last_id, at2) = read_lenenc_int(payload, at1)?
+  var status = 0
+  var warns = 0
+  var at = at2
+  if at + 4 <= payload.len() {
+    status = read_u16_le(payload, at)
+    warns = read_u16_le(payload, at + 2)
+    at += 4
+  }
+  let info = if at < payload.len() {
+    bytes_to_str(slice_bytes(payload, at, payload.len()))?
+  } else {
+    ""
+  }
+  return MysqlResult {
+    columns: []
+    fields: []
+    rows: []
+    affected_rows: affected
+    last_insert_id: last_id
+    status_flags: status
+    warnings: warns
+    info: info
+  }
+}
+
+fn parse_col_def(payload: [u8]) -> MysqlColumn fails MysqlError {
+  let (catalog, a1) = read_lenenc_str(payload, 0)?
+  let (schema, a2) = read_lenenc_str(payload, a1)?
+  let (table, a3) = read_lenenc_str(payload, a2)?
+  let (org_table, a4) = read_lenenc_str(payload, a3)?
+  let (name, a5) = read_lenenc_str(payload, a4)?
+  let (org_name, a6) = read_lenenc_str(payload, a5)?
+  if a6 + 13 > payload.len() {
+    fail .Protocol("truncated ColumnDefinition41")
+  }
+  let pos = a6 + 1
+  let charset = read_u16_le(payload, pos)
+  let col_len = read_u32_le(payload, pos + 2)
+  let col_type = payload[pos + 6] as i64
+  let flags = read_u16_le(payload, pos + 7)
+  let decimals = payload[pos + 9] as i64
+  return MysqlColumn {
+    catalog: catalog
+    schema: schema
+    table: table
+    org_table: org_table
+    name: name
+    org_name: org_name
+    charset: charset
+    col_len: col_len
+    col_type: col_type
+    flags: flags
+    decimals: decimals
+  }
+}
+
+fn parse_text_row(payload: [u8], columns: [str]) -> MysqlRow fails MysqlError {
+  var vals: [str?] = []
+  var at = 0
+  for _i in 0..columns.len() {
+    if at >= payload.len() {
+      fail .Protocol("truncated TextResultsetRow")
+    }
+    if payload[at] == 0xFB {
+      vals.push(.None)
+      at += 1
+    } else {
+      let (txt, next) = read_lenenc_str(payload, at)?
+      vals.push(txt)
+      at = next
+    }
+  }
+  return MysqlRow { columns: columns.clone(), values: vals }
+}
+
+fn pad2(n: i64) -> str {
+  if n < 10 { return "0${n}" }
+  return "${n}"
+}
+
+fn pad4(n: i64) -> str {
+  if n < 10 { return "000${n}" }
+  if n < 100 { return "00${n}" }
+  if n < 1000 { return "0${n}" }
+  return "${n}"
+}
+
+fn pad6(n: i64) -> str {
+  var s = "${n}"
+  while s.byte_len() < 6 {
+    s = "0${s}"
+  }
+  return s
+}
+
+fn decode_f32_le(buf: [u8], at: i64) -> str {
+  let bits = read_u32_le(buf, at)
+  let sign = (bits >> 31) & 1
+  let exp = (bits >> 23) & 0xFF
+  let frac = bits & 0x7FFFFF
+  if exp == 255 {
+    if frac != 0 { return "nan" }
+    return if sign == 1 { "-inf" } else { "inf" }
+  }
+  var val = 0.0
+  if exp == 0 {
+    if frac != 0 {
+      val = frac.to_f64() * math.pow(2.0, -149.0)
+    }
+  } else {
+    val = (1.0 + frac.to_f64() / 8388608.0) * math.pow(2.0, (exp - 127).to_f64())
+  }
+  if sign == 1 and val != 0.0 { val = -val }
+  return "${val}"
+}
+
+fn decode_f64_le(buf: [u8], at: i64) -> str {
+  let bits = read_u64_le(buf, at)
+  let sign = (bits >> 63) & 1
+  let exp = i64.from((bits >> 52) & 0x7FF) ?? 0
+  let frac_u = bits & 0xFFFFFFFFFFFFF
+  if exp == 2047 {
+    if frac_u != 0 { return "nan" }
+    return if sign == 1 { "-inf" } else { "inf" }
+  }
+  let frac_hi = i64.from((frac_u >> 26) & 0x3FFFFFF) ?? 0
+  let frac_lo = i64.from(frac_u & 0x3FFFFFF) ?? 0
+  let frac_f = frac_hi.to_f64() * 67108864.0 + frac_lo.to_f64()
+  var val = 0.0
+  if exp == 0 {
+    if frac_u != 0 {
+      val = frac_f * math.pow(2.0, -1074.0)
+    }
+  } else {
+    val = (1.0 + frac_f / 4503599627370496.0) * math.pow(2.0, (exp - 1023).to_f64())
+  }
+  if sign == 1 and val != 0.0 { val = -val }
+  return "${val}"
+}
+
+fn decode_i64_le(buf: [u8], at: i64) -> i64 {
+  let u = read_u64_le(buf, at)
+  let hi = (u >> 63) & 1
+  let low = i64.from(u & 0x7FFFFFFFFFFFFFFF) ?? 0
+  if hi == 0 { return low }
+  return i64.min_value() + low
+}
+
+fn parse_binary_row(payload: [u8], fields: [MysqlColumn], columns: [str]) -> MysqlRow fails MysqlError {
+  if payload.is_empty() or payload[0] != 0 {
+    fail .Protocol("invalid binary row header")
+  }
+  let ncols = fields.len()
+  let bitmap_len = (ncols + 7 + 2) / 8
+  var at = 1 + bitmap_len
+  if at > payload.len() {
+    fail .Protocol("truncated binary row null bitmap")
+  }
+  var vals: [str?] = []
+  for i in 0..ncols {
+    let bit_idx = i + 2
+    let b = payload[1 + bit_idx / 8] as i64
+    if (b & (1 << (bit_idx % 8))) != 0 {
+      vals.push(.None)
+      continue
+    }
+    let f = fields[i].clone()
+    let unsigned = (f.flags & 32) != 0
+    let ctype = f.col_type
+    if ctype == 1 {
+      if at + 1 > payload.len() { fail .Protocol("truncated TINYINT") }
+      let v = payload[at] as i64
+      at += 1
+      let n = if not unsigned and v >= 128 { v - 256 } else { v }
+      vals.push("${n}")
+    } else if ctype == 2 or ctype == 13 {
+      if at + 2 > payload.len() { fail .Protocol("truncated SMALLINT") }
+      let v = read_u16_le(payload, at)
+      at += 2
+      let n = if not unsigned and v >= 32768 { v - 65536 } else { v }
+      vals.push("${n}")
+    } else if ctype == 3 or ctype == 9 {
+      if at + 4 > payload.len() { fail .Protocol("truncated INT") }
+      let v = read_u32_le(payload, at)
+      at += 4
+      let n = if not unsigned and v >= 2147483648 { v - 4294967296 } else { v }
+      vals.push("${n}")
+    } else if ctype == 8 {
+      if at + 8 > payload.len() { fail .Protocol("truncated BIGINT") }
+      if unsigned {
+        let u = read_u64_le(payload, at)
+        vals.push("${u}")
+      } else {
+        let n = decode_i64_le(payload, at)
+        vals.push("${n}")
+      }
+      at += 8
+    } else if ctype == 4 {
+      if at + 4 > payload.len() { fail .Protocol("truncated FLOAT") }
+      vals.push(decode_f32_le(payload, at))
+      at += 4
+    } else if ctype == 5 {
+      if at + 8 > payload.len() { fail .Protocol("truncated DOUBLE") }
+      vals.push(decode_f64_le(payload, at))
+      at += 8
+    } else if ctype == 7 or ctype == 10 or ctype == 12 {
+      if at >= payload.len() { fail .Protocol("truncated DATE/DATETIME") }
+      let dlen = payload[at] as i64
+      at += 1
+      if at + dlen > payload.len() { fail .Protocol("truncated DATE/DATETIME body") }
+      if dlen == 0 {
+        vals.push("0000-00-00")
+      } else if dlen >= 4 {
+        let y = read_u16_le(payload, at)
+        let m = payload[at + 2] as i64
+        let d = payload[at + 3] as i64
+        if dlen == 4 {
+          vals.push("${pad4(y)}-${pad2(m)}-${pad2(d)}")
+        } else {
+          let hh = payload[at + 4] as i64
+          let mm = payload[at + 5] as i64
+          let ss = payload[at + 6] as i64
+          if dlen >= 11 {
+            let us = read_u32_le(payload, at + 7)
+            vals.push("${pad4(y)}-${pad2(m)}-${pad2(d)} ${pad2(hh)}:${pad2(mm)}:${pad2(ss)}.${pad6(us)}")
+          } else {
+            vals.push("${pad4(y)}-${pad2(m)}-${pad2(d)} ${pad2(hh)}:${pad2(mm)}:${pad2(ss)}")
+          }
+        }
+        at += dlen
+      } else {
+        fail .Protocol("invalid DATE/DATETIME length ${dlen}")
+      }
+    } else if ctype == 11 {
+      if at >= payload.len() { fail .Protocol("truncated TIME") }
+      let tlen = payload[at] as i64
+      at += 1
+      if at + tlen > payload.len() { fail .Protocol("truncated TIME body") }
+      if tlen == 0 {
+        vals.push("00:00:00")
+      } else if tlen >= 8 {
+        let neg = payload[at] != 0
+        let days = read_u32_le(payload, at + 1)
+        let hh = (payload[at + 5] as i64) + days * 24
+        let mm = payload[at + 6] as i64
+        let ss = payload[at + 7] as i64
+        let sign_s = if neg { "-" } else { "" }
+        if tlen >= 12 {
+          let us = read_u32_le(payload, at + 8)
+          vals.push("${sign_s}${pad2(hh)}:${pad2(mm)}:${pad2(ss)}.${pad6(us)}")
+        } else {
+          vals.push("${sign_s}${pad2(hh)}:${pad2(mm)}:${pad2(ss)}")
+        }
+        at += tlen
+      } else {
+        fail .Protocol("invalid TIME length ${tlen}")
+      }
+    } else {
+      let (txt, next) = read_lenenc_str(payload, at)?
+      vals.push(txt)
+      at = next
+    }
+  }
+  return MysqlRow { columns: columns.clone(), values: vals }
+}
+
+impl MysqlRow {
+  pub fn get(self, col_idx: i64) -> str? {
+    if col_idx < 0 or col_idx >= self.values.len() { return .None }
+    return self.values[col_idx].clone()
+  }
+
+  pub fn get_by_name(self, name: str) -> str? {
+    for i, col in self.columns {
+      if col == name {
+        if i < self.values.len() {
+          return self.values[i].clone()
+        }
+        return .None
+      }
+    }
+    return .None
+  }
+
+  fn require_by_name(self, name: str) -> str fails MysqlError {
+    for i, col in self.columns {
+      if col == name {
+        if i >= self.values.len() {
+          fail .Column("column `${name}` has no value")
+        }
+        let v = self.values[i].clone() else {
+          fail .Column("column `${name}` is NULL")
+        }
+        return v
+      }
+    }
+    fail .Column("unknown column `${name}`")
+  }
+
+  pub fn get_i64(self, name: str) -> i64 fails MysqlError {
+    let text = self.require_by_name(name)?
+    let n = i64.parse(text.trim()) catch _e {
+      fail .Column("column `${name}` is not an integer: ${text}")
+    }
+    return n
+  }
+
+  pub fn get_f64(self, name: str) -> f64 fails MysqlError {
+    let text = self.require_by_name(name)?
+    let n = f64.parse(text.trim()) catch _e {
+      fail .Column("column `${name}` is not a float: ${text}")
+    }
+    return n
+  }
+
+  pub fn get_bool(self, name: str) -> bool fails MysqlError {
+    let text = self.require_by_name(name)?.trim().lower()
+    if text == "1" or text == "true" or text == "t" { return true }
+    if text == "0" or text == "false" or text == "f" { return false }
+    fail .Column("column `${name}` is not a boolean: ${text}")
+  }
+
+  pub fn to_map(self) -> Map<str, str> {
+    var out: Map<str, str> = Map.new()
+    for i, col in self.columns {
+      if i < self.values.len() {
+        match self.values[i] {
+          .Some(v) => out.set(col.clone(), v.clone())
+          .None => {}
+        }
+      }
+    }
+    return out
+  }
+}
+
+pub fn map_rows<T>(res: MysqlResult, mapper: fn(MysqlRow) -> T) -> [T] {
+  var out: [T] = []
+  for row in res.rows {
+    out.push(mapper(row.clone()))
+  }
+  return out
+}
+
+impl MysqlConn {
+  fn compact(mut self) {
+    if self.buf_at <= 0 { return }
+    if self.buf_at >= self.buf.len() {
+      self.buf.clear()
+      self.buf_at = 0
+      return
+    }
+    if self.buf_at >= 4096 {
+      self.buf = slice_bytes(self.buf, self.buf_at, self.buf.len())
+      self.buf_at = 0
+    }
+  }
+
+  fn ensure_bytes(mut self, count: i64) fails MysqlError {
+    self.compact()
+    while self.buf.len() - self.buf_at < count {
+      var chunk: [u8] = []
+      if self.use_tls {
+        let c = self.tls_conn.recv(65536) catch e {
+          fail mysql_tls_err(e)
+        }
+        chunk = c
+      } else {
+        let c = self.conn.receive_bytes(65536) catch e {
+          fail .Io("${e}")
+        }
+        chunk = c
+      }
+      if chunk.is_empty() {
+        fail .Io("unexpected EOF from MySQL server")
+      }
+      append_bytes(mut self.buf, chunk)
+    }
+  }
+
+  fn read_exact(mut self, count: i64) -> [u8] fails MysqlError {
+    self.ensure_bytes(count)?
+    let out = slice_bytes(self.buf, self.buf_at, self.buf_at + count)
+    self.buf_at += count
+    return out
+  }
+
+  fn read_packet(mut self) -> MysqlPacket fails MysqlError {
+    var full: [u8] = []
+    var last_seq = 0
+    while true {
+      let hdr = self.read_exact(4)?
+      let (plen, seq) = decode_packet_header(hdr)?
+      last_seq = seq
+      if plen > 0 {
+        let part = self.read_exact(plen)?
+        append_bytes(mut full, part)
+      }
+      if plen < 16777215 {
+        return MysqlPacket { seq: last_seq, payload: full }
+      }
+    }
+  }
+
+  fn send_packet(mut self, seq: i64, payload: [u8]) fails MysqlError {
+    let wire = encode_packet(seq, payload)
+    if self.use_tls {
+      self.tls_conn.send(wire) catch e {
+        fail mysql_tls_err(e)
+      }
+      return
+    }
+    self.conn.send_bytes(wire) catch e {
+      fail .Io("${e}")
+    }
+  }
+
+  fn authenticate_with_tls(mut self, cfg: MysqlConfig, want_tls: bool, sni: str, allow_fallback: bool) fails MysqlError {
+    let hs_pkt = self.read_packet()?
+    let hs = parse_handshake_v10(hs_pkt.payload)?
+    self.server_ver = hs.server_version
+    self.connection_id = hs.connection_id
+    self.capabilities = hs.capabilities
+    var resp_seq = 1
+    var resp: [u8] = []
+    if want_tls {
+      if has_ssl_capability(hs.capabilities) {
+        let ssl_req = encode_ssl_request(cfg, hs.capabilities)
+        self.send_packet(1, ssl_req)?
+        self.buf.clear()
+        self.buf_at = 0
+        self.tls_conn.client_handshake(sni) catch e {
+          fail mysql_tls_err(e)
+        }
+        self.use_tls = true
+        resp_seq = 2
+        resp = encode_handshake_response41_ssl(cfg, hs.capabilities, hs.scramble, hs.auth_plugin)
+      } else {
+        if not allow_fallback {
+          fail .Protocol("MySQL server does not advertise CLIENT_SSL capability")
+        }
+        resp = encode_handshake_response41(cfg, hs.capabilities, hs.scramble, hs.auth_plugin)
+      }
+    } else {
+      resp = encode_handshake_response41(cfg, hs.capabilities, hs.scramble, hs.auth_plugin)
+    }
+    self.send_packet(resp_seq, resp)?
+    while true {
+      let pkt = self.read_packet()?
+      if pkt.payload.is_empty() {
+        fail .Protocol("empty authentication response")
+      }
+      let head = pkt.payload[0]
+      if head == 0 {
+        return
+      } else if head == 0xFF {
+        fail parse_err_packet(pkt.payload)
+      } else if head == 0xFE {
+        let (plugin, next) = read_cstr(pkt.payload, 1)?
+        var scram = slice_bytes(pkt.payload, next, pkt.payload.len())
+        if scram.len() > 20 and scram[scram.len() - 1] == 0 {
+          scram = slice_bytes(scram, 0, scram.len() - 1)
+        }
+        var reply: [u8] = []
+        if plugin == "mysql_native_password" {
+          reply = native_password_auth(cfg.password, scram)
+        } else if plugin == "caching_sha2_password" {
+          reply = caching_sha2_auth(cfg.password, scram)
+        } else {
+          fail .Auth("unsupported MySQL auth plugin: ${plugin}")
+        }
+        self.send_packet(pkt.seq + 1, reply)?
+      } else if head == 1 {
+        if pkt.payload.len() >= 2 and pkt.payload[1] == 3 {
+          continue
+        }
+        if pkt.payload.len() >= 2 and pkt.payload[1] == 4 and self.use_tls {
+          var pw_buf: [u8] = []
+          push_cstr(mut pw_buf, cfg.password)
+          self.send_packet(pkt.seq + 1, pw_buf)?
+          continue
+        }
+        fail .Auth("caching_sha2_password full authentication requires TLS")
+      } else {
+        fail .Protocol("unexpected auth response packet 0x${head}")
+      }
+    }
+  }
+
+  fn authenticate(mut self, cfg: MysqlConfig) fails MysqlError {
+    self.authenticate_with_tls(cfg, false, cfg.host, true)?
+  }
+
+  fn read_resultset(mut self, binary: bool) -> MysqlResult fails MysqlError {
+    let first = self.read_packet()?
+    if first.payload.is_empty() {
+      fail .Protocol("empty MySQL response packet")
+    }
+    if first.payload[0] == 0 {
+      return parse_ok_packet(first.payload)?
+    }
+    if first.payload[0] == 0xFF {
+      fail parse_err_packet(first.payload)
+    }
+    let (col_count, _end) = read_lenenc_int(first.payload, 0)?
+    var fields: [MysqlColumn] = []
+    var columns: [str] = []
+    for _i in 0..col_count {
+      let cpkt = self.read_packet()?
+      if cpkt.payload.is_empty() { fail .Protocol("empty column definition") }
+      if cpkt.payload[0] == 0xFF { fail parse_err_packet(cpkt.payload) }
+      let col = parse_col_def(cpkt.payload)?
+      columns.push(col.name.clone())
+      fields.push(col)
+    }
+    let eof1 = self.read_packet()?
+    if eof1.payload.len() > 0 and eof1.payload[0] == 0xFF {
+      fail parse_err_packet(eof1.payload)
+    }
+    var rows: [MysqlRow] = []
+    while true {
+      let rpkt = self.read_packet()?
+      if rpkt.payload.is_empty() { fail .Protocol("empty row packet") }
+      if rpkt.payload[0] == 0xFF {
+        fail parse_err_packet(rpkt.payload)
+      }
+      if is_eof_packet(rpkt.payload) {
+        return MysqlResult {
+          columns: columns
+          fields: fields
+          rows: rows
+          affected_rows: 0
+          last_insert_id: 0
+          status_flags: 0
+          warnings: 0
+          info: ""
+        }
+      }
+      if binary {
+        rows.push(parse_binary_row(rpkt.payload, fields, columns)?)
+      } else {
+        rows.push(parse_text_row(rpkt.payload, columns)?)
+      }
+    }
+  }
+
+  pub fn query(mut self, sql: str) -> MysqlResult fails MysqlError {
+    if self.closed { fail .Closed }
+    var payload: [u8] = [3]
+    append_bytes(mut payload, str_bytes(sql))
+    self.send_packet(0, payload)?
+    return self.read_resultset(false)?
+  }
+
+  pub fn exec(mut self, sql: str) -> i64 fails MysqlError {
+    let res = self.query(sql)?
+    return res.affected_rows
+  }
+
+  fn close_stmt(mut self, stmt_id: i64) {
+    var payload: [u8] = [0x19]
+    push_u32_le(mut payload, stmt_id)
+    self.send_packet(0, payload) catch _e {}
+  }
+
+  pub fn query_params(mut self, sql: str, params: [str?]) -> MysqlResult fails MysqlError {
+    if self.closed { fail .Closed }
+    var prep: [u8] = [0x16]
+    append_bytes(mut prep, str_bytes(sql))
+    self.send_packet(0, prep)?
+    let ok_pkt = self.read_packet()?
+    if ok_pkt.payload.is_empty() { fail .Protocol("empty prepare response") }
+    if ok_pkt.payload[0] == 0xFF { fail parse_err_packet(ok_pkt.payload) }
+    if ok_pkt.payload[0] != 0 or ok_pkt.payload.len() < 12 {
+      fail .Protocol("invalid COM_STMT_PREPARE_OK")
+    }
+    let stmt_id = read_u32_le(ok_pkt.payload, 1)
+    let num_cols = read_u16_le(ok_pkt.payload, 5)
+    let num_params = read_u16_le(ok_pkt.payload, 7)
+    if num_params > 0 {
+      for _i in 0..num_params {
+        let _p = self.read_packet()?
+      }
+      let _eof = self.read_packet()?
+    }
+    if num_cols > 0 {
+      for _i in 0..num_cols {
+        let _c = self.read_packet()?
+      }
+      let _eof = self.read_packet()?
+    }
+    if params.len() != num_params {
+      self.close_stmt(stmt_id)
+      fail .Protocol("parameter count mismatch: expected ${num_params}, got ${params.len()}")
+    }
+    var exec_pkt: [u8] = [0x17]
+    push_u32_le(mut exec_pkt, stmt_id)
+    exec_pkt.push(0)
+    push_u32_le(mut exec_pkt, 1)
+    if num_params > 0 {
+      let bmap_len = (num_params + 7) / 8
+      var bmap: [u8] = []
+      for _i in 0..bmap_len {
+        bmap.push(0)
+      }
+      for i, p in params {
+        match p {
+          .None => {
+            let idx = i / 8
+            let cur = bmap[idx] as i64
+            bmap[idx] = u8.from(cur | (1 << (i % 8))) ?? 0
+          }
+          .Some(_) => {}
+        }
+      }
+      append_bytes(mut exec_pkt, bmap)
+      exec_pkt.push(1)
+      for p in params {
+        match p {
+          .None => {
+            exec_pkt.push(6)
+            exec_pkt.push(0)
+          }
+          .Some(_) => {
+            exec_pkt.push(0xFD)
+            exec_pkt.push(0)
+          }
+        }
+      }
+      for p in params {
+        match p {
+          .None => {}
+          .Some(s) => push_lenenc_str(mut exec_pkt, s)
+        }
+      }
+    }
+    self.send_packet(0, exec_pkt) catch e {
+      self.close_stmt(stmt_id)
+      fail e
+    }
+    let res = self.read_resultset(true) catch e {
+      self.close_stmt(stmt_id)
+      fail e
+    }
+    self.close_stmt(stmt_id)
+    return res
+  }
+
+  pub fn exec_params(mut self, sql: str, params: [str?]) -> i64 fails MysqlError {
+    let res = self.query_params(sql, params)?
+    return res.affected_rows
+  }
+
+  pub fn server_version(self) -> str {
+    return self.server_ver
+  }
+
+  pub fn is_tls(self) -> bool {
+    return self.use_tls
+  }
+
+  pub fn close(mut self) {
+    if not self.closed {
+      self.send_packet(0, [1]) catch _e {}
+      if self.use_tls {
+        self.tls_conn.close()
+      } else {
+        self.conn.close()
+      }
+      self.closed = true
+    }
+  }
+}
+
+pub fn connect_config(cfg: MysqlConfig) -> MysqlConn fails MysqlError {
+  let conn = net.connect(cfg.host, cfg.port) catch e {
+    fail .Io("${e}")
+  }
+  var my = MysqlConn {
+    conn: conn.clone()
+    tls_conn: tls.from_conn(conn)
+    use_tls: false
+    buf: []
+    buf_at: 0
+    server_ver: ""
+    connection_id: 0
+    capabilities: 0
+    closed: false
+  }
+  my.authenticate(cfg) catch e {
+    my.conn.close()
+    fail e
+  }
+  return my
+}
+
+pub fn connect(host: str, port: i64, user: str, password: str, database: str) -> MysqlConn fails MysqlError {
+  return connect_config(MysqlConfig {
+    host: host
+    port: port
+    user: user
+    password: password
+    database: database
+  })?
+}
+
+pub fn connect_tls_sni(cfg: MysqlConfig, sni: str, allow_fallback: bool) -> MysqlConn fails MysqlError {
+  let conn = net.connect(cfg.host, cfg.port) catch e {
+    fail .Io("${e}")
+  }
+  var my = MysqlConn {
+    conn: conn.clone()
+    tls_conn: tls.from_conn(conn)
+    use_tls: false
+    buf: []
+    buf_at: 0
+    server_ver: ""
+    connection_id: 0
+    capabilities: 0
+    closed: false
+  }
+  my.authenticate_with_tls(cfg, true, sni, allow_fallback) catch e {
+    if my.use_tls {
+      my.tls_conn.close()
+    } else {
+      my.conn.close()
+    }
+    fail e
+  }
+  return my
+}
+
+pub fn connect_tls_config(cfg: MysqlConfig) -> MysqlConn fails MysqlError {
+  return connect_tls_sni(cfg, cfg.host, false)?
+}
+
+pub fn connect_tls(host: str, port: i64, user: str, password: str, database: str) -> MysqlConn fails MysqlError {
+  return connect_tls_config(MysqlConfig {
+    host: host
+    port: port
+    user: user
+    password: password
+    database: database
+  })?
+}
+
+pub struct MysqlPool {
+  pub host: str
+  pub port: i64
+  pub user: str
+  pub password: str
+  pub database: str
+  pub max_size: i64
+  idle: [MysqlConn]
+  active: i64
+}
+
+impl MysqlPool {
+  pub fn new(host: str, port: i64, user: str, password: str, database: str, max_size: i64) -> MysqlPool {
+    let cap = if max_size < 0 { 0 } else { max_size }
+    return MysqlPool {
+      host: host
+      port: port
+      user: user
+      password: password
+      database: database
+      max_size: cap
+      idle: []
+      active: 0
+    }
+  }
+
+  pub fn with_config(cfg: MysqlConfig, max_size: i64) -> MysqlPool {
+    return MysqlPool.new(cfg.host, cfg.port, cfg.user, cfg.password, cfg.database, max_size)
+  }
+
+  pub fn acquire(mut self) -> MysqlConn fails MysqlError {
+    while not self.idle.is_empty() {
+      match self.idle.pop() {
+        .Some(conn) => {
+          if not conn.closed {
+            self.active += 1
+            return conn
+          }
+        }
+        .None => {}
+      }
+    }
+    if self.active >= self.max_size {
+      fail .Protocol("MySQL connection pool exhausted (max_size=${self.max_size})")
+    }
+    let conn = connect(self.host, self.port, self.user, self.password, self.database)?
+    self.active += 1
+    return conn
+  }
+
+  pub fn release(mut self, conn: MysqlConn) {
+    if self.active > 0 {
+      self.active -= 1
+    }
+    if conn.closed {
+      return
+    }
+    if self.idle.len() + self.active < self.max_size {
+      self.idle.push(conn.clone())
+    } else {
+      var c = conn.clone()
+      c.close()
+    }
+  }
+
+  pub fn size(self) -> i64 {
+    return self.idle.len() + self.active
+  }
+
+  pub fn idle_count(self) -> i64 {
+    return self.idle.len()
+  }
+
+  pub fn active_count(self) -> i64 {
+    return self.active
+  }
+
+  pub fn close_all(mut self) {
+    for i in 0..self.idle.len() {
+      self.idle[i].close()
+    }
+    self.idle.clear()
+    self.active = 0
+  }
+}

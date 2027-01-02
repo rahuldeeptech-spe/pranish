@@ -1,0 +1,5 @@
+fn main() {
+  let a = Atomic.new(1)
+  a.set(2)
+  print(a.load())
+}

@@ -1,0 +1,6 @@
+fn bump(mut x: i64) { x += 1 }
+
+fn main() {
+  let f = bump
+  print(1)
+}

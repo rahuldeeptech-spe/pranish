@@ -1,0 +1,6 @@
+fn keep<K>(k: K) {
+  let m: Map<K, i64> = Map.new()
+  print(m, k)
+}
+
+fn main() {}

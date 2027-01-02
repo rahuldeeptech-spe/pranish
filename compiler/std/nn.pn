@@ -1,0 +1,1217 @@
+import std.autograd
+import std.json
+import std.math
+import std.simd
+import std.tensor
+import std.text
+
+pub struct Dense {
+  pub w: [[f64]]
+  pub b: [[f64]]
+}
+
+pub struct DenseGrad {
+  pub dw: [[f64]]
+  pub db: [[f64]]
+  pub dx: [[f64]]
+}
+
+pub struct Adam {
+  pub rate: f64
+  pub beta1: f64
+  pub beta2: f64
+  pub eps: f64
+  pub step: i64
+  pub mom: [[f64]]
+  pub sec: [[f64]]
+}
+
+pub struct AdamStep {
+  pub value: [[f64]]
+  pub state: Adam
+}
+
+pub struct Named {
+  pub names: [str]
+  pub values: [[[f64]]]
+}
+
+pub struct Vocab {
+  pub tokens: [str]
+}
+
+pub struct Embed {
+  pub table: [[f64]]
+}
+
+pub struct Attention {
+  pub wq: [[f64]]
+  pub wk: [[f64]]
+  pub wv: [[f64]]
+  pub wo: [[f64]]
+}
+
+pub struct AttnGrad {
+  pub dwq: [[f64]]
+  pub dwk: [[f64]]
+  pub dwv: [[f64]]
+  pub dwo: [[f64]]
+  pub dx: [[f64]]
+}
+
+struct Pass {
+  q: [[f64]]
+  k: [[f64]]
+  v: [[f64]]
+  weights: [[f64]]
+  ctx: [[f64]]
+  y: [[f64]]
+}
+
+fn matched(a: [[f64]], b: [[f64]]) -> bool {
+  let gap = tensor.subtract(a, b) else { return false }
+  return not gap.is_empty() or a.is_empty()
+}
+
+fn row_sum(a: [[f64]]) -> [[f64]]? {
+  if a.is_empty() { return .None }
+  let width = a[0].len()
+  var line: [f64] = []
+  for _j in 0..width { line.push(0.0) }
+  for i in 0..a.len() {
+    if a[i].len() != width { return .None }
+    for j in 0..width { line[j] += a[i][j] }
+  }
+  var out: [[f64]] = []
+  out.push(take line)
+  return out
+}
+
+fn glorot(rows: i64, cols: i64, seed: i64) -> [[f64]]? {
+  if rows < 1 or cols < 1 { return .None }
+  let raw = tensor.random(rows, cols, seed) else { return .None }
+  let limit = math.sqrt(6.0 / (rows + cols).to_f64())
+  var out: [[f64]] = []
+  for i in 0..raw.len() {
+    var line: [f64] = []
+    for j in 0..raw[i].len() { line.push((raw[i][j] * 2.0 - 1.0) * limit) }
+    out.push(take line)
+  }
+  return out
+}
+
+fn shift_seed(seed: i64, by: i64) -> i64 {
+  if seed > i64.max_value() - by { return seed - by }
+  return seed + by
+}
+
+pub fn dense(inputs: i64, outputs: i64, seed: i64) -> Dense? {
+  if inputs < 1 or outputs < 1 { return .None }
+  let w = glorot(inputs, outputs, seed) else { return .None }
+  let b = tensor.zeros(1, outputs) else { return .None }
+  return Dense { w: w, b: b }
+}
+
+fn add_bias(rows: [[f64]], bias: [[f64]]) -> [[f64]]? {
+  if bias.len() != 1 { return .None }
+  if rows.is_empty() {
+    var empty: [[f64]] = []
+    return empty
+  }
+  let width = bias[0].len()
+  if rows[0].len() != width { return .None }
+  var out: [[f64]] = []
+  for i in 0..rows.len() {
+    if rows[i].len() != width { return .None }
+    var line: [f64] = []
+    for j in 0..width { line.push(rows[i][j] + bias[0][j]) }
+    out.push(take line)
+  }
+  return out
+}
+
+pub fn dense_forward(layer: Dense, x: [[f64]]) -> [[f64]]? {
+  let prod = tensor.matmul(x, layer.w) else { return .None }
+  return add_bias(prod, layer.b)
+}
+
+pub fn dense_backward(layer: Dense, x: [[f64]], dy: [[f64]]) -> DenseGrad? {
+  let xt = tensor.transpose(x) else { return .None }
+  let dw = tensor.matmul(xt, dy) else { return .None }
+  let db = row_sum(dy) else { return .None }
+  let wt = tensor.transpose(layer.w) else { return .None }
+  let dx = tensor.matmul(dy, wt) else { return .None }
+  return DenseGrad { dw: dw, db: db, dx: dx }
+}
+
+pub fn relu_grad(x: [[f64]], upstream: [[f64]]) -> [[f64]]? {
+  if not matched(x, upstream) { return .None }
+  var out: [[f64]] = []
+  for i in 0..x.len() {
+    var line: [f64] = []
+    for j in 0..x[i].len() {
+      if x[i][j] > 0.0 { line.push(upstream[i][j]) } else { line.push(0.0) }
+    }
+    out.push(take line)
+  }
+  return out
+}
+
+pub fn sigmoid_grad(x: [[f64]], upstream: [[f64]]) -> [[f64]]? {
+  let y = tensor.sigmoid(x) else { return .None }
+  if not matched(y, upstream) { return .None }
+  var out: [[f64]] = []
+  for i in 0..y.len() {
+    var line: [f64] = []
+    for j in 0..y[i].len() {
+      let s = y[i][j]
+      line.push(upstream[i][j] * s * (1.0 - s))
+    }
+    out.push(take line)
+  }
+  return out
+}
+
+pub fn tanh_grad(x: [[f64]], upstream: [[f64]]) -> [[f64]]? {
+  let y = tensor.tanh(x) else { return .None }
+  if not matched(y, upstream) { return .None }
+  var out: [[f64]] = []
+  for i in 0..y.len() {
+    var line: [f64] = []
+    for j in 0..y[i].len() {
+      let t = y[i][j]
+      line.push(upstream[i][j] * (1.0 - t * t))
+    }
+    out.push(take line)
+  }
+  return out
+}
+
+pub fn softmax_grad(probs: [[f64]], upstream: [[f64]]) -> [[f64]]? {
+  if not matched(probs, upstream) { return .None }
+  if probs.is_empty() {
+    var empty: [[f64]] = []
+    return empty
+  }
+  if probs[0].is_empty() { return .None }
+  var out: [[f64]] = []
+  for i in 0..probs.len() {
+    var dot = 0.0
+    for j in 0..probs[i].len() { dot += probs[i][j] * upstream[i][j] }
+    var line: [f64] = []
+    for j in 0..probs[i].len() { line.push(probs[i][j] * (upstream[i][j] - dot)) }
+    out.push(take line)
+  }
+  return out
+}
+
+pub fn mse(pred: [[f64]], target: [[f64]]) -> f64? {
+  let gap = tensor.subtract(pred, target) else { return .None }
+  if gap.is_empty() or gap[0].is_empty() { return .None }
+  let sq = tensor.multiply(gap, gap) else { return .None }
+  let total = tensor.sum(sq) else { return .None }
+  let n = gap.len() * gap[0].len()
+  return total / n.to_f64()
+}
+
+pub fn mse_grad(pred: [[f64]], target: [[f64]]) -> [[f64]]? {
+  let gap = tensor.subtract(pred, target) else { return .None }
+  if gap.is_empty() or gap[0].is_empty() { return .None }
+  let n = gap.len() * gap[0].len()
+  return tensor.scale(gap, 2.0 / n.to_f64())
+}
+
+pub fn cross_entropy(prob: [[f64]], target: [[f64]]) -> f64? {
+  if not matched(prob, target) { return .None }
+  if prob.is_empty() or prob[0].is_empty() { return .None }
+  let rows = prob.len().to_f64()
+  var total = 0.0
+  for i in 0..prob.len() {
+    for j in 0..prob[i].len() {
+      let p = math.max(prob[i][j], 0.000000000001)
+      total -= target[i][j] * math.log(p)
+    }
+  }
+  return total / rows
+}
+
+pub fn cross_entropy_grad(prob: [[f64]], target: [[f64]]) -> [[f64]]? {
+  if not matched(prob, target) { return .None }
+  if prob.is_empty() or prob[0].is_empty() { return .None }
+  let scale = 1.0 / prob.len().to_f64()
+  var out: [[f64]] = []
+  for i in 0..prob.len() {
+    var line: [f64] = []
+    for j in 0..prob[i].len() {
+      let p = prob[i][j]
+      if p > 0.000000000001 { line.push((0.0 - target[i][j]) / p * scale) } else { line.push(0.0) }
+    }
+    out.push(take line)
+  }
+  return out
+}
+
+pub fn logit_loss(logits: [[f64]], target: [[f64]]) -> f64? {
+  let prob = tensor.softmax(logits) else { return .None }
+  return cross_entropy(prob, target)
+}
+
+pub fn logit_grad(logits: [[f64]], target: [[f64]]) -> [[f64]]? {
+  let prob = tensor.softmax(logits) else { return .None }
+  if not matched(prob, target) { return .None }
+  let scale = 1.0 / prob.len().to_f64()
+  var out: [[f64]] = []
+  for i in 0..prob.len() {
+    var mass = 0.0
+    for j in 0..target[i].len() { mass += target[i][j] }
+    var line: [f64] = []
+    for j in 0..prob[i].len() { line.push((prob[i][j] * mass - target[i][j]) * scale) }
+    out.push(take line)
+  }
+  return out
+}
+
+pub fn descend(value: [[f64]], grad: [[f64]], rate: f64) -> [[f64]]? {
+  let step = tensor.scale(grad, rate) else { return .None }
+  return tensor.subtract(value, step)
+}
+
+pub fn adam(rows: i64, cols: i64, rate: f64) -> Adam? {
+  if rows < 0 or cols < 0 { return .None }
+  let mom = tensor.zeros(rows, cols) else { return .None }
+  let sec = tensor.zeros(rows, cols) else { return .None }
+  return Adam { rate: rate, beta1: 0.9, beta2: 0.999, eps: 0.00000001, step: 0, mom: mom, sec: sec }
+}
+
+fn squares(a: [[f64]]) -> [[f64]] {
+  var out: [[f64]] = []
+  for i in 0..a.len() {
+    var line: [f64] = []
+    for j in 0..a[i].len() { line.push(a[i][j] * a[i][j]) }
+    out.push(take line)
+  }
+  return out
+}
+
+fn sqrt_mat(a: [[f64]]) -> [[f64]] {
+  var out: [[f64]] = []
+  for i in 0..a.len() {
+    var line: [f64] = []
+    for j in 0..a[i].len() { line.push(math.sqrt(a[i][j])) }
+    out.push(take line)
+  }
+  return out
+}
+
+fn add_num(a: [[f64]], k: f64) -> [[f64]] {
+  var out: [[f64]] = []
+  for i in 0..a.len() {
+    var line: [f64] = []
+    for j in 0..a[i].len() { line.push(a[i][j] + k) }
+    out.push(take line)
+  }
+  return out
+}
+
+fn div_mat(a: [[f64]], b: [[f64]]) -> [[f64]]? {
+  if not matched(a, b) { return .None }
+  var out: [[f64]] = []
+  for i in 0..a.len() {
+    var line: [f64] = []
+    for j in 0..a[i].len() { line.push(a[i][j] / b[i][j]) }
+    out.push(take line)
+  }
+  return out
+}
+
+pub fn adam_apply(state: Adam, value: [[f64]], grad: [[f64]]) -> AdamStep? {
+  if not matched(value, grad) or not matched(value, state.mom) or not matched(value, state.sec) { return .None }
+  if value.is_empty() { return .None }
+  let mom_keep = tensor.scale(state.mom, state.beta1) else { return .None }
+  let mom_new = tensor.scale(grad, 1.0 - state.beta1) else { return .None }
+  let mom = tensor.add(mom_keep, mom_new) else { return .None }
+  let sq = squares(grad)
+  let sec_keep = tensor.scale(state.sec, state.beta2) else { return .None }
+  let sec_new = tensor.scale(sq, 1.0 - state.beta2) else { return .None }
+  let sec = tensor.add(sec_keep, sec_new) else { return .None }
+  let t = state.step + 1
+  let bc1 = 1.0 - math.pow(state.beta1, t.to_f64())
+  let bc2 = 1.0 - math.pow(state.beta2, t.to_f64())
+  let mhat = tensor.scale(mom, 1.0 / bc1) else { return .None }
+  let vhat = tensor.scale(sec, 1.0 / bc2) else { return .None }
+  let denom = add_num(sqrt_mat(vhat), state.eps)
+  let direction = div_mat(mhat, denom) else { return .None }
+  let delta = tensor.scale(direction, state.rate) else { return .None }
+  let next = tensor.subtract(value, delta) else { return .None }
+  let updated = Adam { rate: state.rate, beta1: state.beta1, beta2: state.beta2, eps: state.eps, step: t, mom: mom, sec: sec }
+  return AdamStep { value: next, state: updated }
+}
+
+fn matrix_json(a: [[f64]]) -> json.Json {
+  var rows: [json.Json] = []
+  for i in 0..a.len() {
+    var cells: [json.Json] = []
+    for j in 0..a[i].len() { cells.push(json.Json.Number(a[i][j])) }
+    rows.push(json.Json.List(take cells))
+  }
+  return json.Json.List(take rows)
+}
+
+fn read_matrix(v: json.Json) -> [[f64]]? {
+  match v {
+    .List(rows) => {
+      var out: [[f64]] = []
+      for row in rows {
+        match row {
+          .List(cells) => {
+            var line: [f64] = []
+            for cell in cells {
+              match cell {
+                .Number(n) => line.push(n)
+                _ => return .None
+              }
+            }
+            out.push(take line)
+          }
+          _ => return .None
+        }
+      }
+      return tensor.create(out)
+    }
+    _ => return .None
+  }
+}
+
+pub fn save_matrix(a: [[f64]]) -> str {
+  return matrix_json(a).to_text()
+}
+
+pub fn load_matrix(raw: str) -> [[f64]]? {
+  let v = json.parse(raw) catch _e { return .None }
+  return read_matrix(v)
+}
+
+pub fn save_dense(layer: Dense) -> str {
+  var obj: Map<str, json.Json> = Map.new()
+  obj.set("w", matrix_json(layer.w))
+  obj.set("b", matrix_json(layer.b))
+  return json.Json.Object(obj).to_text()
+}
+
+pub fn load_dense(raw: str) -> Dense? {
+  let v = json.parse(raw) catch _e { return .None }
+  let wj = v.field("w") else { return .None }
+  let bj = v.field("b") else { return .None }
+  let w = read_matrix(wj) else { return .None }
+  let b = read_matrix(bj) else { return .None }
+  if w.is_empty() or b.len() != 1 { return .None }
+  if w[0].len() != b[0].len() { return .None }
+  return Dense { w: w, b: b }
+}
+
+pub fn save_named(names: [str], values: [[[f64]]]) -> str? {
+  if names.len() != values.len() { return .None }
+  for i in 0..names.len() {
+    for k in 0..i {
+      if names[k] == names[i] { return .None }
+    }
+  }
+  var obj: Map<str, json.Json> = Map.new()
+  for i in 0..names.len() { obj.set(names[i], matrix_json(values[i])) }
+  return json.Json.Object(obj).to_text()
+}
+
+pub fn load_named(raw: str) -> Named? {
+  let v = json.parse(raw) catch _e { return .None }
+  match v {
+    .Object(items) => {
+      var names: [str] = []
+      var values: [[[f64]]] = []
+      for name in items.keys() {
+        let mat = read_matrix(items[name].clone()) else { return .None }
+        names.push(name)
+        values.push(take mat)
+      }
+      return Named { names: names, values: values }
+    }
+    _ => return .None
+  }
+}
+
+pub fn words_of(source: str) -> [str] {
+  return text.words(source)
+}
+
+pub fn chars_of(source: str) -> [str] {
+  return source.chars()
+}
+
+pub fn vocab_of(tokens: [str]) -> Vocab {
+  var kept: [str] = []
+  for token in tokens {
+    if not kept.contains(token) { kept.push(token) }
+  }
+  return Vocab { tokens: kept }
+}
+
+fn find_token(tokens: [str], want: str) -> i64? {
+  for i in 0..tokens.len() {
+    if tokens[i] == want { return i }
+  }
+  return .None
+}
+
+pub fn encode(known: Vocab, tokens: [str]) -> [i64]? {
+  var ids: [i64] = []
+  for token in tokens {
+    let id = find_token(known.tokens, token) else { return .None }
+    ids.push(id)
+  }
+  return ids
+}
+
+pub fn decode(known: Vocab, ids: [i64]) -> [str]? {
+  var out: [str] = []
+  for id in ids {
+    if id < 0 or id >= known.tokens.len() { return .None }
+    out.push(known.tokens[id])
+  }
+  return out
+}
+
+pub fn embed(rows: i64, dim: i64, seed: i64) -> Embed? {
+  if rows < 1 or dim < 1 { return .None }
+  let raw = tensor.random(rows, dim, seed) else { return .None }
+  let limit = 1.0 / math.sqrt(dim.to_f64())
+  var table: [[f64]] = []
+  for i in 0..raw.len() {
+    var line: [f64] = []
+    for j in 0..raw[i].len() { line.push((raw[i][j] * 2.0 - 1.0) * limit) }
+    table.push(take line)
+  }
+  return Embed { table: table }
+}
+
+pub fn embed_forward(table: [[f64]], ids: [i64]) -> [[f64]]? {
+  if table.is_empty() or table[0].is_empty() { return .None }
+  let width = table[0].len()
+  var out: [[f64]] = []
+  for n in 0..ids.len() {
+    let id = ids[n]
+    if id < 0 or id >= table.len() { return .None }
+    if table[id].len() != width { return .None }
+    out.push(table[id].clone())
+  }
+  return out
+}
+
+pub fn embed_backward(table: [[f64]], ids: [i64], dy: [[f64]]) -> [[f64]]? {
+  if table.is_empty() or table[0].is_empty() { return .None }
+  if ids.len() != dy.len() { return .None }
+  let width = table[0].len()
+  let grad = tensor.zeros(table.len(), width) else { return .None }
+  var out = grad
+  for n in 0..ids.len() {
+    let id = ids[n]
+    if id < 0 or id >= out.len() { return .None }
+    if dy[n].len() != width or table[id].len() != width { return .None }
+    for j in 0..width { out[id][j] += dy[n][j] }
+  }
+  return out
+}
+
+pub fn attention(dim: i64, seed: i64) -> Attention? {
+  if dim < 1 { return .None }
+  let wq = glorot(dim, dim, seed) else { return .None }
+  let wk = glorot(dim, dim, shift_seed(seed, 1)) else { return .None }
+  let wv = glorot(dim, dim, shift_seed(seed, 2)) else { return .None }
+  let wo = glorot(dim, dim, shift_seed(seed, 3)) else { return .None }
+  return Attention { wq: wq, wk: wk, wv: wv, wo: wo }
+}
+
+fn run(model: Attention, x: [[f64]]) -> Pass? {
+  let q = tensor.matmul(x, model.wq) else { return .None }
+  let k = tensor.matmul(x, model.wk) else { return .None }
+  let v = tensor.matmul(x, model.wv) else { return .None }
+  if q.is_empty() or q[0].is_empty() { return .None }
+  let kt = tensor.transpose(k) else { return .None }
+  let raw = tensor.matmul(q, kt) else { return .None }
+  let unit = 1.0 / math.sqrt(q[0].len().to_f64())
+  let scaled = tensor.scale(raw, unit) else { return .None }
+  let weights = tensor.softmax(scaled) else { return .None }
+  let ctx = tensor.matmul(weights, v) else { return .None }
+  let y = tensor.matmul(ctx, model.wo) else { return .None }
+  return Pass { q: q, k: k, v: v, weights: weights, ctx: ctx, y: y }
+}
+
+pub fn attend(model: Attention, x: [[f64]]) -> [[f64]]? {
+  let done = run(model, x) else { return .None }
+  return done.y.clone()
+}
+
+pub fn attend_backward(model: Attention, x: [[f64]], dy: [[f64]]) -> AttnGrad? {
+  let done = run(model, x) else { return .None }
+  if dy.is_empty() or done.y.len() != dy.len() or done.y[0].len() != dy[0].len() { return .None }
+  let unit = 1.0 / math.sqrt(done.q[0].len().to_f64())
+  let wt = tensor.transpose(model.wo) else { return .None }
+  let dctx = tensor.matmul(dy, wt) else { return .None }
+  let vt = tensor.transpose(done.v) else { return .None }
+  let da = tensor.matmul(dctx, vt) else { return .None }
+  let at = tensor.transpose(done.weights) else { return .None }
+  let dv = tensor.matmul(at, dctx) else { return .None }
+  let xt = tensor.transpose(x) else { return .None }
+  let dwv = tensor.matmul(xt, dv) else { return .None }
+  let wvt = tensor.transpose(model.wv) else { return .None }
+  let dxv = tensor.matmul(dv, wvt) else { return .None }
+  let dscaled = softmax_grad(done.weights, da) else { return .None }
+  let draw = tensor.scale(dscaled, unit) else { return .None }
+  let dq = tensor.matmul(draw, done.k) else { return .None }
+  let rt = tensor.transpose(draw) else { return .None }
+  let dk = tensor.matmul(rt, done.q) else { return .None }
+  let dwq = tensor.matmul(xt, dq) else { return .None }
+  let dwk = tensor.matmul(xt, dk) else { return .None }
+  let wqt = tensor.transpose(model.wq) else { return .None }
+  let dxq = tensor.matmul(dq, wqt) else { return .None }
+  let wkt = tensor.transpose(model.wk) else { return .None }
+  let dxk = tensor.matmul(dk, wkt) else { return .None }
+  let ct = tensor.transpose(done.ctx) else { return .None }
+  let dwo = tensor.matmul(ct, dy) else { return .None }
+  let sum1 = tensor.add(dxq, dxk) else { return .None }
+  let dx = tensor.add(sum1, dxv) else { return .None }
+  return AttnGrad { dwq: dwq, dwk: dwk, dwv: dwv, dwo: dwo, dx: dx }
+}
+
+pub struct LayerNorm {
+  pub gamma: [f64]
+  pub beta: [f64]
+  pub eps: f64
+}
+
+pub struct LayerNormGrad {
+  pub dx: [[f64]]
+  pub dgamma: [f64]
+  pub dbeta: [f64]
+}
+
+pub struct Linear {
+  pub weight: [[f64]]
+  pub bias: [f64]
+}
+
+pub struct LinearGrad {
+  pub dw: [[f64]]
+  pub db: [f64]
+  pub dx: [[f64]]
+}
+
+pub struct CrossEntropyLoss {
+  pub label_smoothing: f64
+}
+
+pub struct MultiHeadAttention {
+  pub embed_dim: i64
+  pub num_heads: i64
+  pub head_dim: i64
+  pub wq: [[f64]]
+  pub wk: [[f64]]
+  pub wv: [[f64]]
+  pub wo: [[f64]]
+}
+
+pub struct AdamW {
+  pub lr: f64
+  pub weight_decay: f64
+  pub beta1: f64
+  pub beta2: f64
+  pub eps: f64
+  pub step: i64
+  pub m: [[f64]]
+  pub v: [[f64]]
+}
+
+pub struct AdamWStep {
+  pub value: [[f64]]
+  pub state: AdamW
+}
+
+pub struct AdamWVec {
+  pub lr: f64
+  pub weight_decay: f64
+  pub beta1: f64
+  pub beta2: f64
+  pub eps: f64
+  pub step: i64
+  pub m: [f64]
+  pub v: [f64]
+}
+
+pub struct AdamWVecStep {
+  pub value: [f64]
+  pub state: AdamWVec
+}
+
+fn rectangular_mat(a: [[f64]]) -> bool {
+  if a.is_empty() or a[0].is_empty() { return false }
+  let w = a[0].len()
+  for row in a {
+    if row.len() != w { return false }
+  }
+  return true
+}
+
+pub fn layer_norm(dim: i64, eps: f64) -> LayerNorm? {
+  if dim < 1 or eps <= 0.0 or not math.is_finite(eps) { return .None }
+  var gamma: [f64] = []
+  var beta: [f64] = []
+  for _i in 0..dim {
+    gamma.push(1.0)
+    beta.push(0.0)
+  }
+  return LayerNorm { gamma: gamma, beta: beta, eps: eps }
+}
+
+pub fn layer_norm_forward(ln: LayerNorm, x: [[f64]]) -> [[f64]]? {
+  if not rectangular_mat(x) { return .None }
+  let d = ln.gamma.len()
+  if d < 1 or ln.beta.len() != d or x[0].len() != d { return .None }
+  if ln.eps <= 0.0 { return .None }
+  var out: [[f64]] = []
+  let df = d.to_f64()
+  for r in 0..x.len() {
+    var total = 0.0
+    for j in 0..d { total += x[r][j] }
+    let mean = total / df
+    var sq_sum = 0.0
+    for j in 0..d {
+      let diff = x[r][j] - mean
+      sq_sum += diff * diff
+    }
+    let inv_std = 1.0 / math.sqrt(sq_sum / df + ln.eps)
+    var row: [f64] = []
+    for j in 0..d {
+      let xhat = (x[r][j] - mean) * inv_std
+      row.push(ln.gamma[j] * xhat + ln.beta[j])
+    }
+    out.push(take row)
+  }
+  return out
+}
+
+pub fn layer_norm_backward(ln: LayerNorm, x: [[f64]], dy: [[f64]]) -> LayerNormGrad? {
+  if not rectangular_mat(x) or not matched(x, dy) { return .None }
+  let d = ln.gamma.len()
+  if d < 1 or ln.beta.len() != d or x[0].len() != d { return .None }
+  if ln.eps <= 0.0 { return .None }
+  var dgamma: [f64] = []
+  var dbeta: [f64] = []
+  for _j in 0..d {
+    dgamma.push(0.0)
+    dbeta.push(0.0)
+  }
+  var dx: [[f64]] = []
+  let df = d.to_f64()
+  for r in 0..x.len() {
+    var total = 0.0
+    for j in 0..d { total += x[r][j] }
+    let mean = total / df
+    var sq_sum = 0.0
+    for j in 0..d {
+      let diff = x[r][j] - mean
+      sq_sum += diff * diff
+    }
+    let inv_std = 1.0 / math.sqrt(sq_sum / df + ln.eps)
+    var xhat: [f64] = []
+    var dxhat: [f64] = []
+    var sum_dxhat = 0.0
+    for j in 0..d {
+      let xh = (x[r][j] - mean) * inv_std
+      let dxh = dy[r][j] * ln.gamma[j]
+      xhat.push(xh)
+      dxhat.push(dxh)
+      dbeta[j] += dy[r][j]
+      dgamma[j] += dy[r][j] * xh
+      sum_dxhat += dxh
+    }
+    let mean_dxhat = sum_dxhat / df
+    let mean_dxhat_xhat = simd.dot_f64(dxhat, xhat) / df
+    var dx_row: [f64] = []
+    for j in 0..d {
+      dx_row.push(inv_std * (dxhat[j] - mean_dxhat - xhat[j] * mean_dxhat_xhat))
+    }
+    dx.push(take dx_row)
+  }
+  return LayerNormGrad { dx: dx, dgamma: dgamma, dbeta: dbeta }
+}
+
+impl LayerNorm {
+  pub fn forward(self, x: [[f64]]) -> [[f64]]? {
+    return layer_norm_forward(self, x)
+  }
+
+  pub fn backward(self, x: [[f64]], dy: [[f64]]) -> LayerNormGrad? {
+    return layer_norm_backward(self, x, dy)
+  }
+}
+
+pub fn linear(in_features: i64, out_features: i64, seed: i64) -> Linear? {
+  if in_features < 1 or out_features < 1 { return .None }
+  let weight = glorot(in_features, out_features, seed) else { return .None }
+  var bias: [f64] = []
+  for _j in 0..out_features { bias.push(0.0) }
+  return Linear { weight: weight, bias: bias }
+}
+
+pub fn linear_forward(layer: Linear, x: [[f64]]) -> [[f64]]? {
+  if not rectangular_mat(x) or not rectangular_mat(layer.weight) { return .None }
+  let out_dim = layer.bias.len()
+  if layer.weight[0].len() != out_dim { return .None }
+  let prod = tensor.matmul_gpu(x, layer.weight) else { return .None }
+  var out: [[f64]] = []
+  for r in 0..prod.len() {
+    var row: [f64] = []
+    for j in 0..out_dim {
+      row.push(prod[r][j] + layer.bias[j])
+    }
+    out.push(take row)
+  }
+  return out
+}
+
+pub fn linear_backward(layer: Linear, x: [[f64]], dy: [[f64]]) -> LinearGrad? {
+  if not rectangular_mat(x) or not rectangular_mat(dy) or not rectangular_mat(layer.weight) {
+    return .None
+  }
+  let out_dim = layer.bias.len()
+  if x.len() != dy.len() or x[0].len() != layer.weight.len() { return .None }
+  if dy[0].len() != out_dim or layer.weight[0].len() != out_dim { return .None }
+  let xt = tensor.transpose(x) else { return .None }
+  let dw = tensor.matmul_gpu(xt, dy) else { return .None }
+  let wt = tensor.transpose(layer.weight) else { return .None }
+  let dx = tensor.matmul_gpu(dy, wt) else { return .None }
+  var db: [f64] = []
+  for _j in 0..out_dim { db.push(0.0) }
+  for r in 0..dy.len() {
+    for j in 0..out_dim {
+      db[j] += dy[r][j]
+    }
+  }
+  return LinearGrad { dw: dw, db: db, dx: dx }
+}
+
+impl Linear {
+  pub fn forward(self, x: [[f64]]) -> [[f64]]? {
+    return linear_forward(self, x)
+  }
+
+  pub fn backward(self, x: [[f64]], dy: [[f64]]) -> LinearGrad? {
+    return linear_backward(self, x, dy)
+  }
+}
+
+fn gelu_scalar(x: f64) -> f64 {
+  let c = math.sqrt(2.0 / math.pi())
+  let inner = c * (x + 0.044715 * x * x * x)
+  return 0.5 * x * (1.0 + math.tanh(inner))
+}
+
+fn gelu_deriv_scalar(x: f64) -> f64 {
+  let c = math.sqrt(2.0 / math.pi())
+  let x2 = x * x
+  let inner = c * (x + 0.044715 * x2 * x)
+  let t = math.tanh(inner)
+  let d_inner = c * (1.0 + 3.0 * 0.044715 * x2)
+  return 0.5 * (1.0 + t) + 0.5 * x * (1.0 - t * t) * d_inner
+}
+
+pub fn gelu(x: [[f64]]) -> [[f64]]? {
+  if not rectangular_mat(x) { return .None }
+  var out: [[f64]] = []
+  for row in x {
+    var line: [f64] = []
+    for v in row {
+      line.push(gelu_scalar(v))
+    }
+    out.push(take line)
+  }
+  return out
+}
+
+pub fn gelu_grad(x: [[f64]], upstream: [[f64]]) -> [[f64]]? {
+  if not matched(x, upstream) { return .None }
+  var out: [[f64]] = []
+  for r in 0..x.len() {
+    var line: [f64] = []
+    for c in 0..x[r].len() {
+      line.push(upstream[r][c] * gelu_deriv_scalar(x[r][c]))
+    }
+    out.push(take line)
+  }
+  return out
+}
+
+pub fn autograd_gelu(t: autograd.Tape, x: autograd.Var) -> (autograd.Tape, autograd.Var)? {
+  let (t1, x2) = autograd.mul(t, x, x) else { return .None }
+  let (t2, x3) = autograd.mul(t1, x2, x) else { return .None }
+  let (t3, k_cubed) = autograd.scalar(t2, 0.044715, false)
+  let (t4, term) = autograd.mul(t3, k_cubed, x3) else { return .None }
+  let (t5, poly) = autograd.add(t4, x, term) else { return .None }
+  let (t6, k_sqrt) = autograd.scalar(t5, math.sqrt(2.0 / math.pi()), false)
+  let (t7, inner) = autograd.mul(t6, k_sqrt, poly) else { return .None }
+  let (t8, th) = autograd.tanh(t7, inner) else { return .None }
+  let (t9, one) = autograd.scalar(t8, 1.0, false)
+  let (t10, one_plus) = autograd.add(t9, one, th) else { return .None }
+  let (t11, half) = autograd.scalar(t10, 0.5, false)
+  let (t12, half_x) = autograd.mul(t11, half, x) else { return .None }
+  return autograd.mul(t12, half_x, one_plus)
+}
+
+fn build_one_hot(rows: i64, cols: i64, targets: [i64], smoothing: f64) -> [[f64]]? {
+  if rows < 1 or cols < 1 or targets.len() != rows { return .None }
+  let s = if smoothing < 0.0 { 0.0 } else if smoothing >= 1.0 { 0.999 } else { smoothing }
+  let off = s / cols.to_f64()
+  let on = (1.0 - s) + off
+  var mat: [[f64]] = []
+  for r in 0..rows {
+    let cls = targets[r]
+    if cls < 0 or cls >= cols { return .None }
+    var row: [f64] = []
+    for c in 0..cols {
+      if c == cls { row.push(on) } else { row.push(off) }
+    }
+    mat.push(take row)
+  }
+  return mat
+}
+
+impl CrossEntropyLoss {
+  pub fn new() -> CrossEntropyLoss {
+    return CrossEntropyLoss { label_smoothing: 0.0 }
+  }
+
+  pub fn with_smoothing(smoothing: f64) -> CrossEntropyLoss {
+    return CrossEntropyLoss { label_smoothing: smoothing }
+  }
+
+  pub fn forward(self, logits: [[f64]], targets: [i64]) -> f64? {
+    if not rectangular_mat(logits) { return .None }
+    let one_hot = build_one_hot(logits.len(), logits[0].len(), targets, self.label_smoothing) else { return .None }
+    let t = autograd.tape()
+    let (t1, vl) = autograd.mat(t, logits, true) else { return .None }
+    let (t2, vt) = autograd.mat(t1, one_hot, false) else { return .None }
+    let (t3, loss_v) = autograd.cross_entropy_loss(t2, vl, vt) else { return .None }
+    return autograd.value(t3, loss_v)
+  }
+
+  pub fn backward(self, logits: [[f64]], targets: [i64]) -> [[f64]]? {
+    if not rectangular_mat(logits) { return .None }
+    let one_hot = build_one_hot(logits.len(), logits[0].len(), targets, self.label_smoothing) else { return .None }
+    let t = autograd.tape()
+    let (t1, vl) = autograd.mat(t, logits, true) else { return .None }
+    let (t2, vt) = autograd.mat(t1, one_hot, false) else { return .None }
+    let (t3, loss_v) = autograd.cross_entropy_loss(t2, vl, vt) else { return .None }
+    let t4 = autograd.backward(t3, loss_v)
+    return autograd.grads_2d(t4, vl)
+  }
+}
+
+pub fn cross_entropy_loss(logits: [[f64]], targets: [i64]) -> f64? {
+  return CrossEntropyLoss.new().forward(logits, targets)
+}
+
+pub fn cross_entropy_loss_grad(logits: [[f64]], targets: [i64]) -> [[f64]]? {
+  return CrossEntropyLoss.new().backward(logits, targets)
+}
+
+pub fn multi_head_attention(embed_dim: i64, num_heads: i64, seed: i64) -> MultiHeadAttention? {
+  if embed_dim < 1 or num_heads < 1 or embed_dim % num_heads != 0 { return .None }
+  let head_dim = embed_dim / num_heads
+  let wq = glorot(embed_dim, embed_dim, seed) else { return .None }
+  let wk = glorot(embed_dim, embed_dim, shift_seed(seed, 1)) else { return .None }
+  let wv = glorot(embed_dim, embed_dim, shift_seed(seed, 2)) else { return .None }
+  let wo = glorot(embed_dim, embed_dim, shift_seed(seed, 3)) else { return .None }
+  return MultiHeadAttention {
+    embed_dim: embed_dim,
+    num_heads: num_heads,
+    head_dim: head_dim,
+    wq: wq,
+    wk: wk,
+    wv: wv,
+    wo: wo
+  }
+}
+
+fn slice_head(mat: [[f64]], head_idx: i64, head_dim: i64) -> [[f64]] {
+  let start = head_idx * head_dim
+  var out: [[f64]] = []
+  for r in 0..mat.len() {
+    var row: [f64] = []
+    for j in 0..head_dim {
+      row.push(mat[r][start + j])
+    }
+    out.push(take row)
+  }
+  return out
+}
+
+pub fn mha_forward(mha: MultiHeadAttention, x: [[f64]], causal: bool) -> [[f64]]? {
+  if not rectangular_mat(x) { return .None }
+  if x[0].len() != mha.embed_dim { return .None }
+  if mha.head_dim < 1 or mha.num_heads * mha.head_dim != mha.embed_dim { return .None }
+  let q = tensor.matmul_gpu(x, mha.wq) else { return .None }
+  let k = tensor.matmul_gpu(x, mha.wk) else { return .None }
+  let v = tensor.matmul_gpu(x, mha.wv) else { return .None }
+  let seq_len = x.len()
+  let scale = 1.0 / math.sqrt(mha.head_dim.to_f64())
+
+  var concat: [[f64]] = []
+  for _r in 0..seq_len {
+    var row: [f64] = []
+    for _c in 0..mha.embed_dim { row.push(0.0) }
+    concat.push(take row)
+  }
+
+  for h in 0..mha.num_heads {
+    let qh = slice_head(q, h, mha.head_dim)
+    let kh = slice_head(k, h, mha.head_dim)
+    let vh = slice_head(v, h, mha.head_dim)
+    var scores: [[f64]] = []
+    for i in 0..seq_len {
+      var row: [f64] = []
+      for j in 0..seq_len {
+        if causal and j > i {
+          row.push(-1000000000.0)
+        } else {
+          row.push(simd.dot_f64(qh[i], kh[j]) * scale)
+        }
+      }
+      scores.push(take row)
+    }
+    let probs = tensor.softmax(scores) else { return .None }
+    let ctx = tensor.matmul_gpu(probs, vh) else { return .None }
+    let offset = h * mha.head_dim
+    for i in 0..seq_len {
+      for j in 0..mha.head_dim {
+        concat[i][offset + j] = ctx[i][j]
+      }
+    }
+  }
+
+  return tensor.matmul_gpu(concat, mha.wo)
+}
+
+impl MultiHeadAttention {
+  pub fn forward(self, x: [[f64]], causal: bool) -> [[f64]]? {
+    return mha_forward(self, x, causal)
+  }
+}
+
+pub fn adamw_with(rows: i64, cols: i64, lr: f64, weight_decay: f64, beta1: f64, beta2: f64, eps: f64) -> AdamW? {
+  if rows < 0 or cols < 0 or lr < 0.0 or weight_decay < 0.0 or eps <= 0.0 { return .None }
+  if beta1 <= 0.0 or beta1 >= 1.0 or beta2 <= 0.0 or beta2 >= 1.0 { return .None }
+  let m = tensor.zeros(rows, cols) else { return .None }
+  let v = tensor.zeros(rows, cols) else { return .None }
+  return AdamW {
+    lr: lr,
+    weight_decay: weight_decay,
+    beta1: beta1,
+    beta2: beta2,
+    eps: eps,
+    step: 0,
+    m: m,
+    v: v
+  }
+}
+
+pub fn adamw(rows: i64, cols: i64, lr: f64, weight_decay: f64) -> AdamW? {
+  return adamw_with(rows, cols, lr, weight_decay, 0.9, 0.999, 0.00000001)
+}
+
+pub fn adamw_step_lr(state: AdamW, value: [[f64]], grad: [[f64]], lr: f64) -> AdamWStep? {
+  if not matched(value, grad) or not matched(value, state.m) or not matched(value, state.v) {
+    return .None
+  }
+  let t = state.step + 1
+  let bc1 = 1.0 - math.pow(state.beta1, t.to_f64())
+  let bc2 = 1.0 - math.pow(state.beta2, t.to_f64())
+  let decay_factor = 1.0 - lr * state.weight_decay
+  var next_m: [[f64]] = []
+  var next_v: [[f64]] = []
+  var next_val: [[f64]] = []
+  for i in 0..value.len() {
+    var m_row: [f64] = []
+    var v_row: [f64] = []
+    var w_row: [f64] = []
+    for j in 0..value[i].len() {
+      let g = grad[i][j]
+      let m_new = state.beta1 * state.m[i][j] + (1.0 - state.beta1) * g
+      let v_new = state.beta2 * state.v[i][j] + (1.0 - state.beta2) * g * g
+      let m_hat = m_new / bc1
+      let v_hat = v_new / bc2
+      let w_decayed = value[i][j] * decay_factor
+      let w_new = w_decayed - lr * m_hat / (math.sqrt(v_hat) + state.eps)
+      m_row.push(m_new)
+      v_row.push(v_new)
+      w_row.push(w_new)
+    }
+    next_m.push(take m_row)
+    next_v.push(take v_row)
+    next_val.push(take w_row)
+  }
+  let updated = AdamW {
+    lr: state.lr,
+    weight_decay: state.weight_decay,
+    beta1: state.beta1,
+    beta2: state.beta2,
+    eps: state.eps,
+    step: t,
+    m: next_m,
+    v: next_v
+  }
+  return AdamWStep { value: next_val, state: updated }
+}
+
+pub fn adamw_step(state: AdamW, value: [[f64]], grad: [[f64]]) -> AdamWStep? {
+  return adamw_step_lr(state, value, grad, state.lr)
+}
+
+pub fn adamw_vec_with(len: i64, lr: f64, weight_decay: f64, beta1: f64, beta2: f64, eps: f64) -> AdamWVec? {
+  if len < 0 or lr < 0.0 or weight_decay < 0.0 or eps <= 0.0 { return .None }
+  if beta1 <= 0.0 or beta1 >= 1.0 or beta2 <= 0.0 or beta2 >= 1.0 { return .None }
+  var m: [f64] = []
+  var v: [f64] = []
+  for _i in 0..len {
+    m.push(0.0)
+    v.push(0.0)
+  }
+  return AdamWVec {
+    lr: lr,
+    weight_decay: weight_decay,
+    beta1: beta1,
+    beta2: beta2,
+    eps: eps,
+    step: 0,
+    m: m,
+    v: v
+  }
+}
+
+pub fn adamw_vec(len: i64, lr: f64, weight_decay: f64) -> AdamWVec? {
+  return adamw_vec_with(len, lr, weight_decay, 0.9, 0.999, 0.00000001)
+}
+
+pub fn adamw_vec_step_lr(state: AdamWVec, value: [f64], grad: [f64], lr: f64) -> AdamWVecStep? {
+  if value.len() != grad.len() or value.len() != state.m.len() or value.len() != state.v.len() {
+    return .None
+  }
+  let t = state.step + 1
+  let bc1 = 1.0 - math.pow(state.beta1, t.to_f64())
+  let bc2 = 1.0 - math.pow(state.beta2, t.to_f64())
+  let decay_factor = 1.0 - lr * state.weight_decay
+  var next_m: [f64] = []
+  var next_v: [f64] = []
+  var next_val: [f64] = []
+  for i in 0..value.len() {
+    let g = grad[i]
+    let m_new = state.beta1 * state.m[i] + (1.0 - state.beta1) * g
+    let v_new = state.beta2 * state.v[i] + (1.0 - state.beta2) * g * g
+    let m_hat = m_new / bc1
+    let v_hat = v_new / bc2
+    let w_decayed = value[i] * decay_factor
+    let w_new = w_decayed - lr * m_hat / (math.sqrt(v_hat) + state.eps)
+    next_m.push(m_new)
+    next_v.push(v_new)
+    next_val.push(w_new)
+  }
+  let updated = AdamWVec {
+    lr: state.lr,
+    weight_decay: state.weight_decay,
+    beta1: state.beta1,
+    beta2: state.beta2,
+    eps: state.eps,
+    step: t,
+    m: next_m,
+    v: next_v
+  }
+  return AdamWVecStep { value: next_val, state: updated }
+}
+
+pub fn adamw_vec_step(state: AdamWVec, value: [f64], grad: [f64]) -> AdamWVecStep? {
+  return adamw_vec_step_lr(state, value, grad, state.lr)
+}
+
+pub fn cosine_lr(base_lr: f64, min_lr: f64, step: i64, total_steps: i64) -> f64 {
+  if total_steps <= 0 { return base_lr }
+  if step <= 0 { return base_lr }
+  if step >= total_steps { return min_lr }
+  let progress = step.to_f64() / total_steps.to_f64()
+  let decay = 0.5 * (1.0 + math.cos(math.pi() * progress))
+  return min_lr + (base_lr - min_lr) * decay
+}
+
+pub fn cosine_lr_warmup(base_lr: f64, min_lr: f64, step: i64, warmup_steps: i64, total_steps: i64) -> f64 {
+  if step < 0 { return 0.0 }
+  if warmup_steps > 0 and step < warmup_steps {
+    return base_lr * (step + 1).to_f64() / warmup_steps.to_f64()
+  }
+  let decay_steps = total_steps - warmup_steps
+  if decay_steps <= 0 { return min_lr }
+  return cosine_lr(base_lr, min_lr, step - warmup_steps, decay_steps)
+}
+
+pub fn argmax_row(row: [f64]) -> i64? {
+  if row.len() == 0 { return .None }
+  var best = 0
+  var i = 1
+  while i < row.len() {
+    if row[i] > row[best] { best = i }
+    i += 1
+  }
+  return best
+}
+
+pub fn accuracy(logits: [[f64]], targets: [i64]) -> f64? {
+  if not rectangular_mat(logits) { return .None }
+  if targets.len() != logits.len() { return .None }
+  if logits.is_empty() { return .None }
+  var correct = 0
+  for i in 0..logits.len() {
+    let k = argmax_row(logits[i]) else { return .None }
+    if k == targets[i] { correct += 1 }
+  }
+  return correct.to_f64() / logits.len().to_f64()
+}
+
+pub fn one_hot(targets: [i64], classes: i64) -> [[f64]]? {
+  if classes < 1 { return .None }
+  var out: [[f64]] = []
+  for t in targets {
+    if t < 0 or t >= classes { return .None }
+    var row: [f64] = []
+    for c in 0..classes {
+      if c == t { row.push(1.0) } else { row.push(0.0) }
+    }
+    out.push(take row)
+  }
+  return out
+}
+
+pub fn clip_grad(grad: [[f64]], max_norm: f64) -> [[f64]]? {
+  if not rectangular_mat(grad) { return .None }
+  if max_norm <= 0.0 { return .None }
+  var total = 0.0
+  for row in grad {
+    for v in row { total += v * v }
+  }
+  let n = math.sqrt(total)
+  if n <= max_norm { return grad.clone() }
+  let scale = max_norm / n
+  return tensor.scale(grad, scale)
+}
+
+pub fn l2_norm_mat(a: [[f64]]) -> f64 {
+  var total = 0.0
+  for row in a {
+    for v in row { total += v * v }
+  }
+  return math.sqrt(total)
+}

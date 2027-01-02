@@ -1,0 +1,9 @@
+import std.http
+
+fn main() fails {
+  let first = http.listen("127.0.0.1", 0)?
+  let second = http.listen_free("127.0.0.1", first.port)?
+  print(second.port != first.port, second.port > 0)
+  let third = http.listen_free("127.0.0.1", 0)?
+  print(third.port > 0, third.port != second.port)
+}

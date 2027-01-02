@@ -1,0 +1,30 @@
+fn main() {
+  let title = "Hello"
+  print(html"<div class=\"card\">${title}</div>")
+  let attack = "<script>alert(1)</script>"
+  print(html"<p>${attack}</p>")
+  let attr = "\" onmouseover=\"alert(1)"
+  print(html"<div title=\"${attr}\"></div>")
+  let name = "A & B's"
+  print(html"<span>${name}</span>")
+  let n: i64 = 7
+  let ok = false
+  let x: f64 = 1.5
+  print(html"<i>${n}</i> <i>${ok}</i> <i>${x}</i>")
+  let who = "<b>A&B</b>"
+  let inner = html"<span>${who}</span>"
+  print(inner)
+  print(html"<div>${inner}</div>")
+  print(html"<div>${html_raw(inner)}</div>")
+  let safe = html_raw("<em>trusted</em>")
+  print(html"<div>${safe}</div>")
+  print(html"")
+  let a = "x"
+  let b = "y"
+  print(html"${a}-${b}-${a}")
+  print(html"A${a}B${b}C")
+  let block = html"""
+    <p>${title}</p>
+    """
+  print(block)
+}

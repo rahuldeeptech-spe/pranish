@@ -1,0 +1,14 @@
+enum Bad { Odd }
+
+fn half(n: i64) -> i64 fails Bad {
+  if n % 2 != 0 {
+    fail Bad.Odd
+  }
+  return n / 2
+}
+
+fn main() {
+  scope {
+    let t = spawn half(3)
+  }
+}

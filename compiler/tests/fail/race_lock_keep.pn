@@ -1,0 +1,6 @@
+fn main() {
+  var keep = [[1]]
+  let m = Mutex.new([1])
+  m.with(fn(mut xs) => { keep.push(xs) })
+  print(keep)
+}

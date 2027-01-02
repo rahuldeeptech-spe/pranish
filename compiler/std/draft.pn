@@ -1,0 +1,48 @@
+import std.crypto
+import std.env
+import std.fs
+import std.sys
+
+fn place(name: str) -> str fails IoError {
+  var root = env.get("PRANISH_HOME") ?? ""
+  if root.is_empty() {
+    let user = env.get("HOME") ?? env.get("USERPROFILE") ?? ""
+    if user.is_empty() { fail .Other("there is no home folder to keep drafts in") }
+    root = "${user}/.pranish"
+  }
+  return "${root}/drafts/${crypto.sha256(name)}"
+}
+
+fn read(path: str) -> str? {
+  let text = fs.read_text(path) catch _e { return .None }
+  return .Some(text)
+}
+
+pub fn save(name: str, text: str) fails IoError {
+  let path = place(name)?
+  let old = read(path) else {
+    sys.save_file(path, text)?
+    return
+  }
+  if old != text {
+    sys.save_file("${path}.old", old)?
+    sys.save_file(path, text)?
+  }
+}
+
+pub fn load(name: str) -> str? {
+  let path = place(name) catch _e { return .None }
+  return read(path)
+}
+
+pub fn previous(name: str) -> str? {
+  let path = place(name) catch _e { return .None }
+  return read("${path}.old")
+}
+
+pub fn clear(name: str) fails IoError {
+  let path = place(name)?
+  if fs.exists(path) {
+    sys.move_file(path, "${path}.old")?
+  }
+}

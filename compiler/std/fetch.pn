@@ -1,0 +1,353 @@
+import std.net
+
+const MAX_BODY: i64 = 4194304
+const MAX_HEAD: i64 = 16384
+
+pub struct Response {
+  pub status: i64
+  pub headers: Map<str, str>
+  pub body: str
+}
+
+struct Address {
+  host: str
+  authority: str
+  target: str
+  port: i64
+  secure: bool
+}
+
+fn problem(en: str, hi: str) -> IoError {
+  return .Other("${en} (${hi})")
+}
+
+fn address(url: str) -> Address fails IoError {
+  if url.contains("\r") or url.contains("\n") {
+    fail problem("CR or LF is not allowed in the URL or content type", "URL या content type में CR या LF नहीं हो सकता")
+  }
+  let mark = url.find("://") ?? -1
+  if mark < 0 {
+    fail problem("expected an http:// or https:// URL", "http:// या https:// पता अपेक्षित है")
+  }
+  let scheme = url.slice(0, mark).lower()
+  let secure = scheme == "https"
+  if not secure and scheme != "http" {
+    fail problem("expected an http:// or https:// URL", "http:// या https:// पता अपेक्षित है")
+  }
+  let rest = url.slice(mark + 3, url.byte_len())
+  var end = rest.byte_len()
+  for stop in ["/", "?", "#"] {
+    let at = rest.find(stop) ?? rest.byte_len()
+    if at < end { end = at }
+  }
+  let authority = rest.slice(0, end)
+  if authority.is_empty() or authority.contains("@") {
+    fail problem("the URL host is invalid", "URL का होस्ट सही नहीं है")
+  }
+  let colon = authority.find(":") ?? -1
+  var host = authority
+  var port = 80
+  if secure { port = 443 }
+  if colon >= 0 {
+    host = authority.slice(0, colon)
+    let text = authority.slice(colon + 1, authority.byte_len())
+    if text.contains(":") or text.is_empty() {
+      fail problem("the URL port is invalid", "URL का पोर्ट सही नहीं है")
+    }
+    for i in 0..text.byte_len() {
+      let b = text.byte_at(i)
+      if b < 48 or b > 57 {
+        fail problem("the URL port is invalid", "URL का पोर्ट सही नहीं है")
+      }
+    }
+    port = i64.parse(text) ?? -1
+  }
+  if host.is_empty() or port < 1 or port > 65535 {
+    fail problem("the URL host or port is invalid", "URL का होस्ट या पोर्ट सही नहीं है")
+  }
+  for i in 0..host.byte_len() {
+    let b = host.byte_at(i)
+    if b <= 32 or b == 127 {
+      fail problem("the URL host is invalid", "URL का होस्ट सही नहीं है")
+    }
+  }
+  var target = rest.slice(end, rest.byte_len())
+  let fragment = target.find("#") ?? target.byte_len()
+  target = target.slice(0, fragment)
+  if target.is_empty() { target = "/" }
+  if target.byte_at(0) == 63 { target = "/${target}" }
+  for i in 0..target.byte_len() {
+    let b = target.byte_at(i)
+    if b <= 32 or b == 127 {
+      fail problem("the URL path contains an invalid character", "URL पथ में गलत अक्षर है")
+    }
+  }
+  return Address { host: host, authority: authority, target: target, port: port, secure: secure }
+}
+
+fn status_code(line: str) -> i64 fails IoError {
+  let space = line.find(" ") ?? -1
+  if space < 0 {
+    fail problem("the HTTP status line is invalid", "HTTP status पंक्ति सही नहीं है")
+  }
+  let version = line.slice(0, space)
+  if version != "HTTP/1.0" and version != "HTTP/1.1" {
+    fail problem("the HTTP version is not supported", "HTTP version समर्थित नहीं है")
+  }
+  let rest = line.slice(space + 1, line.byte_len()).trim()
+  let end = rest.find(" ") ?? rest.byte_len()
+  let text = rest.slice(0, end)
+  if text.byte_len() != 3 {
+    fail problem("the HTTP status code is invalid", "HTTP status code सही नहीं है")
+  }
+  let status = i64.parse(text) catch _bad {
+    fail problem("the HTTP status code is invalid", "HTTP status code सही नहीं है")
+  }
+  if status < 100 or status > 599 {
+    fail problem("the HTTP status code is invalid", "HTTP status code सही नहीं है")
+  }
+  return status
+}
+
+fn header_name_ok(name: str) -> bool {
+  if name.is_empty() { return false }
+  for i in 0..name.byte_len() {
+    let b = name.byte_at(i)
+    let alpha = (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+    let digit = b >= 48 and b <= 57
+    let symbol = b == 33 or b == 35 or b == 36 or b == 37 or b == 38 or b == 39 or b == 42 or b == 43 or b == 45 or b == 46 or b == 94 or b == 95 or b == 96 or b == 124 or b == 126
+    if not alpha and not digit and not symbol { return false }
+  }
+  return true
+}
+
+fn read_headers(conn: net.Conn) -> Map<str, str> fails IoError {
+  var headers: Map<str, str> = Map.new()
+  var total = 0
+  while true {
+    let line = conn.receive_line()? else {
+      fail problem("the HTTP headers ended early", "HTTP headers समय से पहले खत्म हुए")
+    }
+    total += line.byte_len() + 2
+    if total > MAX_HEAD {
+      fail problem("the HTTP headers are too large", "HTTP headers बहुत बड़े हैं")
+    }
+    if line.is_empty() { return headers }
+    let colon = line.find(":") ?? -1
+    if colon < 1 {
+      fail problem("an HTTP header is invalid", "HTTP header सही नहीं है")
+    }
+    let raw_name = line.slice(0, colon)
+    if not header_name_ok(raw_name) {
+      fail problem("an HTTP header name is invalid", "HTTP header का नाम सही नहीं है")
+    }
+    let name = raw_name.lower()
+    let value = line.slice(colon + 1, line.byte_len()).trim()
+    if headers.has(name) {
+      if name == "content-length" or name == "transfer-encoding" {
+        fail problem("a response has a repeated framing header", "उत्तर में framing header दोहराया गया है")
+      }
+      let old = headers.get(name) ?? ""
+      headers.set(name, "${old}, ${value}")
+    } else {
+      headers.set(name, value)
+    }
+  }
+}
+
+fn decimal(text: str) -> i64 fails IoError {
+  if text.is_empty() {
+    fail problem("the response Content-Length is invalid", "उत्तर का Content-Length सही नहीं है")
+  }
+  for i in 0..text.byte_len() {
+    let b = text.byte_at(i)
+    if b < 48 or b > 57 {
+      fail problem("the response Content-Length is invalid", "उत्तर का Content-Length सही नहीं है")
+    }
+  }
+  let n = i64.parse(text) catch _bad {
+    fail problem("the response Content-Length is invalid", "उत्तर का Content-Length सही नहीं है")
+  }
+  if n > MAX_BODY {
+    fail problem("the response body is too large", "उत्तर का body बहुत बड़ा है")
+  }
+  return n
+}
+
+fn hex_size(line: str) -> i64 fails IoError {
+  let end = line.find(";") ?? line.byte_len()
+  let text = line.slice(0, end)
+  if text.is_empty() {
+    fail problem("a chunk size is invalid", "chunk का आकार सही नहीं है")
+  }
+  var size = 0
+  for i in 0..text.byte_len() {
+    let b = text.byte_at(i) as i64
+    var digit = -1
+    if b >= 48 and b <= 57 { digit = b - 48 }
+    if b >= 65 and b <= 70 { digit = b - 55 }
+    if b >= 97 and b <= 102 { digit = b - 87 }
+    if digit < 0 {
+      fail problem("a chunk size is invalid", "chunk का आकार सही नहीं है")
+    }
+    if size > (MAX_BODY - digit) / 16 {
+      fail problem("the response body is too large", "उत्तर का body बहुत बड़ा है")
+    }
+    size = size * 16 + digit
+  }
+  return size
+}
+
+fn decode_chunks(raw: str) -> str fails IoError {
+  var parts: [str] = []
+  var total = 0
+  var size = 0
+  var at = 0
+  let n = raw.byte_len()
+  while true {
+    let remaining = raw.slice(at, n)
+    let end = remaining.find("\r\n") ?? -1
+    if end < 0 {
+      fail problem("the chunked response is incomplete", "chunked उत्तर अधूरा है")
+    }
+    let line = remaining.slice(0, end)
+    at += end + 2
+    size = hex_size(line)?
+    if size == 0 {
+      var trailers = 0
+      while true {
+        let tail = raw.slice(at, n)
+        let stop = tail.find("\r\n") ?? -1
+        if stop < 0 {
+          fail problem("the chunked response is incomplete", "chunked उत्तर अधूरा है")
+        }
+        let trailer = tail.slice(0, stop)
+        at += stop + 2
+        trailers += stop + 2
+        if trailers > MAX_HEAD {
+          fail problem("the response trailers are too large", "उत्तर के trailers बहुत बड़े हैं")
+        }
+        if trailer.is_empty() { break }
+        let colon = trailer.find(":") ?? -1
+        if colon < 1 or not header_name_ok(trailer.slice(0, colon)) {
+          fail problem("a response trailer is invalid", "उत्तर का trailer सही नहीं है")
+        }
+      }
+      if at != n {
+        fail problem("the chunked response has extra data", "chunked उत्तर में अतिरिक्त data है")
+      }
+      return parts.join("")
+    }
+    if size > MAX_BODY - total {
+      fail problem("the response body is too large", "उत्तर का body बहुत बड़ा है")
+    }
+    if at + size + 2 > n {
+      fail problem("the chunked response is incomplete", "chunked उत्तर अधूरा है")
+    }
+    let stop = at + size
+    if raw.byte_at(stop) != 13 or raw.byte_at(stop + 1) != 10 {
+      fail problem("a chunk has no ending", "chunk के अंत में CRLF नहीं है")
+    }
+    parts.push(raw.slice(at, stop))
+    total += size
+    at = stop + 2
+  }
+}
+
+fn check_framing(headers: Map<str, str>) fails IoError {
+  let has_transfer = headers.has("transfer-encoding")
+  let has_length = headers.has("content-length")
+  if has_transfer and has_length {
+    fail problem("the response has both Transfer-Encoding and Content-Length", "उत्तर में Transfer-Encoding और Content-Length दोनों हैं")
+  }
+  if has_transfer {
+    let transfer = headers.get("transfer-encoding") ?? ""
+    if transfer.lower() != "chunked" {
+      fail problem("the response transfer encoding is not supported", "उत्तर की transfer encoding समर्थित नहीं है")
+    }
+  }
+  if has_length {
+    let _size = decimal(headers.get("content-length") ?? "")?
+  }
+}
+
+fn response_body(headers: Map<str, str>, raw: str) -> str fails IoError {
+  let has_transfer = headers.has("transfer-encoding")
+  let has_length = headers.has("content-length")
+  let transfer = headers.get("transfer-encoding") ?? ""
+  let length = headers.get("content-length") ?? ""
+  if has_transfer and has_length {
+    fail problem("the response has both Transfer-Encoding and Content-Length", "उत्तर में Transfer-Encoding और Content-Length दोनों हैं")
+  }
+  if has_transfer {
+    if transfer.lower() != "chunked" {
+      fail problem("the response transfer encoding is not supported", "उत्तर की transfer encoding समर्थित नहीं है")
+    }
+    return decode_chunks(raw)?
+  }
+  if has_length {
+    let expected = decimal(length)?
+    if raw.byte_len() != expected {
+      fail problem("the response body length does not match Content-Length", "उत्तर के body की लंबाई Content-Length से मेल नहीं खाती")
+    }
+    return raw
+  }
+  if raw.byte_len() > MAX_BODY {
+    fail problem("the response body is too large", "उत्तर का body बहुत बड़ा है")
+  }
+  return raw
+}
+
+fn read_response(conn: net.Conn, request: str) -> Response fails IoError {
+  conn.send(request)?
+  var status = 100
+  var headers: Map<str, str> = Map.new()
+  for _early in 0..8 {
+    let line = conn.receive_line()? else {
+      fail problem("the HTTP response is empty", "HTTP उत्तर खाली है")
+    }
+    status = status_code(line)?
+    headers = read_headers(conn)?
+    if status >= 200 { break }
+  }
+  if status < 200 {
+    fail problem("the server never sent a final answer", "server ने आखिरी उत्तर नहीं भेजा")
+  }
+  check_framing(headers)?
+  let raw = conn.receive_all()?
+  let body = response_body(headers, raw)?
+  return Response { status: status, headers: headers, body: body }
+}
+
+fn dial(host: str, port: i64, secure: bool) -> net.Conn fails IoError {
+  if secure { return net.connect_secure(host, port)? }
+  return net.connect(host, port)?
+}
+
+fn exchange(url: str, method: str, kind: str, body: str) -> Response fails IoError {
+  if kind.contains("\r") or kind.contains("\n") {
+    fail problem("CR or LF is not allowed in the URL or content type", "URL या content type में CR या LF नहीं हो सकता")
+  }
+  let place = address(url)?
+  let conn = dial(place.host, place.port, place.secure)?
+  var request = ""
+  if method == "GET" {
+    request = "GET ${place.target} HTTP/1.0\r\nHost: ${place.authority}\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+  } else {
+    request = "POST ${place.target} HTTP/1.0\r\nHost: ${place.authority}\r\nAccept: */*\r\nContent-Type: ${kind}\r\nContent-Length: ${body.byte_len()}\r\nConnection: close\r\n\r\n${body}"
+  }
+  let result = read_response(conn, request) catch e {
+    conn.close()
+    fail e
+  }
+  conn.close()
+  return result
+}
+
+pub fn get(url: str) -> Response fails IoError {
+  return exchange(url, "GET", "", "")?
+}
+
+pub fn post(url: str, kind: str, body: str) -> Response fails IoError {
+  return exchange(url, "POST", kind, body)?
+}

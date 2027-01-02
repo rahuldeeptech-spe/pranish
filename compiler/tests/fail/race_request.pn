@@ -1,0 +1,19 @@
+import std.http
+
+fn answer(req: http.Request) {
+  req.text(200, "ok")
+}
+
+fn run() fails IoError {
+  let server = http.listen("127.0.0.1", 0)?
+  let req = server.next()?
+  scope {
+    spawn answer(req)
+  }
+}
+
+fn main() {
+  run() catch _e {
+    return
+  }
+}

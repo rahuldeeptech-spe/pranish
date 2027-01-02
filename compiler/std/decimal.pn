@@ -1,0 +1,130 @@
+pub struct Decimal {
+  pub units: i64
+  pub places: i64
+}
+
+fn power(n: i64) -> i64 {
+  if n < 0 or n > 18 { panic("decimal: places must be from 0 to 18") }
+  var p = 1
+  for _ in 0..n { p *= 10 }
+  return p
+}
+
+fn magnitude(n: i64) -> i64 {
+  if n < 0 { return -n }
+  return n
+}
+
+fn divided(num: i64, den: i64) -> i64 {
+  let q = num / den
+  let r = magnitude(num % den)
+  if r >= magnitude(den) - r {
+    if (num < 0) == (den < 0) { return q + 1 }
+    return q - 1
+  }
+  return q
+}
+
+pub fn new(units: i64, places: i64) -> Decimal {
+  let _ = power(places)
+  return Decimal { units: units, places: places }
+}
+
+pub fn from_int(n: i64) -> Decimal {
+  return Decimal { units: n, places: 0 }
+}
+
+pub fn parse(text: str) -> Decimal fails ParseError {
+  let n = text.byte_len()
+  var i = 0
+  var minus = false
+  if n > 0 and text.byte_at(0) == 45 {
+    minus = true
+    i = 1
+  }
+  var units = 0
+  var digits = 0
+  var places = 0
+  var dot = false
+  while i < n {
+    let c = text.byte_at(i) as i64
+    if c == 46 {
+      if dot or digits == 0 { fail .Invalid("not a decimal number: ${text}") }
+      dot = true
+    } else {
+      if c < 48 or c > 57 { fail .Invalid("not a decimal number: ${text}") }
+      if units > 0 or c > 48 { digits += 1 } else if digits == 0 { digits = 1 }
+      if digits > 18 or places >= 18 { fail .Invalid("too many digits for a decimal: ${text}") }
+      units = units * 10 + (c - 48)
+      if dot { places += 1 }
+    }
+    i += 1
+  }
+  if digits == 0 or (dot and places == 0) { fail .Invalid("not a decimal number: ${text}") }
+  if minus { units = -units }
+  return Decimal { units: units, places: places }
+}
+
+impl Decimal {
+  pub fn add(self, o: Decimal) -> Decimal {
+    let m = if self.places > o.places { self.places } else { o.places }
+    return Decimal { units: self.units * power(m - self.places) + o.units * power(m - o.places), places: m }
+  }
+
+  pub fn sub(self, o: Decimal) -> Decimal {
+    let m = if self.places > o.places { self.places } else { o.places }
+    return Decimal { units: self.units * power(m - self.places) - o.units * power(m - o.places), places: m }
+  }
+
+  pub fn mul(self, o: Decimal) -> Decimal {
+    let places = self.places + o.places
+    let _ = power(places)
+    return Decimal { units: self.units * o.units, places: places }
+  }
+
+  pub fn div(self, o: Decimal, places: i64) -> Decimal {
+    let _ = power(places)
+    let shift = places + o.places - self.places
+    if shift >= 0 {
+      return Decimal { units: divided(self.units * power(shift), o.units), places: places }
+    }
+    return Decimal { units: divided(self.units, o.units * power(-shift)), places: places }
+  }
+
+  pub fn round(self, places: i64) -> Decimal {
+    if places < 0 or places > 18 { panic("decimal: places must be from 0 to 18") }
+    if places >= self.places {
+      return Decimal { units: self.units * power(places - self.places), places: places }
+    }
+    return Decimal { units: divided(self.units, power(self.places - places)), places: places }
+  }
+
+  pub fn compare(self, o: Decimal) -> i64 {
+    var places = self.places
+    if o.places > places { places = o.places }
+    let whole = self.units / power(self.places)
+    let other_whole = o.units / power(o.places)
+    if whole < other_whole { return -1 }
+    if whole > other_whole { return 1 }
+    let part = (self.units % power(self.places)) * power(places - self.places)
+    let other_part = (o.units % power(o.places)) * power(places - o.places)
+    if part < other_part { return -1 }
+    if part > other_part { return 1 }
+    return 0
+  }
+
+  pub fn neg(self) -> Decimal {
+    return Decimal { units: -self.units, places: self.places }
+  }
+
+  pub fn to_str(self) -> str {
+    if self.places == 0 { return "${self.units}" }
+    let p = power(self.places)
+    let whole = magnitude(self.units / p)
+    let part = "${magnitude(self.units % p)}"
+    var zeros = ""
+    for _ in part.byte_len()..self.places { zeros = "${zeros}0" }
+    let sign = if self.units < 0 { "-" } else { "" }
+    return "${sign}${whole}.${zeros}${part}"
+  }
+}

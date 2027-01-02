@@ -1,0 +1,9 @@
+import std.fs
+
+fn bad_fs() -> bool needs Net {
+  return fs.exists("missing.txt")
+}
+
+fn main() {
+  let _ = bad_fs()
+}

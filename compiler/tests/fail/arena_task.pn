@@ -1,0 +1,10 @@
+fn main() {
+  arena nodes {
+    let _h = nodes.add(1)
+    scope {
+      spawn {
+        print(nodes.len())
+      }
+    }
+  }
+}

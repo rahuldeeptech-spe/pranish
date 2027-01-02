@@ -1,0 +1,5 @@
+fn less<T: Ord>(a: T, b: T) -> bool { return a < b }
+
+fn main() {
+  print(less([1], [2]))
+}

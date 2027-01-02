@@ -1,0 +1,6 @@
+fn main() {
+  let n = i64.parse("x") catch e {
+    print(e)
+  }
+  print(n)
+}

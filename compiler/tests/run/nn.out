@@ -1,0 +1,29 @@
+matmul: 19.0000 22.0000 | 43.0000 50.0000
+multiply: 5.0000 12.0000 | 21.0000 32.0000
+add: 6.0000 8.0000 | 10.0000 12.0000
+subtract: -4.0000 -4.0000 | -4.0000 -4.0000
+transpose: 1.0000 3.0000 | 2.0000 4.0000
+sum: 10.000000
+softmax: 0.5000 0.5000
+sigmoid: 0.5000
+relu: 0.0000 2.0000
+bad shape: none
+ragged: none
+mse: 2.500000
+entropy: 0.693147
+adam: 0.9000
+gradient dense: 22 numbers, agrees
+gradient relu: 12 numbers, agrees
+gradient sigmoid: 12 numbers, agrees
+gradient tanh: 12 numbers, agrees
+gradient softmax: 12 numbers, agrees
+gradient mse: 12 numbers, agrees
+gradient entropy: 12 numbers, agrees
+gradient logits: 12 numbers, agrees
+gradient embed: 12 numbers, agrees
+gradient attention: 76 numbers, agrees
+layer saved and read: true
+named: first,second 2
+broken file: true
+words: chai aur coffee -> 01210 -> chai aur coffee aur chai
+unknown word: true

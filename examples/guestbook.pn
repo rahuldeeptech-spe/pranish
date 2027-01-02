@@ -1,0 +1,84 @@
+import std.env
+import std.fs
+import std.http
+import std.json
+
+struct Guest { name: str, note: str }
+
+fn save(path: str, guests: [Guest]) fails IoError {
+  var rows: [json.Json] = []
+  for g in guests {
+    var row: Map<str, json.Json> = Map.new()
+    row["name"] = json.Json.Text(g.name)
+    row["note"] = json.Json.Text(g.note)
+    rows.push(json.Json.Object(row))
+  }
+  fs.write_text(path, json.Json.List(rows).to_text())?
+}
+
+fn field(j: json.Json, name: str) -> str {
+  let value = j.field(name) ?? json.Json.Null
+  return value.text() ?? ""
+}
+
+fn read(text: str) -> [Guest] fails json.JsonError {
+  var guests: [Guest] = []
+  for j in json.parse(text)?.items() {
+    guests.push(Guest { name: field(j, "name"), note: field(j, "note") })
+  }
+  return guests
+}
+
+fn page(guests: [Guest]) -> str {
+  var rows = ""
+  for g in guests {
+    rows = "${rows}<li><b>${http.escape(g.name)}</b> ${http.escape(g.note)}</li>"
+  }
+  let style = "body{font:18px system-ui;max-width:32rem;margin:3rem auto;padding:0 1rem}input,button{font:inherit;padding:.5rem;margin:.2rem 0;width:100%;box-sizing:border-box}"
+  let form = "<form method=post action=/sign><input name=name placeholder=Name required><input name=note placeholder=Message><button>Sign</button></form>"
+  return "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Guestbook</title><style>${style}</style><h1>Guestbook</h1>${form}<ul>${rows}</ul></html>"
+}
+
+fn main() fails {
+  let args = env.args()
+  let port = i64.parse(args.get(0) ?? "8080")?
+  let path = args.get(1) ?? "guests.json"
+  var guests: [Guest] = []
+  if fs.exists(path) { guests = read(fs.read_text(path)?)? }
+
+  let server = http.listen("127.0.0.1", port)?
+  print("Open http://127.0.0.1:${server.port} in a browser. Ctrl+C stops the server.")
+  while true {
+    let r = server.next()?
+    match r.path {
+      "/" => r.html(200, page(guests))
+      "/guests.json" => r.json(200, fs.read_text(path) ?? "[]")
+      "/sign" if r.method == "POST" => {
+        let form = r.form()
+        let name = (form.get("name") ?? "").trim()
+        if name.is_empty() {
+          r.text(400, "A name is needed.")
+          continue
+        }
+        guests.push(Guest { name: name, note: (form.get("note") ?? "").trim() })
+        save(path, guests)?
+        r.redirect("/")
+      }
+      _ => r.text(404, "Page not found")
+    }
+  }
+}
+
+test "names from visitors cannot add HTML" {
+  let html = page([Guest { name: "<script>", note: "\"x\"" }])
+  assert not html.contains("<script>")
+  assert html.contains("&lt;script&gt;")
+}
+
+test "guests survive a round trip" {
+  let guests = read("[{\"name\":\"Asha\",\"note\":\"Hi\"},{\"name\":\"Ravi\"}]")?
+  assert guests.len() == 2
+  assert guests[0].note == "Hi"
+  assert guests[1].note == ""
+  assert read("[") fails json.JsonError.Invalid(_, _)
+}

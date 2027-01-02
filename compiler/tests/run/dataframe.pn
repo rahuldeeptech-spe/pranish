@@ -1,0 +1,23 @@
+import std.dataframe
+
+fn main() {
+  let csv_text = "dept,name,salary\neng,Asha,120\neng,Vikram,150\nops,Meera,90\nops,Ravi,110\n"
+  let df = dataframe.from_csv(csv_text)
+  print(df.nrows() == 4 and df.ncols() == 3)
+  let eng = df.filter_eq("dept", "eng")
+  print(eng.nrows() == 2)
+  let high = df.filter_gt("salary", 100.0).sort_by_num("salary", false)
+  print(high.nrows() == 3)
+  print(high.rows[0][1] == "Vikram")
+  let sel = high.select(["name", "salary"])
+  print(sel.ncols() == 2 and sel.rows[0][0] == "Vikram")
+  let st = df.describe("salary")
+  print(st.count == 4 and st.sum == 470.0 and st.min == 90.0 and st.max == 150.0)
+  let grp = df.group_by("dept", "salary")
+  print(grp.len() == 2 and grp[0].key == "eng" and grp[0].sum == 270.0 and grp[1].mean == 100.0)
+  let meta = dataframe.from_csv("dept,floor\neng,5\nops,2\n")
+  let joined = df.inner_join(meta, "dept")
+  print(joined.nrows() == 4 and joined.ncols() == 4 and joined.rows[0][3] == "5")
+  let csv_out = meta.to_csv()
+  print(csv_out.contains("eng,5"))
+}

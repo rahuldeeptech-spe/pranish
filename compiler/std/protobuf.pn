@@ -1,0 +1,214 @@
+import std.sys
+
+pub const WIRE_VARINT: i64 = 0
+pub const WIRE_I64: i64 = 1
+pub const WIRE_LEN: i64 = 2
+pub const WIRE_I32: i64 = 5
+
+pub struct PbField {
+  pub field_num: i64
+  pub wire_type: i64
+  pub varint: u64
+  pub bytes: [u8]
+}
+
+pub fn str_bytes(s: str) -> [u8] {
+  var out: [u8] = []
+  var i: i64 = 0
+  while i < s.byte_len() {
+    out.push(s.byte_at(i))
+    i = i + 1
+  }
+  return out
+}
+
+pub fn zigzag_encode(n: i64) -> u64 {
+  if n >= 0 {
+    return (u64.from(n) ?? 0) << 1
+  }
+  let pos = -(n + 1)
+  return ((u64.from(pos) ?? 0) << 1) | 1
+}
+
+pub fn zigzag_decode(u: u64) -> i64 {
+  let half = i64.from(u >> 1) ?? 0
+  if (u & 1) == 0 { return half }
+  return -(half + 1)
+}
+
+pub fn push_varint(mut out: [u8], val: u64) {
+  var v = val
+  while v >= 128 {
+    let b = u8.from((v & 127) | 128) ?? 0
+    out.push(b)
+    v = v >> 7
+  }
+  out.push(u8.from(v & 127) ?? 0)
+}
+
+pub fn read_varint(buf: [u8], pos: i64) -> (u64, i64)? {
+  if pos < 0 or pos >= buf.len() { return .None }
+  var res: u64 = 0
+  var shift: u64 = 0
+  var p = pos
+  var count: i64 = 0
+  while p < buf.len() and count < 10 {
+    let b = buf[p] as u64
+    p = p + 1
+    count = count + 1
+    if count == 10 {
+      if (b & 0xFE) != 0 { return .None }
+    }
+    res = res | ((b & 127) << shift)
+    if (b & 128) == 0 { return (res, p) }
+    shift = shift + 7
+    if shift >= 64 { return .None }
+  }
+  return .None
+}
+
+pub fn encode_varint_field(mut out: [u8], field_num: i64, val: u64) {
+  if field_num <= 0 { return }
+  let tag = ((u64.from(field_num) ?? 0) << 3) | (u64.from(WIRE_VARINT) ?? 0)
+  push_varint(mut out, tag)
+  push_varint(mut out, val)
+}
+
+pub fn encode_sint_field(mut out: [u8], field_num: i64, val: i64) {
+  encode_varint_field(mut out, field_num, zigzag_encode(val))
+}
+
+pub fn encode_bytes_field(mut out: [u8], field_num: i64, data: [u8]) {
+  if field_num <= 0 { return }
+  let tag = ((u64.from(field_num) ?? 0) << 3) | (u64.from(WIRE_LEN) ?? 0)
+  push_varint(mut out, tag)
+  push_varint(mut out, u64.from(data.len()) ?? 0)
+  for b in data { out.push(b) }
+}
+
+pub fn encode_str_field(mut out: [u8], field_num: i64, s: str) {
+  encode_bytes_field(mut out, field_num, str_bytes(s))
+}
+
+pub fn encode_fixed32_field(mut out: [u8], field_num: i64, v: u32) {
+  if field_num <= 0 { return }
+  let tag = ((u64.from(field_num) ?? 0) << 3) | (u64.from(WIRE_I32) ?? 0)
+  push_varint(mut out, tag)
+  out.push(u8.from(v & 255) ?? 0)
+  out.push(u8.from((v >> 8) & 255) ?? 0)
+  out.push(u8.from((v >> 16) & 255) ?? 0)
+  out.push(u8.from((v >> 24) & 255) ?? 0)
+}
+
+pub fn decode_message(buf: [u8]) -> [PbField] {
+  var out: [PbField] = []
+  var pos: i64 = 0
+  var count: i64 = 0
+  while pos < buf.len() and count < 10000 {
+    let (tag, p1) = read_varint(buf, pos) else { break }
+    pos = p1
+    let fnum = i64.from(tag >> 3) ?? 0
+    let wtype = i64.from(tag & 7) ?? 0
+    if fnum <= 0 { break }
+    if wtype == WIRE_VARINT {
+      let (v, p2) = read_varint(buf, pos) else { break }
+      pos = p2
+      out.push(PbField { field_num: fnum, wire_type: wtype, varint: v, bytes: [] })
+    } else if wtype == WIRE_LEN {
+      let (len_u, p2) = read_varint(buf, pos) else { break }
+      let len = i64.from(len_u) ?? 0
+      if len < 0 or p2 < 0 or p2 + len > buf.len() or p2 + len < p2 { break }
+      var chunk: [u8] = []
+      var i: i64 = 0
+      while i < len {
+        chunk.push(buf[p2 + i])
+        i = i + 1
+      }
+      pos = p2 + len
+      out.push(PbField { field_num: fnum, wire_type: wtype, varint: 0, bytes: chunk })
+    } else if wtype == WIRE_I32 {
+      if pos + 4 > buf.len() { break }
+      let v = (buf[pos] as u64) | ((buf[pos + 1] as u64) << 8) | ((buf[pos + 2] as u64) << 16) | ((buf[pos + 3] as u64) << 24)
+      pos = pos + 4
+      out.push(PbField { field_num: fnum, wire_type: wtype, varint: v, bytes: [] })
+    } else if wtype == WIRE_I64 {
+      if pos + 8 > buf.len() { break }
+      var v: u64 = 0
+      var j: i64 = 0
+      while j < 8 {
+        v = v | ((buf[pos + j] as u64) << (u64.from(j * 8) ?? 0))
+        j = j + 1
+      }
+      pos = pos + 8
+      out.push(PbField { field_num: fnum, wire_type: wtype, varint: v, bytes: [] })
+    } else {
+      break
+    }
+    count = count + 1
+  }
+  return out
+}
+
+pub fn field_str(f: PbField) -> str {
+  return sys.bytes_to_str(f.bytes) ?? ""
+}
+
+pub fn field_bytes(f: PbField) -> [u8] {
+  return f.bytes.clone()
+}
+
+pub fn field_varint(f: PbField) -> u64 {
+  return f.varint
+}
+
+pub fn is_valid_wire_type(w: i64) -> bool {
+  if w == WIRE_VARINT { return true }
+  if w == WIRE_I64 { return true }
+  if w == WIRE_LEN { return true }
+  if w == WIRE_I32 { return true }
+  return false
+}
+
+pub fn wire_type_name(w: i64) -> str {
+  if w == WIRE_VARINT { return "varint" }
+  if w == WIRE_I64 { return "i64" }
+  if w == WIRE_LEN { return "len" }
+  if w == WIRE_I32 { return "i32" }
+  return "unknown"
+}
+
+pub fn has_field(fields: [PbField], num: i64) -> bool {
+  for f in fields {
+    if f.field_num == num { return true }
+  }
+  return false
+}
+
+pub fn count_field(fields: [PbField], num: i64) -> i64 {
+  var n: i64 = 0
+  for f in fields {
+    if f.field_num == num { n = n + 1 }
+  }
+  return n
+}
+
+pub fn first_field(fields: [PbField], num: i64) -> PbField? {
+  for f in fields {
+    if f.field_num == num { return .Some(f.clone()) }
+  }
+  return .None
+}
+
+pub fn varint_bytes(val: u64) -> [u8] {
+  var out: [u8] = []
+  push_varint(mut out, val)
+  return out
+}
+
+pub fn decode_varint(buf: [u8], pos: i64) -> (u64, i64)? {
+  return read_varint(buf, pos)
+}
+
+pub fn zigzag_roundtrip(n: i64) -> bool {
+  return zigzag_decode(zigzag_encode(n)) == n
+}

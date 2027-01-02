@@ -1,0 +1,412 @@
+import std.compress
+import std.http
+import std.mysql
+import std.net
+import std.pg
+import std.tls
+
+fn hex_str(s: str) -> [u8] fails tls.TlsError {
+  return tls.hex_decode(s)?
+}
+
+fn str_bytes(s: str) -> [u8] {
+  var out: [u8] = []
+  for i in 0..s.byte_len() {
+    out.push(s.byte_at(i))
+  }
+  return out
+}
+
+fn append_bytes(mut dst: [u8], src: [u8]) {
+  for b in src {
+    dst.push(b)
+  }
+}
+
+fn slice_bytes(data: [u8], start: i64, end: i64) -> [u8] {
+  var out: [u8] = []
+  for i in start..end {
+    out.push(data[i])
+  }
+  return out
+}
+
+fn test_cert_der() -> [u8] fails tls.TlsError {
+  return hex_str("3082011a3081cda00302010202023039300506032b6570301d311b301906035504030c12756e757365642e6578616d706c652e636f6d301e170d3234303130313030303030305a170d3330313233313233353935395a301d311b301906035504030c12756e757365642e6578616d706c652e636f6d302a300506032b6570032100a4352294e997b5447e870e3f5cb861ae4ec68faa1104560fab72acd2e238cd03a331302f302d0603551d1104263024820f6170692e6578616d706c652e6f726782112a2e7376632e6578616d706c652e636f6d300506032b6570034100f5f4b65b1432cedbb8f9f5b4144541df75db96866e6bca384f5f7f730f4e7300f485d84d29c9582c50a61e4a83510071ce3f35d4f25210f86bab7af5654b7e04")?
+}
+
+fn test_http_gzip() fails http.HttpError {
+  let sample = "Pranish HTTP gzip payload! Pranish HTTP gzip payload! Pranish HTTP gzip payload!"
+  let gz_http = http.compress_gzip_body(sample)
+  let gz_direct = compress.gzip_compress_str(sample)
+  let same_len = gz_http.len() == gz_direct.len()
+  var same_bytes = same_len
+  if same_len {
+    for i in 0..gz_http.len() {
+      if gz_http[i] != gz_direct[i] {
+        same_bytes = false
+      }
+    }
+  }
+  let magic_ok = gz_http.len() >= 10 and gz_http[0] == 0x1f and gz_http[1] == 0x8b
+  let smaller = gz_http.len() < sample.byte_len()
+  let dec_http = http.decompress_gzip_body(gz_http)?
+  let dec_direct = compress.gzip_decompress_str(gz_http) ?? ""
+  var h_yes: Map<str, str> = Map.new()
+  h_yes.set("Accept-Encoding", "deflate, gzip;q=0.9")
+  h_yes.set("Content-Encoding", "gzip")
+  var h_no: Map<str, str> = Map.new()
+  h_no.set("Accept-Encoding", "br")
+  print("http_gzip_magic=${magic_ok} same=${same_bytes} smaller=${smaller} rt=${dec_http == sample and dec_direct == sample}")
+  print("http_gzip_hdrs=${http.accepts_gzip(h_yes)},${http.accepts_gzip(h_no)},${http.is_gzip_encoded(h_yes)},${http.is_gzip_encoded(h_no)}")
+}
+
+fn serve_https_requests(server: http.HttpsServer, count: i64) {
+  for _ in 0..count {
+    var req = server.next() catch _e {
+      return
+    }
+    if req.path == "/hello" {
+      let name = req.query.get("name") ?? "world"
+      req.json(200, "{\"msg\":\"hello ${name} hello ${name} hello ${name}\"}") catch _e {}
+    } else if req.path == "/echo" {
+      req.text(200, "echo:${req.body}") catch _e {}
+    } else if req.path == "/plain" {
+      req.text(200, "plain-ok") catch _e {}
+    } else {
+      req.text(404, "not found") catch _e {}
+    }
+  }
+}
+
+fn test_https_loopback(cert_der: [u8]) fails http.HttpError {
+  let server = http.listen_tls("127.0.0.1", 0, cert_der)?
+  scope {
+    spawn serve_https_requests(server, 3)
+    let r1 = http.https_get_sni("127.0.0.1", server.port, "api.example.org", "/hello?name=pranish")?
+    let ce1 = r1.header("content-encoding") ?? "none"
+    let vary1 = r1.header("vary") ?? "none"
+    print("https_get_chacha=${r1.status},${ce1},${vary1},${r1.body}")
+
+    var client = http.HttpsClient.with_sni("127.0.0.1", server.port, "api.example.org")
+    let empty: Map<str, str> = Map.new()
+    let r2 = client.request_gzip("POST", "/echo", empty, "compressed body compressed body")?
+    let ce2 = r2.header("content-encoding") ?? "none"
+    print("https_post_gzip=${r2.status},${ce2},${r2.body}")
+
+    client.set_accept_gzip(false)
+    let r3 = client.get("/plain")?
+    let ce3 = r3.header("content-encoding") ?? "none"
+    print("https_get_plain=${r3.status},${ce3},${r3.body}")
+  }
+  server.close()
+
+  let aes_server = http.listen_tls_suite("127.0.0.1", 0, cert_der, tls.TLS_AES_128_GCM_SHA256)?
+  scope {
+    spawn serve_https_requests(aes_server, 1)
+    let r4 = http.https_get_sni("127.0.0.1", aes_server.port, "foo.svc.example.com", "/hello?name=aes")?
+    let ce4 = r4.header("content-encoding") ?? "none"
+    print("https_get_aes128=${r4.status},${ce4},${r4.body}")
+  }
+  aes_server.close()
+
+  let plain_srv = http.listen("127.0.0.1", 0) catch e { fail .Io("${e}") }
+  scope {
+    spawn serve_plain_once(plain_srv)
+    let r5 = http.http_get("127.0.0.1", plain_srv.port, "/ping")?
+    print("http_get_plain=${r5.status},${r5.body}")
+  }
+  plain_srv.close()
+}
+
+fn serve_plain_once(server: http.Server) {
+  let req = server.next() catch _e {
+    return
+  }
+  let gz = req.accepts_gzip()
+  req.text(200, "pong:${gz}")
+}
+
+fn pg_push_i32_be(mut buf: [u8], v: i64) {
+  buf.push(u8.from((v >> 24) & 0xFF) ?? 0)
+  buf.push(u8.from((v >> 16) & 0xFF) ?? 0)
+  buf.push(u8.from((v >> 8) & 0xFF) ?? 0)
+  buf.push(u8.from(v & 0xFF) ?? 0)
+}
+
+fn pg_make_msg(kind: u8, payload: [u8]) -> [u8] {
+  var out: [u8] = [kind]
+  pg_push_i32_be(mut out, payload.len() + 4)
+  append_bytes(mut out, payload)
+  return out
+}
+
+fn mock_pg_server(listener: net.Listener, accept_tls: bool, cert_der: [u8], results: Channel<str>) {
+  let raw = listener.accept() catch e {
+    results.send("accept_err:${e}")
+    return
+  }
+  let req = raw.receive_bytes(8) catch e {
+    raw.close()
+    results.send("read_ssl_err:${e}")
+    return
+  }
+  let req_ok = pg.is_ssl_request(req)
+  if not accept_tls {
+    raw.send_bytes([78]) catch _e {}
+    let startup = raw.receive_bytes(512) catch _e {
+      raw.close()
+      results.send("pg_reject_only:${req_ok}")
+      return
+    }
+    if startup.is_empty() {
+      raw.close()
+      results.send("pg_reject_closed:${req_ok}")
+      return
+    }
+    var auth_ok: [u8] = []
+    pg_push_i32_be(mut auth_ok, 0)
+    var batch = pg_make_msg(82, auth_ok)
+    append_bytes(mut batch, pg_make_msg(90, [73]))
+    raw.send_bytes(batch) catch _e {}
+    let _term = raw.receive_bytes(64) ?? []
+    raw.close()
+    results.send("pg_fallback_ok:${req_ok}")
+    return
+  }
+  raw.send_bytes([83]) catch e {
+    raw.close()
+    results.send("send_s_err:${e}")
+    return
+  }
+  var tconn = tls.from_conn(raw)
+  tconn.server_handshake(cert_der, tls.TLS_CHACHA20_POLY1305_SHA256) catch e {
+    tconn.close()
+    results.send("tls_hs_err:${e}")
+    return
+  }
+  let startup = tconn.recv(4096) ?? []
+  let startup_ok = startup.len() >= 8 and startup[4] == 0 and startup[5] == 3 and startup[6] == 0 and startup[7] == 0
+  var auth_ok: [u8] = []
+  pg_push_i32_be(mut auth_ok, 0)
+  var ready = pg_make_msg(82, auth_ok)
+  append_bytes(mut ready, pg_make_msg(90, [73]))
+  tconn.send(ready) catch _e {}
+
+  let q = tconn.recv(4096) ?? []
+  let q_ok = q.len() > 5 and q[0] == 81
+  var tag = str_bytes("SELECT 1")
+  tag.push(0)
+  var qres = pg_make_msg(67, tag)
+  append_bytes(mut qres, pg_make_msg(90, [73]))
+  tconn.send(qres) catch _e {}
+  let _term = tconn.recv(64) ?? []
+  tconn.close()
+  results.send("pg_tls_srv:${req_ok},${startup_ok},${q_ok}")
+}
+
+fn test_pg_tls(cert_der: [u8]) fails pg.PgError {
+  let pkt = pg.encode_ssl_request()
+  let fmt_ok = pkt.len() == 8 and pkt[0] == 0 and pkt[1] == 0 and pkt[2] == 0 and pkt[3] == 8 and pkt[4] == 4 and pkt[5] == 210 and pkt[6] == 22 and pkt[7] == 47
+  let is_ok = pg.is_ssl_request(pkt) and not pg.is_ssl_request([0, 0, 0, 8, 0, 0, 0, 0])
+  let s_ok = match pg.parse_ssl_reply(83)? {
+    .Accept => true
+    .Reject => false
+  }
+  let n_ok = match pg.parse_ssl_reply(78)? {
+    .Accept => false
+    .Reject => true
+  }
+  var bad_ok = false
+  let _bad = pg.parse_ssl_reply(88) ?? .Reject
+  let _check = check_bad_ssl_reply()
+  bad_ok = _check
+  print("pg_ssl_pkt=${fmt_ok},${is_ok},${s_ok},${n_ok},${bad_ok}")
+
+  let l1 = net.listen("127.0.0.1", 0) catch e { fail .Io("${e}") }
+  let ch1: Channel<str> = Channel.new(4)
+  scope {
+    spawn mock_pg_server(l1, true, cert_der, ch1)
+    let cfg = pg.PgConfig { host: "127.0.0.1", port: l1.port, user: "alice", password: "pw", database: "app" }
+    var conn = pg.connect_tls_sni(cfg, "api.example.org", false)?
+    let res = conn.query("SELECT 1")?
+    print("pg_tls_cli=${conn.is_tls()},${res.command_tag}")
+    conn.close()
+  }
+  l1.close()
+  ch1.close()
+  print(ch1.recv() ?? "missing")
+
+  let l2 = net.listen("127.0.0.1", 0) catch e { fail .Io("${e}") }
+  let ch2: Channel<str> = Channel.new(4)
+  scope {
+    spawn mock_pg_server(l2, false, cert_der, ch2)
+    let cfg = pg.PgConfig { host: "127.0.0.1", port: l2.port, user: "alice", password: "pw", database: "app" }
+    var conn = pg.connect_tls_sni(cfg, "api.example.org", true)?
+    print("pg_fallback_cli=${conn.is_tls()}")
+    conn.close()
+  }
+  l2.close()
+  ch2.close()
+  print(ch2.recv() ?? "missing")
+
+  let l3 = net.listen("127.0.0.1", 0) catch e { fail .Io("${e}") }
+  let ch3: Channel<str> = Channel.new(4)
+  scope {
+    spawn mock_pg_server(l3, false, cert_der, ch3)
+    let cfg = pg.PgConfig { host: "127.0.0.1", port: l3.port, user: "alice", password: "pw", database: "app" }
+    print("pg_refused_tls=${try_pg_refused(cfg)}")
+  }
+  l3.close()
+  ch3.close()
+  let _m3 = ch3.recv()
+}
+
+fn try_pg_refused(cfg: pg.PgConfig) -> bool {
+  let _c = pg.connect_tls_sni(cfg, "api.example.org", false) catch _e {
+    return true
+  }
+  return false
+}
+
+fn check_bad_ssl_reply() -> bool {
+  let _r = pg.parse_ssl_reply(88) catch _e {
+    return true
+  }
+  return false
+}
+
+fn push_u16_le(mut buf: [u8], v: i64) {
+  buf.push(u8.from(v & 0xFF) ?? 0)
+  buf.push(u8.from((v >> 8) & 0xFF) ?? 0)
+}
+
+fn push_u32_le(mut buf: [u8], v: i64) {
+  buf.push(u8.from(v & 0xFF) ?? 0)
+  buf.push(u8.from((v >> 8) & 0xFF) ?? 0)
+  buf.push(u8.from((v >> 16) & 0xFF) ?? 0)
+  buf.push(u8.from((v >> 24) & 0xFF) ?? 0)
+}
+
+fn read_u32_le(buf: [u8], at: i64) -> i64 {
+  return (buf[at] as i64) | ((buf[at + 1] as i64) << 8) | ((buf[at + 2] as i64) << 16) | ((buf[at + 3] as i64) << 24)
+}
+
+fn build_mysql_handshake_v10(with_ssl: bool) -> [u8] {
+  var p: [u8] = [10]
+  append_bytes(mut p, str_bytes("8.0.36-pranish"))
+  p.push(0)
+  push_u32_le(mut p, 42)
+  for i in 0..8 {
+    p.push(u8.from(65 + i) ?? 65)
+  }
+  p.push(0)
+  var caps = 1 | 4 | 512 | 8192 | 32768 | 524288
+  if with_ssl {
+    caps = caps | mysql.CLIENT_SSL
+  }
+  push_u16_le(mut p, caps & 0xFFFF)
+  p.push(45)
+  push_u16_le(mut p, 2)
+  push_u16_le(mut p, (caps >> 16) & 0xFFFF)
+  p.push(21)
+  for _i in 0..10 {
+    p.push(0)
+  }
+  for i in 0..12 {
+    p.push(u8.from(75 + i) ?? 75)
+  }
+  p.push(0)
+  append_bytes(mut p, str_bytes("mysql_native_password"))
+  p.push(0)
+  return p
+}
+
+fn mock_mysql_server(listener: net.Listener, with_ssl: bool, cert_der: [u8], results: Channel<str>) {
+  let raw = listener.accept() catch e {
+    results.send("my_accept_err:${e}")
+    return
+  }
+  let hs = build_mysql_handshake_v10(with_ssl)
+  raw.send_bytes(mysql.encode_packet(0, hs)) catch _e {
+    raw.close()
+    return
+  }
+  if not with_ssl {
+    let _r = raw.receive_bytes(512) ?? []
+    raw.close()
+    results.send("mysql_no_ssl_srv=ok")
+    return
+  }
+  let ssl_wire = raw.receive_bytes(64) ?? []
+  let (slen, sseq) = mysql.decode_packet_header(slice_bytes(ssl_wire, 0, 4)) ?? (0, -1)
+  let ssl_payload = slice_bytes(ssl_wire, 4, ssl_wire.len())
+  let ssl_req_ok = slen == 32 and sseq == 1 and mysql.is_ssl_request(ssl_payload)
+
+  var tconn = tls.from_conn(raw)
+  tconn.server_handshake(cert_der, tls.TLS_CHACHA20_POLY1305_SHA256) catch e {
+    tconn.close()
+    results.send("my_tls_err:${e}")
+    return
+  }
+  let auth_wire = tconn.recv(4096) ?? []
+  let (alen, aseq) = mysql.decode_packet_header(slice_bytes(auth_wire, 0, 4)) ?? (0, -1)
+  let auth_payload = slice_bytes(auth_wire, 4, auth_wire.len())
+  let auth_ok = alen == auth_payload.len() and aseq == 2 and mysql.has_ssl_capability(read_u32_le(auth_payload, 0))
+  tconn.send(mysql.encode_packet(3, [0, 0, 0, 2, 0, 0, 0])) catch _e {}
+
+  let q_wire = tconn.recv(4096) ?? []
+  let q_ok = q_wire.len() > 5 and q_wire[4] == 3
+  tconn.send(mysql.encode_packet(1, [0, 1, 0, 2, 0, 0, 0])) catch _e {}
+  let _quit = tconn.recv(64) ?? []
+  tconn.close()
+  results.send("mysql_tls_srv:${ssl_req_ok},${auth_ok},${q_ok}")
+}
+
+fn test_mysql_tls(cert_der: [u8]) fails mysql.MysqlError {
+  let cfg = mysql.MysqlConfig { host: "127.0.0.1", port: 3306, user: "root", password: "", database: "app" }
+  let ssl_req = mysql.encode_ssl_request(cfg, 0x0008a200 | mysql.CLIENT_SSL)
+  let cap_ok = mysql.has_ssl_capability(mysql.CLIENT_SSL) and not mysql.has_ssl_capability(0)
+  let pkt_ok = ssl_req.len() == 32 and mysql.is_ssl_request(ssl_req) and not mysql.is_ssl_request([0, 0, 0, 0])
+  print("mysql_ssl_pkt=${mysql.CLIENT_SSL},${cap_ok},${pkt_ok}")
+
+  let l1 = net.listen("127.0.0.1", 0) catch e { fail .Io("${e}") }
+  let ch1: Channel<str> = Channel.new(4)
+  scope {
+    spawn mock_mysql_server(l1, true, cert_der, ch1)
+    let c1 = mysql.MysqlConfig { host: "127.0.0.1", port: l1.port, user: "root", password: "", database: "app" }
+    var mconn = mysql.connect_tls_sni(c1, "api.example.org", false)?
+    let affected = mconn.exec("DO 1")?
+    print("mysql_tls_cli=${mconn.is_tls()},${mconn.server_version()},${affected}")
+    mconn.close()
+  }
+  l1.close()
+  ch1.close()
+  print(ch1.recv() ?? "missing")
+
+  let l2 = net.listen("127.0.0.1", 0) catch e { fail .Io("${e}") }
+  let ch2: Channel<str> = Channel.new(4)
+  scope {
+    spawn mock_mysql_server(l2, false, cert_der, ch2)
+    let c2 = mysql.MysqlConfig { host: "127.0.0.1", port: l2.port, user: "root", password: "pw", database: "app" }
+    print("mysql_refused_tls=${try_mysql_refused(c2)}")
+  }
+  l2.close()
+  ch2.close()
+  print(ch2.recv() ?? "missing")
+}
+
+fn try_mysql_refused(cfg: mysql.MysqlConfig) -> bool {
+  let _m = mysql.connect_tls_sni(cfg, "api.example.org", false) catch _e {
+    return true
+  }
+  return false
+}
+
+fn main() fails {
+  let cert_der = test_cert_der()?
+  test_http_gzip()?
+  test_https_loopback(cert_der)?
+  test_pg_tls(cert_der)?
+  test_mysql_tls(cert_der)?
+}

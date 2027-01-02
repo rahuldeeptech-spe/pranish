@@ -1,0 +1,24 @@
+struct Box { name: str, tags: [str] }
+
+fn part_of(xs: [i64], a: i64, z: i64) -> [i64] {
+  return xs[a..z]
+}
+
+fn main() {
+  var boxes = [Box { name: "a", tags: ["x"] }, Box { name: "b", tags: [] }]
+  var some = boxes[0..1]
+  some[0].name = "changed"
+  some[0].tags.push("y")
+  print("${boxes[0].name} ${boxes[0].tags} ${some[0].name} ${some[0].tags}")
+  var grid = [[1], [2, 3]]
+  var copy = grid[0..2]
+  copy[0].push(9)
+  print("${grid} ${copy}")
+  var nums: [u64] = [10, 20, 30]
+  print("${nums[1..3]} ${nums[1..3].len()} ${nums[1..3][0] / 3}")
+  var floats = [1.5, -0.0, 2.5]
+  print("${floats[0..2]} ${[true, false, true][1..3]}")
+  var tail = part_of([1, 2, 3, 4], 2, 4)
+  tail.push(5)
+  print("${tail} ${part_of([7], 1, 1)}")
+}

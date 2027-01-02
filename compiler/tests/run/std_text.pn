@@ -1,0 +1,18 @@
+import std.text
+
+fn main() {
+  print([text.pad_left("hi", 5, " "), text.pad_right("hi", 5, " "), text.center("hi", 5, " ")])
+  print([text.pad_left("hi", 6, "ab"), text.pad_right("x", 4, "★"), text.center("x", 4, "-")])
+  print([text.pad_left("x", 4, "abcd"), text.center("x", 5, "abcd"), text.center("a", 3, "★")])
+  print([text.pad_left("", 3, " "), text.pad_left("hello", 3, " "), text.pad_left("hi", 2, " "), text.pad_left("hi", -1, " "), text.pad_left("hi", 5, "")])
+  print([text.center("", 0, " "), text.center("ना", 5, " "), text.pad_left("नमस्ते", 8, " "), text.pad_left("😀", 3, " ")])
+  print(text.count("aaa", "a"), text.count("aaa", "aa"), text.count("aaa", ""), text.count("", "a"), text.count("", ""))
+  print(text.count("नमस्तेनमस्ते", "नमस्ते"), text.count("abababa", "aba"), text.count("a", "abc"), text.count("a😀b😀", "😀"))
+  print(text.is_digit(""), text.is_digit("0"), text.is_digit("42"), text.is_digit("4a"), text.is_digit("-1"))
+  print(text.is_digit("५"), text.is_digit("५2"), text.is_digit("१०"), text.is_digit("٠"), text.is_digit("۰"), text.is_digit("１"))
+  print(text.is_digit("★"), text.is_digit("१a"), text.is_digit("😀"), text.is_digit("नमस्ते"))
+  print(text.words(""), text.words("   "), text.words("a"), text.words("  hello   world\t!\n"))
+  print(text.words("नमस्ते दुनिया"), text.words("a\r\nb"), text.words("a😀b"))
+  print([text.title(""), text.title("  "), text.title("hello"), text.title("HELLO world")])
+  print([text.title("  hi  THERE "), text.title("aबा"), text.title("नमस्ते दुनिया"), text.title("école"), text.title("😀hello")])
+}

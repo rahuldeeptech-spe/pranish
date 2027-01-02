@@ -1,0 +1,18 @@
+http_gzip_magic=true same=true smaller=true rt=true
+http_gzip_hdrs=true,false,true,false
+https_get_chacha=200,gzip,Accept-Encoding,{"msg":"hello pranish hello pranish hello pranish"}
+https_post_gzip=200,gzip,echo:compressed body compressed body
+https_get_plain=200,none,plain-ok
+https_get_aes128=200,gzip,{"msg":"hello aes hello aes hello aes"}
+http_get_plain=200,pong:true
+pg_ssl_pkt=true,true,true,true,true
+pg_tls_cli=true,SELECT 1
+pg_tls_srv:true,true,true
+pg_fallback_cli=false
+pg_fallback_ok:true
+pg_refused_tls=true
+mysql_ssl_pkt=2048,true,true
+mysql_tls_cli=true,8.0.36-pranish,1
+mysql_tls_srv:true,true,true
+mysql_refused_tls=true
+mysql_no_ssl_srv=ok

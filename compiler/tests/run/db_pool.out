@@ -1,0 +1,16 @@
+pg_new:127.0.0.1:5432:app:maindb:4:0:0:0
+pg_cfg:db.local:5433:2:0:0:0
+pg_exhausted:ok
+pg_zero_stats:0:0:0
+pg_neg_max:0
+pg_io_fail:ok
+pg_after_fail:0:0:0
+pg_closed:0:0
+my_new:127.0.0.1:3306:root:shop:5:0:0:0
+my_cfg:mysql.local:3307:3:0:0:0
+my_exhausted:ok
+my_zero_stats:0:0:0
+my_neg_max:0
+my_io_fail:ok
+my_after_fail:0:0:0
+my_closed:0:0

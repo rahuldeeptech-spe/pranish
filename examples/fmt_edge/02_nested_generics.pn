@@ -1,0 +1,47 @@
+struct Box<T> { items: [T] }
+
+impl Box<T> {
+  fn new() -> Box<T> { return Box { items: [] } }
+  fn put(mut self, take x: T) { self.items.push(take x) }
+}
+
+fn wrap<T>(take x: T) -> Box<T> {
+  var b: Box<T> = Box.new()
+  b.put(take x)
+  return b
+}
+
+fn deep<T>(take x: T) -> Box<Box<T>> {
+  return Box { items: [wrap(take x)] }
+}
+
+fn count_pairs(m: Map<str, Box<Map<str, i64>>>) -> i64 {
+  var total = 0
+  for key in m.keys() {
+    for inner in m[key].items {
+      total += inner.len()
+    }
+  }
+  return total
+}
+
+fn main() {
+  var nested: Map<str, Box<Map<str, i64>>> = Map.new()
+  var inner: Map<str, i64> = Map.new()
+  inner["a"] = 1
+  inner["b"] = 2
+  nested["first"] = wrap(take inner)
+  let boxed = deep(7)
+  print(count_pairs(nested), boxed.items[0].items[0])
+}
+
+test "nested angle brackets" {
+  var nested: Map<str, Box<Map<str, i64>>> = Map.new()
+  var inner: Map<str, i64> = Map.new()
+  inner["x"] = 3
+  nested["one"] = wrap(take inner)
+  assert count_pairs(nested) == 1
+  let a: Box<[i64]> = wrap([1, 2])
+  let b: [Box<Box<i64>>] = [deep(5)]
+  assert a.items[0].len() == 2 and b[0].items[0].items[0] == 5
+}

@@ -1,0 +1,27 @@
+import std.otp
+import std.uuid
+
+fn main() {
+  let sec = otp.ascii_bytes("12345678901234567890")
+  print(otp.hotp_sha1(sec, 0, 6))
+  print(otp.hotp_sha1(sec, 1, 6))
+  print(otp.hotp_sha1(sec, 2, 6))
+  print(otp.hotp_sha1(sec, 9, 6))
+  print(otp.totp_sha1(sec, 59, 30, 8))
+  let sec32 = otp.ascii_bytes("12345678901234567890123456789012")
+  print(otp.totp_sha256(sec32, 59, 30, 8))
+  let ok_v = otp.verify_totp_sha1(sec, "94287082", 59, 30, 8, 1)
+  print("${ok_v}")
+  let b32 = otp.base32_encode(otp.ascii_bytes("pranish"))
+  let dec = otp.base32_decode(b32) catch _e { return }
+  print("${b32}:${dec.len()}")
+
+  let u5 = uuid.v5(uuid.ns_dns(), "www.example.com")
+  print(u5)
+  let u7a = uuid.v7(1700000000000, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+  let u7b = uuid.v7(1700000001000, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+  let ordered = u7a < u7b
+  print("${u7a.byte_len()}:${ordered}")
+  let ul = uuid.ulid(1700000000000, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+  print("${ul.byte_len()}")
+}

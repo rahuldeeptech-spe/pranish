@@ -1,0 +1,233 @@
+import std.math
+
+pub fn sum(xs: [f64]) -> f64 {
+  var total = 0.0
+  var lost = 0.0
+  for x in xs {
+    let next = total + x
+    if math.abs(total) >= math.abs(x) {
+      lost += total - next + x
+    } else {
+      lost += x - next + total
+    }
+    total = next
+  }
+  return total + lost
+}
+
+pub fn mean(xs: [f64]) -> f64? {
+  if xs.is_empty() { return .None }
+  return sum(xs) / xs.len().to_f64()
+}
+
+pub fn median(xs: [f64]) -> f64? {
+  if xs.is_empty() { return .None }
+  var sorted = xs.clone()
+  sorted.sort()
+  let n = sorted.len()
+  if n % 2 == 1 { return sorted[n / 2] }
+  return (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0
+}
+
+fn spread(xs: [f64], less: i64) -> f64? {
+  let l = if less < 0 { 0 } else { less }
+  if xs.len() <= l { return .None }
+  let middle = mean(xs) ?? 0.0
+  var squares: [f64] = []
+  for x in xs { squares.push((x - middle) * (x - middle)) }
+  return sum(squares) / (xs.len() - l).to_f64()
+}
+
+pub fn variance(xs: [f64]) -> f64? {
+  return spread(xs, 0)
+}
+
+pub fn sample_variance(xs: [f64]) -> f64? {
+  return spread(xs, 1)
+}
+
+pub fn deviation(xs: [f64]) -> f64? {
+  let v = variance(xs) else { return .None }
+  return math.sqrt(v)
+}
+
+pub fn sample_deviation(xs: [f64]) -> f64? {
+  let v = sample_variance(xs) else { return .None }
+  return math.sqrt(v)
+}
+
+pub fn min(xs: [f64]) -> f64? {
+  if xs.is_empty() { return .None }
+  var m = xs[0]
+  for x in xs {
+    if x < m { m = x }
+  }
+  return m
+}
+
+pub fn max(xs: [f64]) -> f64? {
+  if xs.is_empty() { return .None }
+  var m = xs[0]
+  for x in xs {
+    if x > m { m = x }
+  }
+  return m
+}
+
+pub fn range(xs: [f64]) -> f64? {
+  let lo = min(xs) else { return .None }
+  let hi = max(xs) else { return .None }
+  return hi - lo
+}
+
+pub fn count(xs: [f64]) -> i64 {
+  return xs.len()
+}
+
+pub fn all_finite(xs: [f64]) -> bool {
+  for x in xs {
+    if not math.is_finite(x) { return false }
+  }
+  return true
+}
+
+pub fn argmin(xs: [f64]) -> i64? {
+  if xs.is_empty() { return .None }
+  var idx: i64 = 0
+  var i: i64 = 1
+  while i < xs.len() {
+    if xs[i] < xs[idx] { idx = i }
+    i += 1
+  }
+  return idx
+}
+
+pub fn argmax(xs: [f64]) -> i64? {
+  if xs.is_empty() { return .None }
+  var idx: i64 = 0
+  var i: i64 = 1
+  while i < xs.len() {
+    if xs[i] > xs[idx] { idx = i }
+    i += 1
+  }
+  return idx
+}
+
+pub fn percentile(xs: [f64], p: f64) -> f64? {
+  if xs.is_empty() { return .None }
+  var pp = p
+  if pp < 0.0 { pp = 0.0 }
+  if pp > 1.0 { pp = 1.0 }
+  var sorted = xs.clone()
+  sorted.sort()
+  let n = sorted.len()
+  if n == 1 { return sorted[0] }
+  let pos = pp * (n - 1).to_f64()
+  var lo = i64.from(math.floor(pos)) ?? 0
+  var hi = i64.from(math.ceil(pos)) ?? 0
+  if lo < 0 { lo = 0 }
+  if hi < 0 { hi = 0 }
+  if lo >= n { lo = n - 1 }
+  if hi >= n { hi = n - 1 }
+  if lo == hi { return sorted[lo] }
+  let frac = pos - lo.to_f64()
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * frac
+}
+
+pub fn quartiles(xs: [f64]) -> [f64]? {
+  if xs.is_empty() { return .None }
+  let q1 = percentile(xs, 0.25) ?? 0.0
+  let q2 = percentile(xs, 0.5) ?? 0.0
+  let q3 = percentile(xs, 0.75) ?? 0.0
+  var out: [f64] = []
+  out.push(q1)
+  out.push(q2)
+  out.push(q3)
+  return out
+}
+
+pub fn covariance(xs: [f64], ys: [f64]) -> f64? {
+  if xs.len() != ys.len() { return .None }
+  let n = xs.len()
+  if n < 2 { return .None }
+  let mx = mean(xs) ?? 0.0
+  let my = mean(ys) ?? 0.0
+  var s = 0.0
+  var i: i64 = 0
+  while i < n {
+    s += (xs[i] - mx) * (ys[i] - my)
+    i += 1
+  }
+  return s / (n - 1).to_f64()
+}
+
+pub fn population_covariance(xs: [f64], ys: [f64]) -> f64? {
+  if xs.len() != ys.len() { return .None }
+  let n = xs.len()
+  if n < 1 { return .None }
+  let mx = mean(xs) ?? 0.0
+  let my = mean(ys) ?? 0.0
+  var s = 0.0
+  var i: i64 = 0
+  while i < n {
+    s += (xs[i] - mx) * (ys[i] - my)
+    i += 1
+  }
+  return s / n.to_f64()
+}
+
+pub fn correlation(xs: [f64], ys: [f64]) -> f64? {
+  let c = population_covariance(xs, ys) else { return .None }
+  let sx = deviation(xs) else { return .None }
+  let sy = deviation(ys) else { return .None }
+  if sx == 0.0 or sy == 0.0 { return .None }
+  return c / (sx * sy)
+}
+
+pub fn mode(xs: [f64]) -> f64? {
+  if xs.is_empty() { return .None }
+  var best = xs[0]
+  var best_count: i64 = 0
+  for x in xs {
+    var c: i64 = 0
+    for y in xs {
+      if y == x { c += 1 }
+    }
+    if c > best_count {
+      best_count = c
+      best = x
+    }
+  }
+  return best
+}
+
+pub fn geometric_mean(xs: [f64]) -> f64? {
+  if xs.is_empty() { return .None }
+  for x in xs {
+    if x <= 0.0 { return .None }
+  }
+  var prod = 1.0
+  for x in xs { prod *= x }
+  return math.pow(prod, 1.0 / xs.len().to_f64())
+}
+
+pub fn harmonic_mean(xs: [f64]) -> f64? {
+  if xs.is_empty() { return .None }
+  for x in xs {
+    if x == 0.0 { return .None }
+  }
+  var s = 0.0
+  for x in xs { s += 1.0 / x }
+  return xs.len().to_f64() / s
+}
+
+pub fn clamp_value(x: f64, lo: f64, hi: f64) -> f64 {
+  if lo <= hi {
+    if x < lo { return lo }
+    if x > hi { return hi }
+    return x
+  }
+  if x < hi { return hi }
+  if x > lo { return lo }
+  return x
+}

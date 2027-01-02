@@ -1,0 +1,498 @@
+import std.sys
+import std.compress
+
+pub enum ArchiveError {
+  InvalidHeader
+  InvalidData
+  ChecksumMismatch
+  UnexpectedEof
+  UnsupportedMethod
+}
+
+pub struct TarEntry {
+  pub name: str
+  pub data: [u8]
+  pub mode: u32
+  pub mtime: i64
+}
+
+pub struct ZipEntry {
+  pub name: str
+  pub data: [u8]
+  pub compressed: bool
+}
+
+fn push_zeros(mut out: [u8], count: i64) {
+  var i = 0
+  while i < count {
+    out.push(0)
+    i += 1
+  }
+}
+
+fn append_bytes(mut out: [u8], extra: [u8]) {
+  for b in extra {
+    out.push(b)
+  }
+}
+
+fn slice_bytes(data: [u8], start: i64, len: i64) -> [u8] {
+  var out: [u8] = []
+  if start < 0 or len < 0 { return out }
+  var i = 0
+  while i < len and start + i >= 0 and start + i < data.len() {
+    out.push(data[start + i])
+    i += 1
+  }
+  return out
+}
+
+fn write_str_field(mut buf: [u8], offset: i64, width: i64, s: str) {
+  let n = s.byte_len()
+  var i = 0
+  while i < width and i < n {
+    buf[offset + i] = s.byte_at(i)
+    i += 1
+  }
+}
+
+fn write_octal_field(mut buf: [u8], offset: i64, width: i64, val: i64) {
+  var v = val
+  if v < 0 { v = 0 }
+  let digits = width - 1
+  var i = digits - 1
+  while i >= 0 {
+    let d = v % 8
+    buf[offset + i] = u8.from(48 + d) ?? 48
+    v = v / 8
+    i -= 1
+  }
+  buf[offset + digits] = 0
+}
+
+fn write_chksum_field(mut buf: [u8], sum: i64) {
+  var v = sum
+  var i = 5
+  while i >= 0 {
+    let d = v % 8
+    buf[148 + i] = u8.from(48 + d) ?? 48
+    v = v / 8
+    i -= 1
+  }
+  buf[154] = 0
+  buf[155] = 32
+}
+
+fn split_tar_name(name: str) -> (str, str) {
+  let n = name.byte_len()
+  if n <= 100 {
+    return (name, "")
+  }
+  var split_at = -1
+  var i = n - 1
+  while i >= 0 {
+    if name.byte_at(i) == 47 {
+      let rem = n - i - 1
+      if i <= 155 and rem > 0 and rem <= 100 {
+        split_at = i
+        break
+      }
+    }
+    i -= 1
+  }
+  if split_at < 0 {
+    return (name, "")
+  }
+  var prefix_bytes: [u8] = []
+  var j = 0
+  while j < split_at {
+    prefix_bytes.push(name.byte_at(j))
+    j += 1
+  }
+  var name_bytes: [u8] = []
+  j = split_at + 1
+  while j < n {
+    name_bytes.push(name.byte_at(j))
+    j += 1
+  }
+  let prefix_str = sys.bytes_to_str(prefix_bytes) catch _e { return (name, "") }
+  let short_str = sys.bytes_to_str(name_bytes) catch _e { return (name, "") }
+  return (short_str, prefix_str)
+}
+
+pub fn tar_create(entries: [TarEntry]) -> [u8] {
+  var out: [u8] = []
+  for entry in entries {
+    var hdr: [u8] = []
+    push_zeros(mut hdr, 512)
+    let parts = split_tar_name(entry.name)
+    let short_name = parts.0
+    let prefix = parts.1
+    write_str_field(mut hdr, 0, 100, short_name)
+    write_octal_field(mut hdr, 100, 8, entry.mode as i64)
+    write_octal_field(mut hdr, 108, 8, 0)
+    write_octal_field(mut hdr, 116, 8, 0)
+    let sz = entry.data.len()
+    write_octal_field(mut hdr, 124, 12, sz)
+    write_octal_field(mut hdr, 136, 12, entry.mtime)
+    var k = 148
+    while k < 156 {
+      hdr[k] = 32
+      k += 1
+    }
+    hdr[156] = 48
+    write_str_field(mut hdr, 257, 6, "ustar")
+    hdr[262] = 0
+    hdr[263] = 48
+    hdr[264] = 48
+    write_octal_field(mut hdr, 329, 8, 0)
+    write_octal_field(mut hdr, 337, 8, 0)
+    if prefix.byte_len() > 0 {
+      write_str_field(mut hdr, 345, 155, prefix)
+    }
+    var sum = 0
+    var idx = 0
+    while idx < 512 {
+      sum += hdr[idx] as i64
+      idx += 1
+    }
+    write_chksum_field(mut hdr, sum)
+    append_bytes(mut out, hdr)
+    append_bytes(mut out, entry.data)
+    let rem = sz % 512
+    if rem != 0 {
+      push_zeros(mut out, 512 - rem)
+    }
+  }
+  push_zeros(mut out, 1024)
+  return out
+}
+
+fn is_zero_block(data: [u8], pos: i64) -> bool {
+  var i = 0
+  while i < 512 {
+    if data[pos + i] != 0 { return false }
+    i += 1
+  }
+  return true
+}
+
+fn parse_octal(data: [u8], offset: i64, width: i64) -> i64 fails ArchiveError {
+  var i = 0
+  while i < width and (data[offset + i] == 32 or data[offset + i] == 0) {
+    i += 1
+  }
+  if i == width { return 0 }
+  var val = 0
+  var any = false
+  while i < width {
+    let b = data[offset + i] as i64
+    if b == 0 or b == 32 { break }
+    if b < 48 or b > 55 { fail .InvalidHeader }
+    val = val * 8 + (b - 48)
+    any = true
+    i += 1
+  }
+  if not any { fail .InvalidHeader }
+  return val
+}
+
+fn read_cstr(data: [u8], offset: i64, width: i64) -> str fails ArchiveError {
+  var bytes: [u8] = []
+  var i = 0
+  while i < width {
+    let b = data[offset + i]
+    if b == 0 { break }
+    bytes.push(b)
+    i += 1
+  }
+  let s = sys.bytes_to_str(bytes) catch _e {
+    fail .InvalidData
+  }
+  return s
+}
+
+fn is_ustar_magic(data: [u8], pos: i64) -> bool {
+  return data[pos + 257] == 117 and data[pos + 258] == 115 and data[pos + 259] == 116 and data[pos + 260] == 97 and data[pos + 261] == 114
+}
+
+fn is_empty_magic(data: [u8], pos: i64) -> bool {
+  var i = 257
+  while i < 263 {
+    if data[pos + i] != 0 { return false }
+    i += 1
+  }
+  return true
+}
+
+pub fn tar_extract(bytes: [u8]) -> [TarEntry] fails ArchiveError {
+  if bytes.len() < 512 { fail .UnexpectedEof }
+  var entries: [TarEntry] = []
+  var pos = 0
+  while pos + 512 <= bytes.len() {
+    if is_zero_block(bytes, pos) {
+      break
+    }
+    let want_sum = parse_octal(bytes, pos + 148, 8)?
+    var sum = 0
+    var i = 0
+    while i < 512 {
+      if i >= 148 and i < 156 {
+        sum += 32
+      } else {
+        sum += bytes[pos + i] as i64
+      }
+      i += 1
+    }
+    if sum != want_sum { fail .ChecksumMismatch }
+    let ustar = is_ustar_magic(bytes, pos)
+    if not ustar and not is_empty_magic(bytes, pos) { fail .InvalidHeader }
+    let short_name = read_cstr(bytes, pos, 100)?
+    var full_name = short_name
+    if ustar {
+      let prefix = read_cstr(bytes, pos + 345, 155)?
+      if prefix.byte_len() > 0 {
+        full_name = "${prefix}/${short_name}"
+      }
+    }
+    let mode_i = parse_octal(bytes, pos + 100, 8)?
+    let size = parse_octal(bytes, pos + 124, 12)?
+    let mtime = parse_octal(bytes, pos + 136, 12)?
+    if size < 0 { fail .InvalidHeader }
+    let typeflag = bytes[pos + 156] as i64
+    let data_pos = pos + 512
+    let padded = ((size + 511) / 512) * 512
+    if data_pos + padded > bytes.len() { fail .UnexpectedEof }
+    if typeflag == 48 or typeflag == 0 {
+      let content = slice_bytes(bytes, data_pos, size)
+      entries.push(TarEntry {
+        name: full_name
+        data: content
+        mode: u32.from(mode_i & 0xFFFFFFFF) ?? 0
+        mtime: mtime
+      })
+    }
+    pos = data_pos + padded
+  }
+  return entries
+}
+
+pub fn tar_gz_create(entries: [TarEntry]) -> [u8] {
+  return compress.gzip_compress(tar_create(entries))
+}
+
+pub fn tar_gz_extract(bytes: [u8]) -> [TarEntry] fails ArchiveError {
+  let raw = compress.gzip_decompress(bytes) catch e {
+    match e {
+      .InvalidHeader => fail .InvalidHeader
+      .InvalidData => fail .InvalidData
+      .ChecksumMismatch => fail .ChecksumMismatch
+      .UnexpectedEof => fail .UnexpectedEof
+    }
+  }
+  return tar_extract(raw)?
+}
+
+fn push_u16_le(mut out: [u8], v: i64) {
+  out.push(u8.from(v & 255) ?? 0)
+  out.push(u8.from((v >> 8) & 255) ?? 0)
+}
+
+fn push_u32_le(mut out: [u8], v: i64) {
+  out.push(u8.from(v & 255) ?? 0)
+  out.push(u8.from((v >> 8) & 255) ?? 0)
+  out.push(u8.from((v >> 16) & 255) ?? 0)
+  out.push(u8.from((v >> 24) & 255) ?? 0)
+}
+
+fn read_u16_le(data: [u8], at: i64) -> i64 fails ArchiveError {
+  if at < 0 or at + 2 > data.len() { fail .UnexpectedEof }
+  return (data[at] as i64) | ((data[at + 1] as i64) << 8)
+}
+
+fn read_u32_le(data: [u8], at: i64) -> i64 fails ArchiveError {
+  if at < 0 or at + 4 > data.len() { fail .UnexpectedEof }
+  let b0 = data[at] as i64
+  let b1 = data[at + 1] as i64
+  let b2 = data[at + 2] as i64
+  let b3 = data[at + 3] as i64
+  return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+fn str_to_bytes(s: str) -> [u8] {
+  var out: [u8] = []
+  var i = 0
+  while i < s.byte_len() {
+    out.push(s.byte_at(i))
+    i += 1
+  }
+  return out
+}
+
+struct ZipMeta {
+  name_bytes: [u8]
+  method: i64
+  crc: i64
+  comp_size: i64
+  uncomp_size: i64
+  local_offset: i64
+}
+
+pub fn zip_create(entries: [ZipEntry]) -> [u8] {
+  var out: [u8] = []
+  var metas: [ZipMeta] = []
+  for entry in entries {
+    let local_offset = out.len()
+    let name_bytes = str_to_bytes(entry.name)
+    let crc = compress.crc32(entry.data) as i64
+    let uncomp_size = entry.data.len()
+    var payload: [u8] = []
+    var method = 0
+    if entry.compressed {
+      payload = compress.deflate_raw(entry.data)
+      method = 8
+    } else {
+      payload = entry.data.clone()
+    }
+    let comp_size = payload.len()
+    push_u32_le(mut out, 0x04034B50)
+    push_u16_le(mut out, 20)
+    push_u16_le(mut out, 0x0800)
+    push_u16_le(mut out, method)
+    push_u16_le(mut out, 0)
+    push_u16_le(mut out, 0x0021)
+    push_u32_le(mut out, crc)
+    push_u32_le(mut out, comp_size)
+    push_u32_le(mut out, uncomp_size)
+    push_u16_le(mut out, name_bytes.len())
+    push_u16_le(mut out, 0)
+    append_bytes(mut out, name_bytes)
+    append_bytes(mut out, payload)
+    metas.push(ZipMeta {
+      name_bytes: name_bytes
+      method: method
+      crc: crc
+      comp_size: comp_size
+      uncomp_size: uncomp_size
+      local_offset: local_offset
+    })
+  }
+  let cd_offset = out.len()
+  for m in metas {
+    push_u32_le(mut out, 0x02014B50)
+    push_u16_le(mut out, 20)
+    push_u16_le(mut out, 20)
+    push_u16_le(mut out, 0x0800)
+    push_u16_le(mut out, m.method)
+    push_u16_le(mut out, 0)
+    push_u16_le(mut out, 0x0021)
+    push_u32_le(mut out, m.crc)
+    push_u32_le(mut out, m.comp_size)
+    push_u32_le(mut out, m.uncomp_size)
+    push_u16_le(mut out, m.name_bytes.len())
+    push_u16_le(mut out, 0)
+    push_u16_le(mut out, 0)
+    push_u16_le(mut out, 0)
+    push_u16_le(mut out, 0)
+    push_u32_le(mut out, 0)
+    push_u32_le(mut out, m.local_offset)
+    append_bytes(mut out, m.name_bytes)
+  }
+  let cd_size = out.len() - cd_offset
+  push_u32_le(mut out, 0x06054B50)
+  push_u16_le(mut out, 0)
+  push_u16_le(mut out, 0)
+  push_u16_le(mut out, metas.len())
+  push_u16_le(mut out, metas.len())
+  push_u32_le(mut out, cd_size)
+  push_u32_le(mut out, cd_offset)
+  push_u16_le(mut out, 0)
+  return out
+}
+
+fn find_eocd(bytes: [u8]) -> i64 fails ArchiveError {
+  let n = bytes.len()
+  if n < 22 { fail .UnexpectedEof }
+  var min_pos = n - 22 - 65535
+  if min_pos < 0 { min_pos = 0 }
+  var pos = n - 22
+  while pos >= min_pos {
+    if bytes[pos] == 0x50 and bytes[pos + 1] == 0x4B and bytes[pos + 2] == 0x05 and bytes[pos + 3] == 0x06 {
+      let cmt_len = read_u16_le(bytes, pos + 20)?
+      if pos + 22 + cmt_len == n {
+        return pos
+      }
+    }
+    pos -= 1
+  }
+  fail .InvalidHeader
+}
+
+pub fn zip_extract(bytes: [u8]) -> [ZipEntry] fails ArchiveError {
+  let eocd = find_eocd(bytes)?
+  let entries_total = read_u16_le(bytes, eocd + 10)?
+  let cd_size = read_u32_le(bytes, eocd + 12)?
+  let cd_offset = read_u32_le(bytes, eocd + 16)?
+  if cd_offset < 0 or cd_size < 0 or cd_offset + cd_size > eocd {
+    fail .InvalidHeader
+  }
+  var out: [ZipEntry] = []
+  var cd_pos = cd_offset
+  var idx = 0
+  while idx < entries_total {
+    if cd_pos + 46 > eocd { fail .UnexpectedEof }
+    let sig = read_u32_le(bytes, cd_pos)?
+    if sig != 0x02014B50 { fail .InvalidHeader }
+    let method = read_u16_le(bytes, cd_pos + 10)?
+    let want_crc = read_u32_le(bytes, cd_pos + 16)?
+    let comp_size = read_u32_le(bytes, cd_pos + 20)?
+    let uncomp_size = read_u32_le(bytes, cd_pos + 24)?
+    let name_len = read_u16_le(bytes, cd_pos + 28)?
+    let extra_len = read_u16_le(bytes, cd_pos + 30)?
+    let cmt_len = read_u16_le(bytes, cd_pos + 32)?
+    let local_offset = read_u32_le(bytes, cd_pos + 42)?
+    if cd_pos + 46 + name_len + extra_len + cmt_len > eocd { fail .UnexpectedEof }
+    let name_bytes = slice_bytes(bytes, cd_pos + 46, name_len)
+    let name = sys.bytes_to_str(name_bytes) catch _e { fail .InvalidData }
+    cd_pos += 46 + name_len + extra_len + cmt_len
+
+    if local_offset < 0 or local_offset + 30 > bytes.len() { fail .UnexpectedEof }
+    let lsig = read_u32_le(bytes, local_offset)?
+    if lsig != 0x04034B50 { fail .InvalidHeader }
+    let l_name_len = read_u16_le(bytes, local_offset + 26)?
+    let l_extra_len = read_u16_le(bytes, local_offset + 28)?
+    let data_pos = local_offset + 30 + l_name_len + l_extra_len
+    if data_pos + comp_size > bytes.len() { fail .UnexpectedEof }
+    let comp_bytes = slice_bytes(bytes, data_pos, comp_size)
+    var raw: [u8] = []
+    var is_compressed = false
+    if method == 0 {
+      if comp_size != uncomp_size { fail .InvalidData }
+      raw = comp_bytes
+      is_compressed = false
+    } else if method == 8 {
+      let dec = compress.inflate_raw(comp_bytes) catch e {
+        match e {
+          .InvalidHeader => fail .InvalidHeader
+          .InvalidData => fail .InvalidData
+          .ChecksumMismatch => fail .ChecksumMismatch
+          .UnexpectedEof => fail .UnexpectedEof
+        }
+      }
+      raw = dec
+      is_compressed = true
+    } else {
+      fail .UnsupportedMethod
+    }
+    if raw.len() != uncomp_size { fail .InvalidData }
+    let got_crc = compress.crc32(raw) as i64
+    if got_crc != want_crc { fail .ChecksumMismatch }
+    out.push(ZipEntry {
+      name: name
+      data: raw
+      compressed: is_compressed
+    })
+    idx += 1
+  }
+  return out
+}

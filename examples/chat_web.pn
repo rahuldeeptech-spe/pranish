@@ -1,0 +1,164 @@
+import std.env
+import std.crypto
+import std.http
+import std.net
+import std.socket
+
+const CHAT_HTML: str = "<!doctype html><html><head><meta charset=utf-8><title>Chat</title></head><body><h1>Chat</h1><pre id=log></pre><input id=msg placeholder='Say something'><button id=send>Send</button><script>const log=document.getElementById('log');const ws=new WebSocket('ws://'+location.host+'/ws');ws.onmessage=e=>{log.textContent+=e.data+'\\n'};document.getElementById('send').onclick=()=>{const el=document.getElementById('msg');if(el.value){ws.send(el.value);el.value=''}}</script></body></html>"
+
+fn broadcast(peers: Mutex<Map<i64, socket.Sender>>, text: str) {
+  var targets: [socket.Sender] = []
+  peers.with(fn(mut m) => {
+    for k in m.keys() {
+      targets.push(m[k].clone())
+    }
+  })
+  for tx in targets {
+    tx.send_text(text) catch _e {}
+  }
+}
+
+fn handle_client(take ws_in: socket.Socket, id: i64, peers: Mutex<Map<i64, socket.Sender>>) {
+  var ws = ws_in
+  while true {
+    let msg = ws.receive() catch _e { break }
+    match msg {
+      .Text(text) => broadcast(peers, text)
+      .Binary(_) => {}
+      .Close(_, _) => break
+    }
+  }
+  peers.with(fn(mut m) => {
+    let _removed = m.remove(id)
+  })
+  ws.close()
+}
+
+fn serve(server: http.Server, peers: Mutex<Map<i64, socket.Sender>>, next_id: Atomic, allow_stop: bool) {
+  scope {
+    while true {
+      let req = server.next() catch _e { return }
+      if req.path == "/ws" {
+        let ws = socket.accept(req) catch _e { continue }
+        let id = next_id.add(1)
+        let tx = ws.sender()
+        peers.with(fn(mut m) => {
+          m.set(id, tx.clone())
+        })
+        spawn handle_client(take ws, id, peers)
+        continue
+      }
+      if req.path == "/" {
+        req.html(200, CHAT_HTML)
+      } else if req.path == "/health" {
+        req.text(200, "ok")
+      } else if allow_stop and req.path == "/stop" {
+        req.text(200, "bye")
+        return
+      } else {
+        req.text(404, "Not found")
+      }
+    }
+  }
+}
+
+fn main() fails {
+  let args = env.args()
+  let port = i64.parse(args.get(0) ?? "8080")?
+  let server = http.listen_free("127.0.0.1", port)?
+  let peers: Mutex<Map<i64, socket.Sender>> = Mutex.new(Map.new())
+  let next_id = Atomic.new(1)
+  print("Open http://127.0.0.1:${server.port}")
+  serve(server, peers, next_id, false)
+}
+
+fn read_until_head(conn: net.Conn, mut buf: [u8]) -> str fails IoError | socket.SocketError {
+  while true {
+    if buf.len() >= 4 {
+      for i in 0..buf.len() - 3 {
+        if buf[i] == 13 and buf[i + 1] == 10 and buf[i + 2] == 13 and buf[i + 3] == 10 {
+          var head: [u8] = []
+          for j in 0..i { head.push(buf[j]) }
+          var rest: [u8] = []
+          for j in i + 4..buf.len() { rest.push(buf[j]) }
+          buf = rest
+          return socket.bytes_str(head)?
+        }
+      }
+    }
+    let chunk = conn.receive_bytes(4096)?
+    if chunk.is_empty() { return "" }
+    for b in chunk { buf.push(b) }
+  }
+}
+
+fn read_frame(conn: net.Conn, mut buf: [u8]) -> socket.Frame fails IoError | socket.SocketError {
+  while true {
+    let got = socket.decode_frame(buf, 0, socket.DEFAULT_MAX_MESSAGE, false)?
+    match got {
+      .Some(d) => {
+        var rest: [u8] = []
+        for i in d.next..buf.len() { rest.push(buf[i]) }
+        buf = rest
+        return d.frame.clone()
+      }
+      .None => {
+        let chunk = conn.receive_bytes(4096)?
+        if chunk.is_empty() { fail socket.SocketError.Closed(1006, "eof") }
+        for b in chunk { buf.push(b) }
+      }
+    }
+  }
+}
+
+test "chat server handles live websockets and concurrent http" {
+  let server = http.listen("127.0.0.1", 0)?
+  let port = server.port
+  let peers: Mutex<Map<i64, socket.Sender>> = Mutex.new(Map.new())
+  let next_id = Atomic.new(1)
+  scope {
+    let srv = spawn serve(server, peers, next_id, true)
+    let nonce = crypto.base64("the sample nonce")
+    let up = "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: http://127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${nonce}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+
+    let c1 = net.connect("127.0.0.1", port)?
+    var b1: [u8] = []
+    c1.send_bytes(socket.str_bytes(up))?
+    let h1 = read_until_head(c1, mut b1)?
+    assert h1.starts_with("HTTP/1.1 101 Switching Protocols")
+
+    let c2 = net.connect("127.0.0.1", port)?
+    var b2: [u8] = []
+    c2.send_bytes(socket.str_bytes(up))?
+    let h2 = read_until_head(c2, mut b2)?
+    assert h2.starts_with("HTTP/1.1 101 Switching Protocols")
+
+    let http_conn = net.connect("127.0.0.1", port)?
+    http_conn.send("GET /health HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n")?
+    let health = http_conn.receive_all()?
+    http_conn.close()
+    assert health.ends_with("ok")
+
+    let mask: [u8] = [0x12, 0x34, 0x56, 0x78]
+    c1.send_bytes(socket.encode_masked_frame(true, socket.OP_TEXT, socket.str_bytes("namaste"), mask)?)?
+    let f1 = read_frame(c1, mut b1)?
+    let f2 = read_frame(c2, mut b2)?
+    assert socket.bytes_str(f1.payload)? == "namaste"
+    assert socket.bytes_str(f2.payload)? == "namaste"
+
+    let bye = socket.encode_masked_frame(true, socket.OP_CLOSE, [0x03, 0xE8], mask)?
+    c1.send_bytes(bye)?
+    c2.send_bytes(bye)?
+    let _c1_close = read_frame(c1, mut b1)?
+    let _c2_close = read_frame(c2, mut b2)?
+    c1.close()
+    c2.close()
+
+    let stop = net.connect("127.0.0.1", port)?
+    stop.send("GET /stop HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n")?
+    let _done = stop.receive_all()?
+    stop.close()
+    srv.wait()
+  }
+  server.close()
+}

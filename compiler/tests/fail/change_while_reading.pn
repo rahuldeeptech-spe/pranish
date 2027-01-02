@@ -1,0 +1,6 @@
+fn main() {
+  var a = [1]
+  for x in a {
+    a.push(x)
+  }
+}

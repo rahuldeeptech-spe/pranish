@@ -1,0 +1,68 @@
+import std.crypto
+import std.tls
+
+fn hex_b(s: str) -> [u8] {
+  let out = tls.hex_decode(s) catch _e { return [] }
+  return out
+}
+
+fn check_eq(label: str, got: str, want: str) {
+  let ok = got == want
+  print("${label}: ${ok}\n")
+  if not ok {
+    print("  got:  ${got}\n")
+    print("  want: ${want}\n")
+  }
+}
+
+fn open_succeeds(key: [u8], nonce: [u8], aad: [u8], ct: [u8]) -> bool {
+  let _pt = crypto.xchacha20_poly1305_open(key, nonce, aad, ct) catch _e { return false }
+  return true
+}
+
+fn run_vectors() fails crypto.CryptoError {
+  let key = hex_b("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+  let nonce = hex_b("000000090000004a0000000031415927")
+  let subkey = crypto.hchacha20(key, nonce)?
+  check_eq("hchacha20_subkey", tls.hex_encode(subkey), "82413b4227b27bfed30e42508a877d73a0f9e4d58a74a853c12ec41326d3ecdc")
+
+  let aead_key = hex_b("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+  let aead_nonce = hex_b("404142434445464748494a4b4c4d4e4f5051525354555657")
+  let aead_aad = hex_b("50515253c0c1c2c3c4c5c6c7")
+  let pt_str = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+  var pt: [u8] = []
+  for i in 0..pt_str.byte_len() { pt.push(pt_str.byte_at(i)) }
+  let sealed = crypto.xchacha20_poly1305_seal(aead_key, aead_nonce, aead_aad, pt)?
+  let want_sealed = hex_b("bd6d179d3e83d43b9576579493c0e939572a1700252bfaccbed2902c21396cbb731c7f1b0b4aa6440bf3a82f4eda7e39ae64c6708c54c216cb96b72e1213b4522f8c9ba40db5d945b11b69b982c1bb9e3f3fac2bc369488f76b2383565d3fff921f9664c97637da9768812f615c68b13b52ec0875924c1c7987947deafd8780acf49")
+  check_eq("xchacha20_aead_seal", tls.hex_encode(sealed), tls.hex_encode(want_sealed))
+  let opened = crypto.xchacha20_poly1305_open(aead_key, aead_nonce, aead_aad, sealed)?
+  check_eq("xchacha20_aead_open", tls.hex_encode(opened), tls.hex_encode(pt))
+
+  var sealed_bad = sealed.clone()
+  sealed_bad[0] = u8.from((sealed_bad[0] as i64) ^ 1) ?? 0
+  let ct_tamper_rejected = not open_succeeds(aead_key, aead_nonce, aead_aad, sealed_bad)
+  print("xchacha20_ct_tamper_rejected: ${ct_tamper_rejected}\n")
+
+  var aad_bad = aead_aad.clone()
+  if aad_bad.len() > 0 {
+    aad_bad[0] = u8.from((aad_bad[0] as i64) ^ 1) ?? 0
+  }
+  let aad_tamper_rejected = not open_succeeds(aead_key, aead_nonce, aad_bad, sealed)
+  print("xchacha20_aad_tamper_rejected: ${aad_tamper_rejected}\n")
+
+  let rt_key = hex_b("112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00")
+  let rt_nonce = hex_b("00112233445566778899aabbccddeeff0011223344556677")
+  let rt_aad = hex_b("aabbccdd")
+  let rt_pt_str = "round trip plaintext"
+  var rt_pt: [u8] = []
+  for i in 0..rt_pt_str.byte_len() { rt_pt.push(rt_pt_str.byte_at(i)) }
+  let rt_sealed = crypto.xchacha20_poly1305_seal(rt_key, rt_nonce, rt_aad, rt_pt)?
+  let rt_opened = crypto.xchacha20_poly1305_open(rt_key, rt_nonce, rt_aad, rt_sealed)?
+  check_eq("xchacha20_roundtrip", tls.hex_encode(rt_opened), tls.hex_encode(rt_pt))
+}
+
+fn main() {
+  run_vectors() catch e {
+    print("error: ${e}\n")
+  }
+}

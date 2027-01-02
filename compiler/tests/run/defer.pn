@@ -1,0 +1,67 @@
+enum Bad { No(str) }
+
+fn early(n: i64) -> str {
+  defer print("leaving ${n}")
+  if n > 0 { return "early ${n}" }
+  print("body ${n}")
+  return "late ${n}"
+}
+
+fn risky(ok: bool) -> i64 fails Bad {
+  if not ok { fail .No("boom") }
+  return 1
+}
+
+fn passes(ok: bool) -> i64 fails Bad {
+  defer print("closed ${ok}")
+  let v = risky(ok)?
+  return v + 1
+}
+
+fn order() {
+  defer print("first")
+  defer {
+    let word = "second"
+    print("${word}")
+  }
+  print("work")
+}
+
+fn loops() {
+  for i in 0..4 {
+    defer print("end ${i}")
+    if i == 1 { continue }
+    if i == 2 { break }
+    print("in ${i}")
+  }
+  var n = 0
+  while n < 2 {
+    n += 1
+    if n > 0 {
+      defer print("inner ${n}")
+    }
+  }
+}
+
+fn owned() -> [str] {
+  var log = ["a"]
+  defer print("log has ${log.len()}")
+  log.push("b")
+  return log.clone()
+}
+
+fn main() {
+  print(early(1))
+  print(early(0))
+  print("${passes(true) ?? -1}")
+  print("${passes(false) ?? -1}")
+  order()
+  loops()
+  print("${owned()}")
+  var count = 0
+  if count == 0 {
+    defer count += 10
+    count += 1
+  }
+  print("${count}")
+}

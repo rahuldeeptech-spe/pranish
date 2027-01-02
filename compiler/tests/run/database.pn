@@ -1,0 +1,61 @@
+import std.db
+
+struct User { name: str, age: i64 }
+
+fn add(conn: db.Db, name: str, age: i64) fails IoError {
+  conn.exec(sql"INSERT INTO users (name, age) VALUES (${name}, ${age})")?
+}
+
+fn older(conn: db.Db, least: i64) -> [User] fails IoError {
+  var found: [User] = []
+  for row in conn.query(sql"SELECT name, age FROM users WHERE age >= ${least} ORDER BY age")? {
+    found.push(User { name: row.text("name"), age: row.int("age") })
+  }
+  return found
+}
+
+fn main() fails IoError {
+  let conn = db.open(":memory:")?
+  conn.exec(sql"CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, age INTEGER, score REAL, active INTEGER)")?
+
+  add(conn, "Asha", 30)?
+  add(conn, "Ravi", 12)?
+  add(conn, "x'; DROP TABLE users; --", 40)?
+  print(conn.last_id()?, conn.changes()?)
+
+  for u in older(conn, 18)? { print(u.name, u.age) }
+
+  add(conn, "Asha", 1) catch _twice {
+    print("a second Asha is refused")
+  }
+
+  let nothing: i64? = .None
+  conn.exec(sql"UPDATE users SET age = ${nothing}, score = ${0.1 + 0.2}, active = ${true} WHERE name = ${"Ravi"}")?
+  for row in conn.query(sql"SELECT age, score, active, name FROM users WHERE name = ${"Ravi"}")? {
+    print(row.is_null("age"), row.maybe("age") ?? "none", row.float("score") == 0.1 + 0.2)
+    print(row.flag("active"), row.text("name"), row.columns())
+  }
+
+  conn.begin()?
+  add(conn, "Temp", 50)?
+  conn.rollback()?
+  print(older(conn, 45)?.len())
+
+  conn.begin()?
+  add(conn, "आशा", 50)?
+  conn.commit()?
+  print(older(conn, 45)?.len(), older(conn, 45)?[0].name)
+
+  let part = "%sh%"
+  print(conn.query(sql"SELECT name FROM users WHERE name LIKE ${part}")?.len())
+  print(conn.query(sql"SELECT name FROM users WHERE age > ${1000}")?.len())
+  print(conn.query(sql"SELECT '?' AS mark, 'a;b' AS two -- ?")?[0].text("two"))
+
+  conn.exec(sql"SELECT * FROM missing") catch _none {
+    print("an unknown table is an error")
+  }
+  conn.close()
+  conn.exec(sql"SELECT 1") catch _closed {
+    print("a closed database is an error")
+  }
+}

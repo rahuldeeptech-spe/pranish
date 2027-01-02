@@ -1,0 +1,90 @@
+{
+  "name": "pranish",
+  "displayName": "Pranish (.pn)",
+  "description": "Pranish programming language support (English, Hindi, Sanskrit): syntax highlighting, LSP, run/test/format/REPL, and native ARM64/WASM32 commands",
+  "version": "0.2.0",
+  "publisher": "pranish-lang",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Formatters"
+  ],
+  "activationEvents": [
+    "onLanguage:pranish"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "pranish",
+        "aliases": [
+          "Pranish",
+          "pranish"
+        ],
+        "extensions": [
+          ".pn"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "pranish",
+        "scopeName": "source.pranish",
+        "path": "./syntaxes/pranish.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "pranish.runFile",
+        "title": "Pranish: Run Current File"
+      },
+      {
+        "command": "pranish.testFile",
+        "title": "Pranish: Test Current File"
+      },
+      {
+        "command": "pranish.checkFile",
+        "title": "Pranish: Check Current File"
+      },
+      {
+        "command": "pranish.formatFile",
+        "title": "Pranish: Format Current File"
+      },
+      {
+        "command": "pranish.openRepl",
+        "title": "Pranish: Open Interactive REPL"
+      },
+      {
+        "command": "pranish.debugFile",
+        "title": "Pranish: Build Debug Binary"
+      },
+      {
+        "command": "pranish.lintFile",
+        "title": "Pranish: Lint Current File"
+      },
+      {
+        "command": "pranish.testFilter",
+        "title": "Pranish: Run Filtered Tests"
+      },
+      {
+        "command": "pranish.docStdlib",
+        "title": "Pranish: Generate Stdlib HTML Docs"
+      }
+    ],
+    "configuration": {
+      "title": "Pranish",
+      "properties": {
+        "pranish.path": {
+          "type": "string",
+          "default": "pranish",
+          "description": "Path to the pranish compiler binary"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,323 @@
+import std.http
+import std.web
+
+fn is_hex64(s: str) -> bool {
+  if s.byte_len() != 64 { return false }
+  for i in 0..64 {
+    let b = s.byte_at(i)
+    let digit = b >= 48 and b <= 57
+    let letter = b >= 97 and b <= 102
+    if not digit and not letter { return false }
+  }
+  return true
+}
+
+fn bad_url(url: str) -> bool {
+  let _u = web.safe_url(url) catch _e {
+    return true
+  }
+  return false
+}
+
+fn bad_link(url: str) -> bool {
+  let _h = web.link(url, "click") catch _e {
+    return true
+  }
+  return false
+}
+
+fn bad_el_href(url: str) -> bool {
+  let _h = web.el("a", [("href", url)], [web.text("x")]) catch _e {
+    return true
+  }
+  return false
+}
+
+fn bad_attr(name: str, value: str) -> bool {
+  let _a = web.attr(name, value) catch _e {
+    return true
+  }
+  return false
+}
+
+fn bad_tag(tag: str) -> bool {
+  let _e = web.el(tag, [], [web.text("x")]) catch _err {
+    return true
+  }
+  return false
+}
+
+fn bad_csrf(sess: web.Session, form: Map<str, str>) -> bool {
+  sess.verify_form(form) catch _e {
+    return true
+  }
+  return false
+}
+
+fn bad_mp(ct: str, body: str, limits: web.UploadLimits) -> bool {
+  let _m = web.parse_multipart_with(ct, body, limits) catch _e {
+    return true
+  }
+  return false
+}
+
+fn make_part(name: str, filename: str, ct: str, data: str) -> str {
+  if filename.is_empty() {
+    return "--BOUND\r\nContent-Disposition: form-data; name=\"${name}\"\r\n\r\n${data}\r\n"
+  }
+  return "--BOUND\r\nContent-Disposition: form-data; name=\"${name}\"; filename=\"${filename}\"\r\nContent-Type: ${ct}\r\n\r\n${data}\r\n"
+}
+
+fn check_html() fails web.WebError {
+  var pg = web.page("Notes & <App>")
+  pg.heading(1, "<script>alert(1)</script>")
+  pg.text("A & B \"quoted\" 'x'")
+  pg.add(web.raw("<p class=\"ok\">already-safe</p>"))
+  pg.link("/notes?tag=a&b=1", "Go <Home>")?
+  pg.list(["one", "<b>two</b>"])
+  let box = web.el("div", [("class", "box\" onclick=\"evil()"), ("data-id", "42")], [web.text("<img onerror=1>")])?
+  pg.add(box)
+  let html = pg.html()
+  print(
+    "html",
+    html.contains("<title>Notes &amp; &lt;App&gt;</title>"),
+    html.contains("<h1>&lt;script&gt;alert(1)&lt;/script&gt;</h1>"),
+    not html.contains("<script>"),
+    html.contains("<p class=\"ok\">already-safe</p>"),
+    html.contains("<a href=\"/notes?tag=a&amp;b=1\">Go &lt;Home&gt;</a>"),
+    html.contains("class=\"box&quot; onclick=&quot;evil()\""),
+    html.contains("&lt;img onerror=1&gt;")
+  )
+  print(
+    "urls",
+    bad_url("javascript:alert(1)"),
+    bad_url("JAVASCRIPT:alert(1)"),
+    bad_url("  javascript:alert(1)"),
+    bad_url("java\tscript:alert(1)"),
+    bad_url("java\nscript:alert(1)"),
+    bad_url("vbscript:msgbox(1)"),
+    bad_url("data:text/html,<script>1</script>"),
+    bad_link("javascript:alert(1)"),
+    bad_el_href("javascript:alert(1)")
+  )
+  print(
+    "attrs",
+    bad_attr("onclick", "alert(1)"),
+    bad_attr("ONERROR", "alert(1)"),
+    bad_attr("a=1><script", "x"),
+    bad_attr("srcdoc", "<script>"),
+    bad_tag("script"),
+    bad_tag("iframe"),
+    bad_tag("div><script"),
+    kept_url("https://example.com/a?x=1#top"),
+    kept_url("mailto:asha@example.com")
+  )
+}
+
+fn kept_url(url: str) -> bool {
+  let got = web.safe_url(url) catch _e {
+    return false
+  }
+  return got == url
+}
+
+fn check_sessions_and_csrf() fails IoError | web.WebError {
+  var store = web.sessions(60)
+  let r1 = http.request("GET", "/?q=hi", Map.new(), "")
+  var s1 = store.open_at(r1, 1000)?
+  let c1 = s1.cookie()
+  print(
+    "sess1",
+    s1.is_new,
+    is_hex64(s1.id),
+    is_hex64(s1.token()),
+    s1.id != s1.token(),
+    s1.get("user") == .None,
+    c1.contains("pn_sid=${s1.id}"),
+    c1.contains("HttpOnly"),
+    c1.contains("SameSite=Lax"),
+    c1.contains("Path=/")
+  )
+  s1.set("user", "asha")
+  store.save_at(s1, 1000)
+
+  let r2 = http.request("POST", "/save", {"Cookie": "theme=dark; pn_sid=${s1.id}"}, "")
+  let s2 = store.open_at(r2, 30000)?
+  print("sess2", not s2.is_new, s2.id == s1.id, (s2.get("user") ?? "") == "asha", s2.token() == s1.token())
+
+  let rf1 = http.request("GET", "/", {"cookie": "pn_sid=forged_123"}, "")
+  let sf1 = store.open_at(rf1, 31000)?
+  let fake_hex = "a".repeat(64)
+  let rf2 = http.request("GET", "/", {"cookie": "pn_sid=${fake_hex}"}, "")
+  let sf2 = store.open_at(rf2, 32000)?
+  print(
+    "forged",
+    sf1.is_new,
+    is_hex64(sf1.id),
+    sf1.id != "forged_123",
+    sf1.id != s1.id,
+    sf1.get("user") == .None,
+    sf2.is_new,
+    sf2.id != fake_hex,
+    sf2.get("user") == .None
+  )
+
+  let s_exp = store.open_at(r2, 61000)?
+  print("expired", s_exp.is_new, s_exp.id != s1.id, s_exp.get("user") == .None)
+  store.destroy(s_exp.id)
+  let r_after = http.request("GET", "/", {"cookie": "pn_sid=${s_exp.id}"}, "")
+  let s_after = store.open_at(r_after, 62000)?
+  print("destroyed", s_after.is_new, s_after.id != s_exp.id)
+
+  web.send_html(r1, 200, web.page("Ok"), s1)
+  web.send_redirect(r1, "/done", s1)?
+
+  let tok = s2.token()
+  let last = if tok.ends_with("0") { "1" } else { "0" }
+  let wrong_same = "${tok.slice(0, 63)}${last}"
+  let field_html = web.csrf_field(tok).to_str()
+  s2.verify_form({"_csrf": tok})?
+  print(
+    "csrf",
+    field_html.contains("name=\"_csrf\""),
+    field_html.contains("value=\"${tok}\""),
+    s2.check_token(tok),
+    not s2.check_token("wrong"),
+    not s2.check_token(""),
+    not s2.check_token(wrong_same),
+    bad_csrf(s2, {"_csrf": "wrong"}),
+    bad_csrf(s2, {})
+  )
+}
+
+fn check_limits() fails IoError {
+  var store = web.sessions(0)
+  store.max = 5
+  let visit = http.request("GET", "/", Map.new(), "")
+  var user = store.open_at(visit, 1000)?
+  user.set("user", "asha")
+  store.save_at(user, 1000)
+  for _i in 0..50 {
+    let _s = store.open_at(visit, 2000)?
+  }
+  let back = store.open_at(http.request("GET", "/", {"cookie": "pn_sid=${user.id}"}, ""), 3000)?
+  let old = user.id.clone()
+  let old_token = user.token()
+  store.renew_at(mut user, 4000)?
+  let gone = store.open_at(http.request("GET", "/", {"cookie": "pn_sid=${old}"}, ""), 5000)?
+  let moved = store.open_at(http.request("GET", "/", {"cookie": "pn_sid=${user.id}"}, ""), 5000)?
+  print(
+    "limits",
+    store.count() <= 5,
+    not back.is_new,
+    back.get("user") == .Some("asha"),
+    user.id != old,
+    user.token() != old_token,
+    gone.is_new,
+    moved.get("user") == .Some("asha")
+  )
+}
+
+fn check_uploads() fails web.WebError {
+  let p1 = make_part("note", "", "", "hello <world>")
+  let p2 = make_part("doc", "../dir/../../secret.txt", "text/plain", "file-data-123")
+  let mp_body = "${p1}${p2}--BOUND--\r\n"
+  let mp_req = http.request("POST", "/upload", {"Content-Type": "multipart/form-data; boundary=BOUND"}, mp_body)
+  let mp = web.multipart(mp_req)?
+  let up = mp.file("doc") else { panic("missing upload") }
+  print(
+    "upload",
+    mp.field("note") ?? "",
+    mp.files.len(),
+    up.field,
+    up.filename,
+    up.content_type,
+    up.data
+  )
+  print(
+    "filenames",
+    web.safe_filename("../../../etc/passwd"),
+    web.safe_filename("..\\..\\evil.exe"),
+    web.safe_filename("../.."),
+    web.safe_filename("."),
+    web.safe_filename(""),
+    web.safe_filename(".htaccess"),
+    web.safe_upload_path("uploads", "../../../etc/passwd")
+  )
+  let lim = web.UploadLimits { max_parts: 1, max_part_bytes: 5, max_total_bytes: 200 }
+  let lim_total = web.UploadLimits { max_parts: 4, max_part_bytes: 100, max_total_bytes: 20 }
+  let ct = "multipart/form-data; boundary=BOUND"
+  let trunc1 = "${p1}--BOUND"
+  let trunc2 = "${p1}"
+  let trunc3 = "--BOUND\r\nContent-Disposition: form-data; name=\"a\""
+  let ok_small = "--BOUND\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nhi\r\n--BOUND--\r\n"
+  let two_parts = "${p1}${ok_small}"
+  let big_part = "--BOUND\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n123456\r\n--BOUND--\r\n"
+  print(
+    "bad_mp",
+    bad_mp(ct, trunc1, web.upload_limits()),
+    bad_mp(ct, trunc2, web.upload_limits()),
+    bad_mp(ct, trunc3, web.upload_limits()),
+    bad_mp(ct, "", web.upload_limits()),
+    bad_mp("text/plain", ok_small, web.upload_limits()),
+    bad_mp(ct, two_parts, lim),
+    bad_mp(ct, big_part, lim),
+    bad_mp(ct, ok_small, lim_total)
+  )
+}
+
+fn main() fails {
+  check_html()?
+  check_sessions_and_csrf()?
+  check_limits()?
+  check_uploads()?
+}
+
+test "safe html and links" {
+  var pg = web.page("<Title>")
+  pg.text("<script>x</script>")
+  pg.add(web.raw("<em>ok</em>"))
+  let out = pg.html()
+  assert out.contains("&lt;Title&gt;")
+  assert out.contains("&lt;script&gt;x&lt;/script&gt;")
+  assert not out.contains("<script>")
+  assert out.contains("<em>ok</em>")
+  assert web.link("javascript:alert(1)", "bad") fails web.WebError.UnsafeUrl(_)
+  assert web.link("java\tscript:alert(1)", "bad") fails web.WebError.UnsafeUrl(_)
+  assert web.attr("onclick", "x") fails web.WebError.UnsafeAttr(_)
+  assert web.el("script", [], []) fails web.WebError.UnsafeTag(_)
+}
+
+test "sessions, csrf and multipart errors" {
+  var store = web.sessions(10)
+  let r0 = http.request("GET", "/", Map.new(), "")
+  var s = store.open_at(r0, 1000)?
+  s.set("role", "editor")
+  store.save_at(s, 1000)
+
+  let r_ok = http.request("GET", "/", {"cookie": "pn_sid=${s.id}"}, "")
+  let s_ok = store.open_at(r_ok, 5000)?
+  assert s_ok.get("role") ?? "" == "editor"
+  assert not s_ok.is_new
+
+  let r_bad = http.request("GET", "/", {"cookie": "pn_sid=bad"}, "")
+  let s_bad = store.open_at(r_bad, 6000)?
+  assert s_bad.is_new
+  assert s_bad.get("role") == .None
+
+  let s_exp = store.open_at(r_ok, 11000)?
+  assert s_exp.is_new
+  assert s_exp.get("role") == .None
+
+  assert s_ok.verify_form({"_csrf": "wrong"}) fails web.WebError.BadToken
+  s_ok.verify_form({"_csrf": s.token()})?
+
+  let ct = "multipart/form-data; boundary=BOUND"
+  let trunc = "--BOUND\r\nContent-Disposition: form-data; name=\"f\"; filename=\"../x.txt\"\r\n\r\nabc"
+  assert web.parse_multipart(ct, trunc) fails web.WebError.BadMultipart(_)
+  let lim = web.UploadLimits { max_parts: 1, max_part_bytes: 2, max_total_bytes: 200 }
+  let big = "--BOUND\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nabc\r\n--BOUND--\r\n"
+  assert web.parse_multipart_with(ct, big, lim) fails web.WebError.TooLarge(_)
+  let p = "--BOUND\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\r\n"
+  assert web.parse_multipart_with(ct, "${p}${p}--BOUND--\r\n", lim) fails web.WebError.TooManyParts(_)
+}

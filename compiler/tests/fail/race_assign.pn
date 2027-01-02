@@ -1,0 +1,9 @@
+fn main() {
+  var x = 0
+  scope {
+    spawn {
+      x = 1
+    }
+  }
+  print(x)
+}

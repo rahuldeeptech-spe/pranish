@@ -1,0 +1,276 @@
+import std.xml
+import std.yaml
+
+fn show_str_opt(o: str?) -> str {
+  match o {
+    .Some(v) => return v
+    .None => return "<none>"
+  }
+}
+
+fn show_int_opt(o: i64?) -> str {
+  match o {
+    .Some(v) => return "${v}"
+    .None => return "<none>"
+  }
+}
+
+fn show_bool_opt(o: bool?) -> str {
+  match o {
+    .Some(v) => {
+      if v { return "true" }
+      return "false"
+    }
+    .None => return "<none>"
+  }
+}
+
+fn show_float_opt(o: f64?) -> str {
+  match o {
+    .Some(v) => return "${v}"
+    .None => return "<none>"
+  }
+}
+
+fn expect_xml_err(src: str) -> bool {
+  let _ = xml.parse(src) catch _e {
+    return true
+  }
+  return false
+}
+
+fn expect_yaml_err(src: str) -> bool {
+  let _ = yaml.parse(src) catch _e {
+    return true
+  }
+  return false
+}
+
+fn test_xml() {
+  let src = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- catalog sample -->\n<catalog name='Books &amp; More' code=\"&#65;&#x42;\">\n  <book id=\"1\" available='yes'>\n    <title>Pranish &lt;1&gt; &quot;Guide&quot; &apos;v1&apos;</title>\n    <empty/>\n    <raw><![CDATA[<tag>&amp;literal]]></raw>\n  </book>\n  <book id=\"2\">\n    <title>Systems &amp; Compilers</title>\n    <empty k='v'/>\n  </book>\n</catalog>"
+
+  let doc = xml.parse(src) catch _e {
+    print("xml parse failed")
+    return
+  }
+  print("xml.root=${doc.tag}")
+  print("xml.attr.name=${show_str_opt(xml.attr(doc, "name"))}")
+  print("xml.attr.code=${show_str_opt(xml.attr(doc, "code"))}")
+  print("xml.attr.missing=${show_str_opt(xml.attr(doc, "missing"))}")
+
+  let books = xml.find_all(doc, "book")
+  print("xml.books=${books.len()}")
+
+  match xml.find(doc, "title") {
+    .Some(t) => print("xml.first_title=${xml.text_content(t)}")
+    .None => print("xml.first_title=<none>")
+  }
+
+  match xml.find(doc, "raw") {
+    .Some(r) => print("xml.raw=${xml.text_content(r)}")
+    .None => print("xml.raw=<none>")
+  }
+
+  let compact = xml.stringify(doc)
+  print("xml.compact=${compact}")
+  let rt1 = xml.parse(compact) catch _e {
+    print("xml rt1 failed")
+    return
+  }
+  print("xml.rt1.match=${xml.stringify(rt1) == compact}")
+
+  let pretty = xml.stringify_pretty(doc)
+  print("xml.pretty_lines:")
+  print(pretty)
+  let rt2 = xml.parse(pretty) catch _e {
+    print("xml rt2 failed")
+    return
+  }
+  print("xml.rt2.match=${xml.stringify(rt2) == compact}")
+
+  let mixed = xml.parse("<p>hello <b>world</b>!</p>") catch _e {
+    print("xml mixed failed")
+    return
+  }
+  print("xml.mixed_text=${xml.text_content(mixed)}")
+  print("xml.mixed_str=${xml.stringify(mixed)}")
+
+  print("xml.err.mismatch=${expect_xml_err("<root><a></b></root>")}")
+  print("xml.err.unclosed=${expect_xml_err("<root><open></root>")}")
+}
+
+fn test_yaml() {
+  let src = "---\n# full line comment\napp: pranish # inline comment\nversion: 2\nneg: -42\npi: 3.14\nsci: -1.5e2\nenabled: yes\ndisabled: no\nflag: true\nempty: ~\nnil_val: null\nquoted_bool: \"true\"\nquoted_num: '123'\nwith_hash: foo#bar\nurl: https://example.com:8080/a\nescaped: \"line1\\nline2\\t\\\"q\\\"\\\\\"\nsingle_q: 'it''s #ok'\ntags: [fast, safe, 42]\nnested_flow: [[1, 2], {k: v}]\nempty_list: []\nempty_map: {}\ninline_map: {host: localhost, port: 8080, tls: false}\nsame_indent:\n- alpha\n- beta\nusers:\n  - name: Alice\n    score: 95\n  - name: Bob\n    score: 88\nnotes: |\n  first line\n  second line\nsummary: >\n  hello\n  world\n\n  next para\ntrimmed: |-\n  no newline"
+
+  let doc = yaml.parse(src) catch _e {
+    print("yaml parse failed")
+    return
+  }
+
+  match yaml.get(doc, "app") {
+    .Some(v) => print("yaml.app=${show_str_opt(yaml.as_str(v))}")
+    .None => print("yaml.app=<none>")
+  }
+  match yaml.get(doc, "version") {
+    .Some(v) => print("yaml.version=${show_int_opt(yaml.as_int(v))}")
+    .None => print("yaml.version=<none>")
+  }
+  match yaml.get(doc, "neg") {
+    .Some(v) => print("yaml.neg=${show_int_opt(yaml.as_int(v))}")
+    .None => print("yaml.neg=<none>")
+  }
+  match yaml.get(doc, "pi") {
+    .Some(v) => print("yaml.pi=${show_float_opt(yaml.as_float(v))}")
+    .None => print("yaml.pi=<none>")
+  }
+  match yaml.get(doc, "sci") {
+    .Some(v) => print("yaml.sci=${show_float_opt(yaml.as_float(v))}")
+    .None => print("yaml.sci=<none>")
+  }
+  match yaml.get(doc, "enabled") {
+    .Some(v) => print("yaml.enabled=${show_bool_opt(yaml.as_bool(v))}")
+    .None => print("yaml.enabled=<none>")
+  }
+  match yaml.get(doc, "disabled") {
+    .Some(v) => print("yaml.disabled=${show_bool_opt(yaml.as_bool(v))}")
+    .None => print("yaml.disabled=<none>")
+  }
+  match yaml.get(doc, "empty") {
+    .Some(v) => {
+      match v {
+        .Null => print("yaml.empty=null")
+        _ => print("yaml.empty=not_null")
+      }
+    }
+    .None => print("yaml.empty=<none>")
+  }
+  match yaml.get(doc, "quoted_bool") {
+    .Some(v) => print("yaml.quoted_bool=${show_str_opt(yaml.as_str(v))}")
+    .None => print("yaml.quoted_bool=<none>")
+  }
+  match yaml.get(doc, "quoted_num") {
+    .Some(v) => print("yaml.quoted_num=${show_str_opt(yaml.as_str(v))}")
+    .None => print("yaml.quoted_num=<none>")
+  }
+  match yaml.get(doc, "with_hash") {
+    .Some(v) => print("yaml.with_hash=${show_str_opt(yaml.as_str(v))}")
+    .None => print("yaml.with_hash=<none>")
+  }
+  match yaml.get(doc, "url") {
+    .Some(v) => print("yaml.url=${show_str_opt(yaml.as_str(v))}")
+    .None => print("yaml.url=<none>")
+  }
+  match yaml.get(doc, "escaped") {
+    .Some(v) => print("yaml.escaped=${show_str_opt(yaml.as_str(v))}")
+    .None => print("yaml.escaped=<none>")
+  }
+  match yaml.get(doc, "single_q") {
+    .Some(v) => print("yaml.single_q=${show_str_opt(yaml.as_str(v))}")
+    .None => print("yaml.single_q=<none>")
+  }
+  match yaml.get(doc, "tags") {
+    .Some(ts) => {
+      match yaml.index(ts, 0) {
+        .Some(x) => print("yaml.tags[0]=${show_str_opt(yaml.as_str(x))}")
+        .None => {}
+      }
+      match yaml.index(ts, 2) {
+        .Some(x) => print("yaml.tags[2]=${show_int_opt(yaml.as_int(x))}")
+        .None => {}
+      }
+    }
+    .None => {}
+  }
+  match yaml.get(doc, "inline_map") {
+    .Some(im) => {
+      match yaml.get(im, "port") {
+        .Some(p) => print("yaml.inline.port=${show_int_opt(yaml.as_int(p))}")
+        .None => {}
+      }
+      match yaml.get(im, "tls") {
+        .Some(t) => print("yaml.inline.tls=${show_bool_opt(yaml.as_bool(t))}")
+        .None => {}
+      }
+    }
+    .None => {}
+  }
+  match yaml.get(doc, "same_indent") {
+    .Some(si) => {
+      match yaml.index(si, 1) {
+        .Some(x) => print("yaml.same_indent[1]=${show_str_opt(yaml.as_str(x))}")
+        .None => {}
+      }
+    }
+    .None => {}
+  }
+  match yaml.get(doc, "users") {
+    .Some(us) => {
+      match yaml.index(us, 1) {
+        .Some(u1) => {
+          match yaml.get(u1, "name") {
+            .Some(n) => print("yaml.users[1].name=${show_str_opt(yaml.as_str(n))}")
+            .None => {}
+          }
+          match yaml.get(u1, "score") {
+            .Some(sc) => print("yaml.users[1].score=${show_int_opt(yaml.as_int(sc))}")
+            .None => {}
+          }
+        }
+        .None => {}
+      }
+    }
+    .None => {}
+  }
+  match yaml.get(doc, "notes") {
+    .Some(n) => print("yaml.notes=[${show_str_opt(yaml.as_str(n))}]")
+    .None => {}
+  }
+  match yaml.get(doc, "summary") {
+    .Some(s) => print("yaml.summary=[${show_str_opt(yaml.as_str(s))}]")
+    .None => {}
+  }
+  match yaml.get(doc, "trimmed") {
+    .Some(t) => print("yaml.trimmed=[${show_str_opt(yaml.as_str(t))}]")
+    .None => {}
+  }
+
+  let out = yaml.stringify(doc)
+  print("yaml.stringified:")
+  print(out)
+  let rt = yaml.parse(out) catch _e {
+    print("yaml rt failed")
+    return
+  }
+  print("yaml.rt.match=${yaml.stringify(rt) == out}")
+
+  match yaml.get(doc, "nested_flow") {
+    .Some(nf) => {
+      match yaml.index(nf, 0) {
+        .Some(row) => {
+          match yaml.index(row, 1) {
+            .Some(v) => print("yaml.nested_flow[0][1]=${show_int_opt(yaml.as_int(v))}")
+            .None => {}
+          }
+        }
+        .None => {}
+      }
+      match yaml.index(nf, 1) {
+        .Some(m) => {
+          match yaml.get(m, "k") {
+            .Some(v) => print("yaml.nested_flow[1].k=${show_str_opt(yaml.as_str(v))}")
+            .None => {}
+          }
+        }
+        .None => {}
+      }
+    }
+    .None => {}
+  }
+  print("yaml.err.flow=${expect_yaml_err("a: [1, 2")}")
+  print("yaml.err.quote=${expect_yaml_err("a: \"unclosed")}")
+}
+
+fn main() {
+  test_xml()
+  test_yaml()
+}

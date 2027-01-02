@@ -1,0 +1,62 @@
+import std.math
+import std.nn
+import std.tensor
+
+struct Net {
+  hidden: nn.Dense
+  out: nn.Dense
+}
+
+fn need(m: [[f64]]?) -> [[f64]] {
+  let got = m.clone() else { panic("a shape did not fit") }
+  return got
+}
+
+fn guess(net: Net, x: [[f64]]) -> [[f64]] {
+  let h = need(tensor.tanh(need(nn.dense_forward(net.hidden, x))))
+  return need(tensor.sigmoid(need(nn.dense_forward(net.out, h))))
+}
+
+fn train(x: [[f64]], want: [[f64]], rounds: i64) -> Net {
+  let first = nn.dense(2, 8, 3) else { panic("bad size") }
+  let second = nn.dense(8, 1, 9) else { panic("bad size") }
+  var net = Net { hidden: first, out: second }
+  for _round in 0..rounds {
+    let before = need(nn.dense_forward(net.hidden, x))
+    let h = need(tensor.tanh(before))
+    let raw = need(nn.dense_forward(net.out, h))
+    let y = need(tensor.sigmoid(raw))
+    let dy = need(nn.mse_grad(y, want))
+    let draw = need(nn.sigmoid_grad(raw, dy))
+    let last = nn.dense_backward(net.out, h, draw) else { panic("no gradient") }
+    let dbefore = need(nn.tanh_grad(before, last.dx))
+    let start = nn.dense_backward(net.hidden, x, dbefore) else { panic("no gradient") }
+    net.out.w = need(nn.descend(net.out.w, last.dw, 1.0))
+    net.out.b = need(nn.descend(net.out.b, last.db, 1.0))
+    net.hidden.w = need(nn.descend(net.hidden.w, start.dw, 1.0))
+    net.hidden.b = need(nn.descend(net.hidden.b, start.db, 1.0))
+  }
+  return net
+}
+
+const ROUNDS: i64 = 3000
+
+fn main() {
+  let x = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]]
+  let want = [[0.0], [1.0], [1.0], [0.0]]
+  let net = train(x, want, ROUNDS)
+  let y = guess(net, x)
+  for i in 0..x.len() {
+    print("${x[i][0]} xor ${x[i][1]} = ${math.round(y[i][0])}   (sure: ${y[i][0].fixed(3)})")
+  }
+  let loss = nn.mse(y, want) else { return }
+  print("loss: ${loss.fixed(6)}")
+}
+
+test "the network learns xor" {
+  let x = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]]
+  let want = [[0.0], [1.0], [1.0], [0.0]]
+  let y = guess(train(x, want, ROUNDS), x)
+  let loss = nn.mse(y, want) else { panic("no loss") }
+  assert loss < 0.01
+}

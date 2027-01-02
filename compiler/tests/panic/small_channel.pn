@@ -1,0 +1,4 @@
+fn main() {
+  let c: Channel<i64> = Channel.new(0)
+  print(c.len())
+}

@@ -1,0 +1,650 @@
+import std.sys
+
+const MAX_DEPTH: i64 = 256
+
+pub struct XmlNode {
+  pub tag: str
+  pub attrs: Map<str, str>
+  pub text: str
+  pub children: [XmlNode]
+}
+
+pub enum XmlError {
+  Invalid(str, i64)
+}
+
+struct Reader {
+  text: str
+  at: i64
+}
+
+fn is_ws(b: u8) -> bool {
+  return b == 32 or b == 9 or b == 10 or b == 13
+}
+
+fn is_name_start(b: u8) -> bool {
+  if b >= 65 and b <= 90 { return true }
+  if b >= 97 and b <= 122 { return true }
+  if b == 95 or b == 58 { return true }
+  return b >= 128
+}
+
+fn is_name_char(b: u8) -> bool {
+  if is_name_start(b) { return true }
+  if b >= 48 and b <= 57 { return true }
+  return b == 45 or b == 46
+}
+
+fn is_blank_str(s: str) -> bool {
+  var i = 0
+  while i < s.byte_len() {
+    if not is_ws(s.byte_at(i)) { return false }
+    i += 1
+  }
+  return true
+}
+
+fn str_lt(a: str, b: str) -> bool {
+  let la = a.byte_len()
+  let lb = b.byte_len()
+  var n = la
+  if lb < n { n = lb }
+  var i = 0
+  while i < n {
+    let ba = a.byte_at(i)
+    let bb = b.byte_at(i)
+    if ba < bb { return true }
+    if ba > bb { return false }
+    i += 1
+  }
+  return la < lb
+}
+
+fn sort_keys(raw: [str]) -> [str] {
+  var xs = raw.clone()
+  var i = 1
+  while i < xs.len() {
+    var j = i
+    while j > 0 and str_lt(xs[j], xs[j - 1]) {
+      let tmp = xs[j].clone()
+      xs[j] = xs[j - 1].clone()
+      xs[j - 1] = tmp
+      j -= 1
+    }
+    i += 1
+  }
+  return xs
+}
+
+fn escape_text(s: str) -> str {
+  var out = ""
+  var start = 0
+  var i = 0
+  while i < s.byte_len() {
+    let b = s.byte_at(i)
+    var esc = ""
+    if b == 38 { esc = "&amp;" } else if b == 60 { esc = "&lt;" } else if b == 62 { esc = "&gt;" }
+    if esc.byte_len() > 0 {
+      out = "${out}${s.slice(start, i)}${esc}"
+      start = i + 1
+    }
+    i += 1
+  }
+  return "${out}${s.slice(start, s.byte_len())}"
+}
+
+fn escape_attr(s: str) -> str {
+  var out = ""
+  var start = 0
+  var i = 0
+  while i < s.byte_len() {
+    let b = s.byte_at(i)
+    var esc = ""
+    if b == 38 { esc = "&amp;" } else if b == 60 { esc = "&lt;" } else if b == 62 { esc = "&gt;" } else if b == 34 { esc = "&quot;" } else if b == 39 { esc = "&apos;" }
+    if esc.byte_len() > 0 {
+      out = "${out}${s.slice(start, i)}${esc}"
+      start = i + 1
+    }
+    i += 1
+  }
+  return "${out}${s.slice(start, s.byte_len())}"
+}
+
+fn make_indent(depth: i64) -> str {
+  var out = ""
+  var i = 0
+  while i < depth {
+    out = "${out}  "
+    i += 1
+  }
+  return out
+}
+
+fn format_open_tag(node: XmlNode) -> str {
+  var out = "<${node.tag}"
+  let ks = sort_keys(node.attrs.keys())
+  for k in ks {
+    let v = escape_attr(node.attrs[k])
+    out = "${out} ${k}=\"${v}\""
+  }
+  return out
+}
+
+fn has_text_child(children: [XmlNode]) -> bool {
+  for c in children {
+    if c.tag.byte_len() == 0 { return true }
+  }
+  return false
+}
+
+fn stringify_node(node: XmlNode, pretty: bool, depth: i64) -> str {
+  if node.tag.byte_len() == 0 {
+    return escape_text(node.text)
+  }
+  let head = format_open_tag(node)
+  if node.children.len() == 0 and node.text.byte_len() == 0 {
+    if pretty {
+      return "${make_indent(depth)}${head}/>"
+    }
+    return "${head}/>"
+  }
+  if node.children.len() == 0 {
+    let body = escape_text(node.text)
+    if pretty {
+      return "${make_indent(depth)}${head}>${body}</${node.tag}>"
+    }
+    return "${head}>${body}</${node.tag}>"
+  }
+  if not pretty or has_text_child(node.children) {
+    var inner = ""
+    if node.text.byte_len() > 0 {
+      inner = escape_text(node.text)
+    }
+    for c in node.children {
+      inner = "${inner}${stringify_node(c, false, 0)}"
+    }
+    if pretty {
+      return "${make_indent(depth)}${head}>${inner}</${node.tag}>"
+    }
+    return "${head}>${inner}</${node.tag}>"
+  }
+  let pad = make_indent(depth)
+  var out = "${pad}${head}>\n"
+  if node.text.byte_len() > 0 {
+    out = "${out}${make_indent(depth + 1)}${escape_text(node.text)}\n"
+  }
+  for c in node.children {
+    out = "${out}${stringify_node(c, true, depth + 1)}\n"
+  }
+  return "${out}${pad}</${node.tag}>"
+}
+
+pub fn parse(src: str) -> XmlNode fails XmlError {
+  var r = Reader { text: src, at: 0 }
+  return r.document()?
+}
+
+pub fn stringify(node: XmlNode) -> str {
+  return stringify_node(node, false, 0)
+}
+
+pub fn stringify_pretty(node: XmlNode) -> str {
+  return stringify_node(node, true, 0)
+}
+
+pub fn attr(node: XmlNode, key: str) -> str? {
+  if node.attrs.has(key) {
+    return node.attrs[key]
+  }
+  return .None
+}
+
+pub fn find(node: XmlNode, tag: str) -> XmlNode? {
+  if node.tag == tag and node.tag.byte_len() > 0 {
+    return node.clone()
+  }
+  for c in node.children {
+    let found = find(c, tag)
+    match found {
+      .Some(hit) => return hit.clone()
+      .None => {}
+    }
+  }
+  return .None
+}
+
+fn collect_all(node: XmlNode, tag: str, mut out: [XmlNode]) {
+  if node.tag == tag and node.tag.byte_len() > 0 {
+    out.push(node.clone())
+  }
+  for c in node.children {
+    collect_all(c, tag, mut out)
+  }
+}
+
+pub fn find_all(node: XmlNode, tag: str) -> [XmlNode] {
+  var out: [XmlNode] = []
+  collect_all(node, tag, mut out)
+  return out
+}
+
+pub fn text_content(node: XmlNode) -> str {
+  var out = node.text
+  for c in node.children {
+    out = "${out}${text_content(c)}"
+  }
+  return out
+}
+
+impl Reader {
+  fn peek(self) -> u8 {
+    if self.at >= self.text.byte_len() { return 0 }
+    return self.text.byte_at(self.at)
+  }
+
+  fn peek_at(self, offset: i64) -> u8 {
+    let idx = self.at + offset
+    if idx < 0 or idx >= self.text.byte_len() { return 0 }
+    return self.text.byte_at(idx)
+  }
+
+  fn starts_with(self, pat: str) -> bool {
+    let n = pat.byte_len()
+    if self.at + n > self.text.byte_len() { return false }
+    var i = 0
+    while i < n {
+      if self.text.byte_at(self.at + i) != pat.byte_at(i) { return false }
+      i += 1
+    }
+    return true
+  }
+
+  fn skip_ws(mut self) {
+    while self.at < self.text.byte_len() and is_ws(self.peek()) {
+      self.at += 1
+    }
+  }
+
+  fn skip_comment(mut self) fails XmlError {
+    let start = self.at
+    self.at += 4
+    while self.at < self.text.byte_len() {
+      if self.starts_with("-->") {
+        self.at += 3
+        return
+      }
+      self.at += 1
+    }
+    fail .Invalid("unclosed XML comment", start)
+  }
+
+  fn skip_pi(mut self) fails XmlError {
+    let start = self.at
+    self.at += 2
+    while self.at < self.text.byte_len() {
+      if self.starts_with("?>") {
+        self.at += 2
+        return
+      }
+      self.at += 1
+    }
+    fail .Invalid("unclosed processing instruction", start)
+  }
+
+  fn skip_doctype(mut self) fails XmlError {
+    let start = self.at
+    self.at += 9
+    var depth = 1
+    var quote: u8 = 0
+    while self.at < self.text.byte_len() {
+      let b = self.peek()
+      if quote != 0 {
+        if b == quote { quote = 0 }
+      } else {
+        if b == 34 or b == 39 {
+          quote = b
+        } else if b == 60 {
+          depth += 1
+        } else if b == 62 {
+          depth -= 1
+          if depth == 0 {
+            self.at += 1
+            return
+          }
+        }
+      }
+      self.at += 1
+    }
+    fail .Invalid("unclosed DOCTYPE declaration", start)
+  }
+
+  fn skip_misc(mut self) fails XmlError {
+    while self.at < self.text.byte_len() {
+      self.skip_ws()
+      if self.starts_with("<!--") {
+        self.skip_comment()?
+      } else if self.starts_with("<?") {
+        self.skip_pi()?
+      } else if self.starts_with("<!DOCTYPE") {
+        self.skip_doctype()?
+      } else {
+        return
+      }
+    }
+  }
+
+  fn read_name(mut self) -> str fails XmlError {
+    let start = self.at
+    if not is_name_start(self.peek()) {
+      fail .Invalid("expected XML name", start)
+    }
+    self.at += 1
+    while self.at < self.text.byte_len() and is_name_char(self.peek()) {
+      self.at += 1
+    }
+    return self.text.slice(start, self.at)
+  }
+
+  fn read_entity(mut self) -> str fails XmlError {
+    let start = self.at
+    self.at += 1
+    let body_start = self.at
+    while self.at < self.text.byte_len() and self.peek() != 59 {
+      let b = self.peek()
+      if b == 60 or b == 38 or is_ws(b) {
+        fail .Invalid("unterminated XML entity", start)
+      }
+      self.at += 1
+    }
+    if self.peek() != 59 {
+      fail .Invalid("unterminated XML entity", start)
+    }
+    let body = self.text.slice(body_start, self.at)
+    self.at += 1
+    if body == "amp" { return "&" }
+    if body == "lt" { return "<" }
+    if body == "gt" { return ">" }
+    if body == "quot" { return "\"" }
+    if body == "apos" { return "'" }
+    if body.byte_len() >= 2 and body.byte_at(0) == 35 {
+      var code: i64 = 0
+      if body.byte_at(1) == 120 or body.byte_at(1) == 88 {
+        if body.byte_len() == 2 {
+          fail .Invalid("empty hex character reference", start)
+        }
+        var i = 2
+        while i < body.byte_len() {
+          let c = body.byte_at(i) as i64
+          var d: i64 = 0
+          if c >= 48 and c <= 57 { d = c - 48 } else if c >= 65 and c <= 70 { d = c - 55 } else if c >= 97 and c <= 102 { d = c - 87 } else { fail .Invalid("invalid hex character reference", start) }
+          code = code * 16 + d
+          if code > 0x10FFFF { fail .Invalid("character reference out of range", start) }
+          i += 1
+        }
+      } else {
+        var i = 1
+        while i < body.byte_len() {
+          let c = body.byte_at(i) as i64
+          if c < 48 or c > 57 { fail .Invalid("invalid decimal character reference", start) }
+          code = code * 10 + (c - 48)
+          if code > 0x10FFFF { fail .Invalid("character reference out of range", start) }
+          i += 1
+        }
+      }
+      if code <= 0 or (code >= 0xD800 and code <= 0xDFFF) {
+        fail .Invalid("invalid unicode code point in character reference", start)
+      }
+      return sys.from_code(code)
+    }
+    fail .Invalid("unknown XML entity `&${body};`", start)
+  }
+
+  fn read_attr_value(mut self) -> str fails XmlError {
+    let quote = self.peek()
+    if quote != 34 and quote != 39 {
+      fail .Invalid("expected quoted attribute value", self.at)
+    }
+    let open_at = self.at
+    self.at += 1
+    var out = ""
+    var start = self.at
+    while self.at < self.text.byte_len() {
+      let b = self.peek()
+      if b == quote {
+        let part = self.text.slice(start, self.at)
+        self.at += 1
+        return "${out}${part}"
+      }
+      if b == 60 {
+        fail .Invalid("unescaped `<` in attribute value", self.at)
+      }
+      if b == 38 {
+        let part = self.text.slice(start, self.at)
+        let ent = self.read_entity()?
+        out = "${out}${part}${ent}"
+        start = self.at
+        continue
+      }
+      self.at += 1
+    }
+    fail .Invalid("unclosed attribute value", open_at)
+  }
+
+  fn read_cdata(mut self) -> str fails XmlError {
+    let start = self.at
+    self.at += 9
+    let body_start = self.at
+    while self.at < self.text.byte_len() {
+      if self.starts_with("]]>") {
+        let content = self.text.slice(body_start, self.at)
+        self.at += 3
+        return content
+      }
+      self.at += 1
+    }
+    fail .Invalid("unclosed CDATA section", start)
+  }
+
+  fn read_text(mut self) -> str fails XmlError {
+    var out = ""
+    var start = self.at
+    while self.at < self.text.byte_len() {
+      let b = self.peek()
+      if b == 60 {
+        let part = self.text.slice(start, self.at)
+        return "${out}${part}"
+      }
+      if b == 38 {
+        let part = self.text.slice(start, self.at)
+        let ent = self.read_entity()?
+        out = "${out}${part}${ent}"
+        start = self.at
+        continue
+      }
+      self.at += 1
+    }
+    let part = self.text.slice(start, self.at)
+    return "${out}${part}"
+  }
+
+  fn element(mut self, depth: i64) -> XmlNode fails XmlError {
+    if depth > MAX_DEPTH {
+      fail .Invalid("XML nested too deeply", self.at)
+    }
+    let open_at = self.at
+    if self.peek() != 60 {
+      fail .Invalid("expected `<` to start element", open_at)
+    }
+    self.at += 1
+    if self.peek() == 47 {
+      fail .Invalid("unexpected closing tag", open_at)
+    }
+    let tag = self.read_name()?
+    var attrs: Map<str, str> = Map.new()
+    while true {
+      let had_ws = is_ws(self.peek())
+      self.skip_ws()
+      if self.starts_with("/>") {
+        self.at += 2
+        return XmlNode { tag: tag, attrs: attrs, text: "", children: [] }
+      }
+      if self.peek() == 62 {
+        self.at += 1
+        break
+      }
+      if self.at >= self.text.byte_len() {
+        fail .Invalid("unclosed start tag `<${tag}>`", open_at)
+      }
+      if not had_ws {
+        fail .Invalid("expected whitespace before attribute", self.at)
+      }
+      let key = self.read_name()?
+      self.skip_ws()
+      if self.peek() != 61 {
+        fail .Invalid("expected `=` after attribute name `${key}`", self.at)
+      }
+      self.at += 1
+      self.skip_ws()
+      let val = self.read_attr_value()?
+      attrs.set(key, val)
+    }
+
+    var children: [XmlNode] = []
+    var segments: [str] = []
+    var seg_is_cdata: [bool] = []
+    var has_elem = false
+
+    while true {
+      if self.at >= self.text.byte_len() {
+        fail .Invalid("unclosed element `<${tag}>`", open_at)
+      }
+      if self.starts_with("</") {
+        let close_at = self.at
+        self.at += 2
+        let close_tag = self.read_name()?
+        self.skip_ws()
+        if self.peek() != 62 {
+          fail .Invalid("expected `>` in closing tag `</${close_tag}>`", self.at)
+        }
+        self.at += 1
+        if close_tag != tag {
+          fail .Invalid("mismatched closing tag `</${close_tag}>` for `<${tag}>`", close_at)
+        }
+        break
+      }
+      if self.starts_with("<!--") {
+        self.skip_comment()?
+        continue
+      }
+      if self.starts_with("<?") {
+        self.skip_pi()?
+        continue
+      }
+      if self.starts_with("<![CDATA[") {
+        let cdata = self.read_cdata()?
+        segments.push(cdata)
+        seg_is_cdata.push(true)
+        if has_elem {
+          children.push(XmlNode { tag: "", attrs: Map.new(), text: cdata, children: [] })
+        }
+        continue
+      }
+      if self.peek() == 60 {
+        if not has_elem {
+          var i = 0
+          while i < segments.len() {
+            let seg = segments[i]
+            if seg_is_cdata[i] or not is_blank_str(seg) {
+              children.push(XmlNode { tag: "", attrs: Map.new(), text: seg, children: [] })
+            }
+            i += 1
+          }
+          segments = []
+          seg_is_cdata = []
+          has_elem = true
+        }
+        children.push(self.element(depth + 1)?)
+        continue
+      }
+      let txt = self.read_text()?
+      if txt.byte_len() > 0 {
+        if has_elem {
+          if not is_blank_str(txt) {
+            children.push(XmlNode { tag: "", attrs: Map.new(), text: txt, children: [] })
+          }
+        } else {
+          segments.push(txt)
+          seg_is_cdata.push(false)
+        }
+      }
+    }
+
+    var text = ""
+    if not has_elem {
+      for seg in segments {
+        text = "${text}${seg}"
+      }
+    }
+    return XmlNode { tag: tag, attrs: attrs, text: text, children: children }
+  }
+
+  fn document(mut self) -> XmlNode fails XmlError {
+    if self.text.byte_len() >= 3 and self.text.byte_at(0) == 0xEF and self.text.byte_at(1) == 0xBB and self.text.byte_at(2) == 0xBF {
+      self.at = 3
+    }
+    self.skip_misc()?
+    if self.at >= self.text.byte_len() {
+      fail .Invalid("empty XML document", self.at)
+    }
+    let root = self.element(0)?
+    self.skip_misc()?
+    if self.at < self.text.byte_len() {
+      fail .Invalid("unexpected trailing content after XML root element", self.at)
+    }
+    return root
+  }
+}
+
+pub fn parse_or(src: str, fallback: XmlNode) -> XmlNode {
+  let v = parse(src) catch _e { return fallback.clone() }
+  return v
+}
+
+pub fn has_attr(node: XmlNode, key: str) -> bool {
+  return node.attrs.has(key)
+}
+
+pub fn child_count(node: XmlNode) -> i64 {
+  return node.children.len()
+}
+
+pub fn children(node: XmlNode) -> [XmlNode] {
+  return node.children.clone()
+}
+
+pub fn is_element(node: XmlNode) -> bool {
+  return node.tag.byte_len() > 0
+}
+
+pub fn get_or_attr(node: XmlNode, key: str, fallback: str) -> str {
+  if node.attrs.has(key) { return node.attrs[key] }
+  return fallback
+}
+
+impl XmlNode {
+  pub fn has_attr(self, key: str) -> bool {
+    return has_attr(self, key)
+  }
+
+  pub fn child_count(self) -> i64 {
+    return child_count(self)
+  }
+
+  pub fn children(self) -> [XmlNode] {
+    return children(self)
+  }
+
+  pub fn is_element(self) -> bool {
+    return is_element(self)
+  }
+}

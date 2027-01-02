@@ -1,0 +1,6 @@
+import secret
+fn main() {
+  secret.hidden()
+  let b = secret.make()
+  print(b.inside)
+}

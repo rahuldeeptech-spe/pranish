@@ -1,0 +1,6 @@
+struct User { name: str }
+
+fn main() {
+  let user = User { name: "A" }
+  print(usr, user.nmae)
+}

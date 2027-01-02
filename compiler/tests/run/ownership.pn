@@ -1,0 +1,37 @@
+enum Tree { Leaf(str), Node([Tree]) }
+fn build(n: i64) -> Tree { if n == 0 { return .Leaf("l${n}") }
+  return .Node([build(n - 1), build(n - 1)]) }
+fn count(t: Tree) -> i64 { match t { .Leaf(_) => return 1
+  .Node(ts) => { var c = 0
+    for x in ts { c += count(x) }
+    return c } } }
+fn grab(take t: Tree) -> [str] { return match t { .Leaf(s) => [s]
+  .Node(ts) => ["n${ts.len()}"] } }
+fn swap(take a: [str], take b: [str], y: bool) -> [str] { var c = a
+  if y { c = b }
+  return c }
+fn loopy() -> str { var out = ""
+  for i in 0..5 { let t = ["i${i}"]
+    if i == 1 { continue }
+    if i == 3 { out = t[0]
+      break }
+    out = "${out}${t[0]}" }
+  return out }
+fn cond(xs: [str]) -> bool { return xs.len() > 1 }
+fn main() {
+  let t = build(6)
+  print(count(t))
+  let c = t.clone()
+  print(grab(take t), count(c), c == build(6), c == build(5))
+  print(swap(["a${1}"], ["b${1}"], true), swap(["a${1}"], ["b${1}"], false), loopy())
+  var i = 0
+  while cond(["x${i}", "y"]) and i < 3 { i += 1 }
+  if cond("a,b".split(",")) or cond(["${i}"]) { print("yes", i) }
+  let picks = match "x${i}" { "x3" => "abc".chars()
+    s if s.len() > 100 => [s]
+    other => [other, other] }
+  print(picks)
+  let z = (match i { 3 => picks
+    _ => ["none"] }).len()
+  print(z, picks)
+}

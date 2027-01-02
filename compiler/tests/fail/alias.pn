@@ -1,0 +1,8 @@
+fn both(mut a: [i64], b: [i64]) {
+  a.push(b.len())
+}
+
+fn main() {
+  var a = [1]
+  both(mut a, a)
+}

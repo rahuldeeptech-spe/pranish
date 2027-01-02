@@ -1,0 +1,290 @@
+import std.math
+
+pub struct Edge {
+  pub to: i64
+  pub weight: f64
+}
+
+pub struct Path {
+  pub distance: f64
+  pub nodes: [i64]
+}
+
+pub struct Graph {
+  n: i64
+  directed: bool
+  adj: [[Edge]]
+}
+
+struct HeapStep {
+  dist: f64
+  node: i64
+}
+
+fn step_push(mut h: [HeapStep], take item: HeapStep) {
+  h.push(take item)
+  var i = h.len() - 1
+  while i > 0 {
+    let p = (i - 1) / 2
+    if h[p].dist <= h[i].dist { break }
+    let held = h[p].clone()
+    h[p] = h[i].clone()
+    h[i] = held
+    i = p
+  }
+}
+
+fn step_pop(mut h: [HeapStep]) -> HeapStep? {
+  if h.is_empty() { return .None }
+  let top = h[0].clone()
+  let last = h.len() - 1
+  if last == 0 {
+    let _gone = h.remove(0)
+    return top
+  }
+  h[0] = h[last].clone()
+  let _gone = h.remove(last)
+  var i = 0
+  let n = h.len()
+  while true {
+    let left = i * 2 + 1
+    let right = left + 1
+    var best = i
+    if left < n and h[left].dist < h[best].dist { best = left }
+    if right < n and h[right].dist < h[best].dist { best = right }
+    if best == i { break }
+    let held = h[i].clone()
+    h[i] = h[best].clone()
+    h[best] = held
+    i = best
+  }
+  return top
+}
+
+impl Graph {
+  pub fn new(nodes: i64, directed: bool) -> Graph {
+    let count = if nodes < 0 { 0 } else { nodes }
+    var adj: [[Edge]] = []
+    for _i in 0..count {
+      let empty: [Edge] = []
+      adj.push(take empty)
+    }
+    return Graph { n: count, directed: directed, adj: adj }
+  }
+
+  pub fn node_count(self) -> i64 {
+    return self.n
+  }
+
+  pub fn is_directed(self) -> bool {
+    return self.directed
+  }
+
+  pub fn add_edge(mut self, from: i64, to: i64, weight: f64) {
+    if from < 0 or from >= self.n or to < 0 or to >= self.n { return }
+    self.adj[from].push(Edge { to: to, weight: weight })
+    if not self.directed and from != to {
+      self.adj[to].push(Edge { to: from, weight: weight })
+    }
+  }
+
+  pub fn neighbors(self, node: i64) -> [Edge] {
+    if node < 0 or node >= self.n { return [] }
+    return self.adj[node].clone()
+  }
+
+  pub fn bfs(self, start: i64) -> [i64] {
+    if start < 0 or start >= self.n { return [] }
+    var seen: [bool] = []
+    for _i in 0..self.n { seen.push(false) }
+    var q: [i64] = [start]
+    seen[start] = true
+    var head = 0
+    var order: [i64] = []
+    while head < q.len() {
+      let u = q[head]
+      head += 1
+      order.push(u)
+      for e in self.adj[u] {
+        if not seen[e.to] {
+          seen[e.to] = true
+          q.push(e.to)
+        }
+      }
+    }
+    return order
+  }
+
+  pub fn dfs(self, start: i64) -> [i64] {
+    if start < 0 or start >= self.n { return [] }
+    var seen: [bool] = []
+    for _i in 0..self.n { seen.push(false) }
+    var stack: [i64] = [start]
+    var order: [i64] = []
+    while not stack.is_empty() {
+      let u = stack.pop() ?? 0
+      if seen[u] { continue }
+      seen[u] = true
+      order.push(u)
+      var i = self.adj[u].len() - 1
+      while i >= 0 {
+        let v = self.adj[u][i].to
+        if not seen[v] { stack.push(v) }
+        i -= 1
+      }
+    }
+    return order
+  }
+
+  pub fn shortest_path(self, start: i64, goal: i64) -> Path? {
+    if start < 0 or start >= self.n or goal < 0 or goal >= self.n { return .None }
+    for list in self.adj {
+      for e in list {
+        if e.weight < 0.0 or not math.is_finite(e.weight) { return .None }
+      }
+    }
+    if start == goal {
+      return Path { distance: 0.0, nodes: [start] }
+    }
+    let inf = 1.0 / 0.0
+    var dist: [f64] = []
+    var prev: [i64] = []
+    var done: [bool] = []
+    for _i in 0..self.n {
+      dist.push(inf)
+      prev.push(-1)
+      done.push(false)
+    }
+    dist[start] = 0.0
+    var heap: [HeapStep] = []
+    step_push(mut heap, HeapStep { dist: 0.0, node: start })
+    while true {
+      let step = step_pop(mut heap) else { break }
+      let u = step.node
+      if done[u] { continue }
+      done[u] = true
+      if u == goal { break }
+      for e in self.adj[u] {
+        let nd = dist[u] + e.weight
+        if nd < dist[e.to] {
+          dist[e.to] = nd
+          prev[e.to] = u
+          step_push(mut heap, HeapStep { dist: nd, node: e.to })
+        }
+      }
+    }
+    if not done[goal] { return .None }
+    var nodes: [i64] = []
+    var cur = goal
+    while cur != -1 {
+      nodes.push(cur)
+      cur = prev[cur]
+    }
+    nodes.reverse()
+    return Path { distance: dist[goal], nodes: nodes }
+  }
+
+  pub fn topological_order(self) -> [i64]? {
+    if not self.directed { return .None }
+    var indeg: [i64] = []
+    for _i in 0..self.n { indeg.push(0) }
+    for u in 0..self.n {
+      for e in self.adj[u] { indeg[e.to] += 1 }
+    }
+    var q: [i64] = []
+    for i in 0..self.n {
+      if indeg[i] == 0 { q.push(i) }
+    }
+    var head = 0
+    var order: [i64] = []
+    while head < q.len() {
+      let u = q[head]
+      head += 1
+      order.push(u)
+      for e in self.adj[u] {
+        indeg[e.to] -= 1
+        if indeg[e.to] == 0 { q.push(e.to) }
+      }
+    }
+    if order.len() != self.n { return .None }
+    return order
+  }
+
+  pub fn connected_parts(self) -> [[i64]] {
+    var link: [[i64]] = []
+    for _i in 0..self.n {
+      let empty: [i64] = []
+      link.push(take empty)
+    }
+    for u in 0..self.n {
+      for e in self.adj[u] {
+        link[u].push(e.to)
+        if self.directed { link[e.to].push(u) }
+      }
+    }
+    var seen: [bool] = []
+    for _i in 0..self.n { seen.push(false) }
+    var parts: [[i64]] = []
+    for i in 0..self.n {
+      if seen[i] { continue }
+      var comp: [i64] = []
+      var q: [i64] = [i]
+      seen[i] = true
+      var head = 0
+      while head < q.len() {
+        let u = q[head]
+        head += 1
+        comp.push(u)
+        for v in link[u] {
+          if not seen[v] {
+            seen[v] = true
+            q.push(v)
+          }
+        }
+      }
+      comp.sort()
+      parts.push(take comp)
+    }
+    return parts
+  }
+
+  pub fn has_edge(self, from: i64, to: i64) -> bool {
+    if from < 0 or from >= self.n or to < 0 or to >= self.n { return false }
+    for e in self.adj[from] {
+      if e.to == to { return true }
+    }
+    return false
+  }
+
+  pub fn out_degree(self, node: i64) -> i64 {
+    if node < 0 or node >= self.n { return 0 }
+    return self.adj[node].len()
+  }
+
+  pub fn in_degree(self, node: i64) -> i64 {
+    if node < 0 or node >= self.n { return 0 }
+    var n = 0
+    for u in 0..self.n {
+      for e in self.adj[u] {
+        if e.to == node { n += 1 }
+      }
+    }
+    return n
+  }
+
+  pub fn is_connected(self) -> bool {
+    if self.n <= 1 { return true }
+    let order = self.bfs(0)
+    return order.len() == self.n
+  }
+
+  pub fn transpose(self) -> Graph {
+    var g = Graph.new(self.n, true)
+    for u in 0..self.n {
+      for e in self.adj[u] {
+        g.add_edge(e.to, u, e.weight)
+      }
+    }
+    return g
+  }
+}

@@ -1,0 +1,42 @@
+fn main() {
+  var ages: Map<str, i64> = Map.new()
+  ages["Asha"] = 30
+  ages["Ravi"] = 25
+  ages["Asha"] = 31
+  ages["Asha"] += 1
+  print(ages, ages.len(), ages.is_empty())
+  print(ages.get("Asha"), ages.get("Nobody"), ages.has("Ravi"))
+  print(ages.remove("Asha"), ages.remove("Asha"), ages)
+  ages["Asha"] = 5
+  print(ages.keys(), ages.values())
+
+  var squares: Map<i64, i64> = Map.new()
+  for i in 0..5000 { squares[i] = i * i }
+  for i in 0..5000 {
+    if i % 3 != 0 { squares.remove(i) }
+  }
+  var sum = 0
+  for v in squares.values() { sum += v }
+  print(squares.len(), sum, squares[4998])
+
+  let copy = squares.clone()
+  print(copy == squares)
+  squares.set(-1, 1)
+  print(copy == squares)
+  squares.clear()
+  print(squares, squares.len())
+  squares[7] = 8
+  print(squares)
+
+  var groups: Map<bool, [str]> = Map.new()
+  for w in "a bb ccc dd".split(" ") {
+    let long = w.len() > 1
+    if not groups.has(long) { groups[long] = [] }
+    groups[long].push(w)
+  }
+  print(groups)
+  var deep: Map<str, Map<str, i64>> = Map.new()
+  deep["x"] = Map.new()
+  deep["x"]["y"] = 4
+  print(deep, deep["x"]["y"])
+}

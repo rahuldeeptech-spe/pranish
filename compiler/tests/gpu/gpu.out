@@ -1,0 +1,10 @@
+true
+[11.0, 22.0, 33.0, 44.0]
+[10.0, 40.0, 90.0, 160.0]
+[70.0, 100.0, 150.0, 220.0]
+[1.0, 4.0, 9.0, 16.0]
+[100.0, 400.0]
+true true true
+the kernel text has no kernel with this name
+the kernel needs one argument for each input and one more for the output
+every argument of the kernel must be a `__global float *`

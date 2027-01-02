@@ -1,0 +1,54 @@
+import std.fs
+import std.math
+
+enum Aa { Low(i64), High }
+enum Bb { Odd }
+
+fn check(n: i64) -> i64 fails Aa | Bb {
+  if n < 0 { fail .Low(n) }
+  if n > 100 { fail Aa.High }
+  if n % 2 == 1 { fail .Odd }
+  return n / 2
+}
+
+fn twice(n: i64) -> i64 fails Aa | Bb {
+  return check(check(n)?)?
+}
+
+fn quiet(n: i64) -> i64 fails Bb {
+  let r = check(n) catch e {
+    match e {
+      Aa.Low(x) => return x
+      Aa.High => return 100
+      Bb.Odd => fail .Odd
+      _ => return 0
+    }
+  }
+  return r
+}
+
+fn find(xs: [i64], want: i64) -> i64? {
+  for i in 0..xs.len() {
+    if xs[i] == want { return i }
+  }
+  return .None
+}
+
+fn half(n: i64) -> f64 {
+  return (f64.from(n) ?? 0.0) / 2
+}
+
+fn main() {
+  print(twice(8) ?? -1, twice(6) ?? -1, check(-5) ?? check(4) ?? 0)
+  print(quiet(-3) ?? 7, quiet(101) ?? 7, quiet(9) ?? 7, quiet(10) ?? 7)
+  print(find([4, 5], 5), find([4, 5], 6) ?? -1, find([], 1) == .None, find([1], 1) == 0)
+  print(i32.from(3_000_000_000) ?? 0, u8.from(255) ?? 0, i64.from(2.5) ?? -1, i64.from(3.0) ?? -1)
+  print(i64.parse("-42") ?? 0, u8.parse("256") ?? 0, f64.parse("1.5e2") ?? 0.0, i64.parse("9223372036854775808") ?? 1)
+  let text = fs.read_text("/no/such/file") catch e {
+    print(e)
+    let c: i32 = 5
+    print(c as i64 + 1, half(9), math.floor(2.7))
+    return
+  }
+  print(text)
+}

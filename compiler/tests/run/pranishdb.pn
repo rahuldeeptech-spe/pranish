@@ -1,0 +1,223 @@
+import std.fs
+import std.pranishdb.PranishDb
+import std.pranishdb.PdbError
+import std.pranishdb.QueryResult
+
+fn fail_msg(e: PdbError) -> str {
+  match e {
+    .Io(m) => return "Io: ${m}"
+    .Corrupt(m) => return "Corrupt: ${m}"
+    .Tx(m) => return "Tx: ${m}"
+    .Sql(m) => return "Sql: ${m}"
+    .NotFound(m) => return "NotFound: ${m}"
+  }
+}
+
+fn show_opt(v: str?) -> str {
+  return v ?? "none"
+}
+
+fn print_pairs(xs: [(str, str)]) {
+  var out = ""
+  var i = 0
+  while i < xs.len() {
+    if i > 0 {
+      out = "${out}, "
+    }
+    out = "${out}${xs[i].0}=${xs[i].1}"
+    i += 1
+  }
+  print("[${out}]")
+}
+
+fn print_qr(qr: QueryResult) {
+  var r = 0
+  while r < qr.rows.len() {
+    var line = ""
+    var c = 0
+    while c < qr.rows[r].len() {
+      if c > 0 {
+        line = "${line}|"
+      }
+      let cell = qr.rows[r][c]
+      line = "${line}${cell}"
+      c += 1
+    }
+    print(line)
+    r += 1
+  }
+}
+
+fn run_tests() fails PdbError {
+  var mem = PranishDb.in_memory()
+  var i = 1
+  while i <= 20 {
+    let tag = if i < 10 { "0${i}" } else { "${i}" }
+    mem.put("k:${tag}", "v${i}")
+    i += 1
+  }
+  mem.put("user:alice", "admin")
+  mem.put("user:bob", "member")
+  mem.put("user:carol", "guest")
+  print("mem_count=${mem.count()}")
+  let g05 = show_opt(mem.get("k:05"))
+  let g17 = show_opt(mem.get("k:17"))
+  let d05 = mem.delete("k:05")
+  let d99 = mem.delete("k:99")
+  let g05a = show_opt(mem.get("k:05"))
+  print("get_k05=${g05}")
+  print("get_k17=${g17}")
+  print("del_k05=${d05}")
+  print("del_missing=${d99}")
+  print("get_k05_after=${g05a}")
+  print("mem_count_after=${mem.count()}")
+  print_pairs(mem.scan_prefix("user:"))
+  print_pairs(mem.scan_range("k:03", "k:08"))
+
+  mem.begin()
+  mem.put("tx:1", "inside")
+  mem.put("user:bob", "super")
+  let _ = mem.delete("user:carol")
+  let it1 = show_opt(mem.get("tx:1"))
+  let itb = show_opt(mem.get("user:bob"))
+  let itc = show_opt(mem.get("user:carol"))
+  print("in_tx_get=${it1}")
+  print("in_tx_bob=${itb}")
+  print("in_tx_carol=${itc}")
+  print("in_tx_count=${mem.count()}")
+  print_pairs(mem.scan_prefix("user:"))
+  mem.rollback()
+  print("post_rb_count=${mem.count()}")
+  let pr1 = show_opt(mem.get("tx:1"))
+  let prb = show_opt(mem.get("user:bob"))
+  let prc = show_opt(mem.get("user:carol"))
+  print("post_rb_tx1=${pr1}")
+  print("post_rb_bob=${prb}")
+  print("post_rb_carol=${prc}")
+
+  mem.begin()
+  mem.put("tx:2", "committed")
+  mem.commit()
+  let pc2 = show_opt(mem.get("tx:2"))
+  print("post_commit_tx2=${pc2}")
+
+  let db_path = "/tmp/pranishdb_test_store.db"
+  let wal_path = "${db_path}.wal"
+  fs.write_text(db_path, "") catch _ {
+    fail PdbError.Io("reset db failed")
+  }
+  fs.write_text(wal_path, "") catch _ {
+    fail PdbError.Io("reset wal failed")
+  }
+
+  var db = PranishDb.open(db_path)?
+  db.put("cfg:mode", "wal")
+  db.begin()
+  db.put("cfg:ver", "1")
+  let _ = db.exec("CREATE TABLE items (id, name, price)")?
+  let _ = db.exec("INSERT INTO items VALUES (1, 'Pen', 10)")?
+  let _ = db.exec("INSERT INTO items VALUES (2, 'Book', 50)")?
+  db.commit()
+
+  db.begin()
+  db.put("cfg:ghost", "nope")
+  let _ = db.exec("INSERT INTO items VALUES (3, 'Ghost', 99)")?
+  db.rollback()
+  db.close()
+
+  var db2 = PranishDb.open(db_path)?
+  let wm = show_opt(db2.get("cfg:mode"))
+  let wv = show_opt(db2.get("cfg:ver"))
+  let wg = show_opt(db2.get("cfg:ghost"))
+  print("wal_mode=${wm}")
+  print("wal_ver=${wv}")
+  print("wal_ghost=${wg}")
+  let wal_rows = db2.exec("SELECT id, name, price FROM items ORDER BY id ASC")?
+  print("wal_item_rows=${wal_rows.row_count()}")
+  print_qr(wal_rows)
+
+  db2.checkpoint()
+  let wal_after_ckpt = fs.read_text(wal_path) ?? "err"
+  let is_cleared = wal_after_ckpt == ""
+  print("wal_cleared=${is_cleared}")
+  db2.put("cfg:post_ckpt", "yes")
+  db2.close()
+
+  var db3 = PranishDb.open(db_path)?
+  let cm = show_opt(db3.get("cfg:mode"))
+  let cp = show_opt(db3.get("cfg:post_ckpt"))
+  print("ckpt_mode=${cm}")
+  print("ckpt_post=${cp}")
+  let ckpt_rows = db3.exec("SELECT name FROM items ORDER BY price DESC")?
+  print_qr(ckpt_rows)
+
+  let _ = db3.exec("CREATE TABLE users (id, name, age, city)")?
+  let _ = db3.exec("INSERT INTO users VALUES (1, 'Alice', 30, 'Pune')")?
+  let _ = db3.exec("INSERT INTO users VALUES (2, 'Bob', 9, 'Delhi')")?
+  let _ = db3.exec("INSERT INTO users VALUES (3, 'Carol', 25, 'Pune')")?
+  let _ = db3.exec("INSERT INTO users VALUES (4, 'Dave', 40, 'Mumbai')")?
+  let _ = db3.exec("INSERT INTO users VALUES (5, 'Eve', 10, 'Pune')")?
+
+  let q1 = db3.exec("SELECT name, age FROM users WHERE age > 9 ORDER BY age DESC LIMIT 2")?
+  print("q1:")
+  print_qr(q1)
+
+  let q2 = db3.exec("SELECT name, city FROM users WHERE city != 'Delhi' ORDER BY name ASC")?
+  print("q2:")
+  print_qr(q2)
+
+  db3.create_index("users", "city")
+  let hi = db3.has_index("users", "city")
+  print("has_idx=${hi}")
+  let q3 = db3.exec("SELECT name FROM users WHERE city = 'Pune' ORDER BY name ASC")?
+  print("q3:")
+  print_qr(q3)
+
+  let upd = db3.exec("UPDATE users SET city = 'Mumbai', age = 31 WHERE name = 'Alice'")?
+  print("updated=${upd.affected}")
+  let q4 = db3.exec("SELECT name, age FROM users WHERE city = 'Pune' ORDER BY name ASC")?
+  print("q4:")
+  print_qr(q4)
+
+  let del = db3.exec("DELETE FROM users WHERE age < 10")?
+  print("deleted=${del.affected}")
+  let q5 = db3.exec("SELECT id, name, age, city FROM users ORDER BY id ASC")?
+  print("q5:")
+  print_qr(q5)
+
+  db3.checkpoint()
+  db3.close()
+  var db4 = PranishDb.open(db_path)?
+  let ri = db4.has_index("users", "city")
+  print("reopen_idx=${ri}")
+  let q6 = db4.exec("SELECT name FROM users WHERE city = 'Mumbai' ORDER BY name ASC")?
+  print("q6:")
+  print_qr(q6)
+  db4.close()
+
+  let prev_wal = fs.read_text(wal_path) ?? ""
+  fs.write_text(wal_path, "${prev_wal}WAL1|999|12345|KP:bad_tail\n") catch _ {
+    fail PdbError.Io("write partial wal failed")
+  }
+  var db5 = PranishDb.open(db_path)?
+  let q7 = db5.exec("SELECT * FROM users WHERE city = 'Mumbai' ORDER BY id ASC")?
+  print("q7_star:")
+  print_qr(q7)
+  let _ = db5.exec("DELETE FROM users")?
+  let q8 = db5.exec("SELECT * FROM users")?
+  print("after_delete_all=${q8.row_count()}")
+  db5.close()
+
+  fs.write_text(db_path, "") catch _ {
+    fail PdbError.Io("cleanup db failed")
+  }
+  fs.write_text(wal_path, "") catch _ {
+    fail PdbError.Io("cleanup wal failed")
+  }
+}
+
+fn main() {
+  run_tests() catch e {
+    print("FAIL: ${fail_msg(e)}")
+  }
+}

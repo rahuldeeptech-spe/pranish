@@ -1,0 +1,2107 @@
+import std.crypto
+import std.net
+import std.sys
+import std.time
+
+pub const TLS_AES_128_GCM_SHA256: i64 = 0x1301
+pub const TLS_CHACHA20_POLY1305_SHA256: i64 = 0x1303
+
+pub const CT_CHANGE_CIPHER_SPEC: u8 = 20
+pub const CT_ALERT: u8 = 21
+pub const CT_HANDSHAKE: u8 = 22
+pub const CT_APPLICATION_DATA: u8 = 23
+
+pub const HS_CLIENT_HELLO: u8 = 1
+pub const HS_SERVER_HELLO: u8 = 2
+pub const HS_ENCRYPTED_EXTENSIONS: u8 = 8
+pub const HS_CERTIFICATE: u8 = 11
+pub const HS_CERTIFICATE_VERIFY: u8 = 15
+pub const HS_FINISHED: u8 = 20
+
+const HEX_DIGITS: str = "0123456789abcdef"
+
+const AES_SBOX: [u64] = [
+  0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
+  0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59, 0x47, 0xf0, 0xad, 0xd4, 0xa2, 0xaf, 0x9c, 0xa4, 0x72, 0xc0,
+  0xb7, 0xfd, 0x93, 0x26, 0x36, 0x3f, 0xf7, 0xcc, 0x34, 0xa5, 0xe5, 0xf1, 0x71, 0xd8, 0x31, 0x15,
+  0x04, 0xc7, 0x23, 0xc3, 0x18, 0x96, 0x05, 0x9a, 0x07, 0x12, 0x80, 0xe2, 0xeb, 0x27, 0xb2, 0x75,
+  0x09, 0x83, 0x2c, 0x1a, 0x1b, 0x6e, 0x5a, 0xa0, 0x52, 0x3b, 0xd6, 0xb3, 0x29, 0xe3, 0x2f, 0x84,
+  0x53, 0xd1, 0x00, 0xed, 0x20, 0xfc, 0xb1, 0x5b, 0x6a, 0xcb, 0xbe, 0x39, 0x4a, 0x4c, 0x58, 0xcf,
+  0xd0, 0xef, 0xaa, 0xfb, 0x43, 0x4d, 0x33, 0x85, 0x45, 0xf9, 0x02, 0x7f, 0x50, 0x3c, 0x9f, 0xa8,
+  0x51, 0xa3, 0x40, 0x8f, 0x92, 0x9d, 0x38, 0xf5, 0xbc, 0xb6, 0xda, 0x21, 0x10, 0xff, 0xf3, 0xd2,
+  0xcd, 0x0c, 0x13, 0xec, 0x5f, 0x97, 0x44, 0x17, 0xc4, 0xa7, 0x7e, 0x3d, 0x64, 0x5d, 0x19, 0x73,
+  0x60, 0x81, 0x4f, 0xdc, 0x22, 0x2a, 0x90, 0x88, 0x46, 0xee, 0xb8, 0x14, 0xde, 0x5e, 0x0b, 0xdb,
+  0xe0, 0x32, 0x3a, 0x0a, 0x49, 0x06, 0x24, 0x5c, 0xc2, 0xd3, 0xac, 0x62, 0x91, 0x95, 0xe4, 0x79,
+  0xe7, 0xc8, 0x37, 0x6d, 0x8d, 0xd5, 0x4e, 0xa9, 0x6c, 0x56, 0xf4, 0xea, 0x65, 0x7a, 0xae, 0x08,
+  0xba, 0x78, 0x25, 0x2e, 0x1c, 0xa6, 0xb4, 0xc6, 0xe8, 0xdd, 0x74, 0x1f, 0x4b, 0xbd, 0x8b, 0x8a,
+  0x70, 0x3e, 0xb5, 0x66, 0x48, 0x03, 0xf6, 0x0e, 0x61, 0x35, 0x57, 0xb9, 0x86, 0xc1, 0x1d, 0x9e,
+  0xe1, 0xf8, 0x98, 0x11, 0x69, 0xd9, 0x8e, 0x94, 0x9b, 0x1e, 0x87, 0xe9, 0xce, 0x55, 0x28, 0xdf,
+  0x8c, 0xa1, 0x89, 0x0d, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0x0f, 0xb0, 0x54, 0xbb, 0x16
+]
+
+const AES_RCON: [u64] = [
+  0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36
+]
+
+pub enum TlsError {
+  Invalid(str)
+  Io(str)
+  AuthFailed(str)
+  Alert(str)
+}
+
+pub struct X509Cert {
+  pub subject_cn: str
+  pub san_dns: [str]
+  pub not_before: i64
+  pub not_after: i64
+  pub spki_oid: str
+  pub spki_params_oid: str
+  pub public_key: [u8]
+  pub spki_der: [u8]
+}
+
+pub struct TrafficKeys {
+  pub key: [u8]
+  pub iv: [u8]
+  pub seq: u64
+}
+
+pub struct HandshakeSecrets {
+  pub early_secret: [u8]
+  pub handshake_secret: [u8]
+  pub master_secret: [u8]
+  pub client_hs_secret: [u8]
+  pub server_hs_secret: [u8]
+  pub client_app_secret: [u8]
+  pub server_app_secret: [u8]
+}
+
+pub struct DecryptedRecord {
+  pub content_type: u8
+  pub payload: [u8]
+}
+
+pub struct ClientHelloData {
+  pub random: [u8]
+  pub session_id: [u8]
+  pub cipher_suites: [i64]
+  pub sni: str
+  pub key_share_group: i64
+  pub key_share: [u8]
+}
+
+pub struct ServerHelloData {
+  pub random: [u8]
+  pub session_id: [u8]
+  pub cipher_suite: i64
+  pub key_share_group: i64
+  pub key_share: [u8]
+}
+
+pub struct TlsConn {
+  conn: net.Conn
+  pub cipher_suite: i64
+  pub server_cert: X509Cert?
+  client_write: TrafficKeys
+  client_read: TrafficKeys
+  rx_buf: [u8]
+  app_buf: [u8]
+  closed: bool
+}
+
+struct XPair {
+  a: [i64]
+  b: [i64]
+}
+
+struct DerNode {
+  tag: u64
+  start: i64
+  end: i64
+  next: i64
+}
+
+fn to_u8(v: u64) -> u8 {
+  return u8.from(v & 0xFF) ?? 0
+}
+
+fn i_to_u8(v: i64) -> u8 {
+  return u8.from(v & 0xFF) ?? 0
+}
+
+fn str_bytes(s: str) -> [u8] {
+  var out: [u8] = []
+  for i in 0..s.byte_len() {
+    out.push(s.byte_at(i))
+  }
+  return out
+}
+
+fn bytes_to_ascii(data: [u8]) -> str {
+  var parts: [str] = []
+  for b in data {
+    parts.push(sys.from_code(b as i64))
+  }
+  return parts.join("")
+}
+
+pub fn hex_encode(data: [u8]) -> str {
+  var parts: [str] = []
+  for b in data {
+    let v = b as i64
+    let hi = (v >> 4) & 15
+    let lo = v & 15
+    parts.push(HEX_DIGITS.slice(hi, hi + 1))
+    parts.push(HEX_DIGITS.slice(lo, lo + 1))
+  }
+  return parts.join("")
+}
+
+fn hex_nibble(c: i64) -> i64 {
+  if c >= 48 and c <= 57 { return c - 48 }
+  if c >= 97 and c <= 102 { return c - 87 }
+  if c >= 65 and c <= 70 { return c - 55 }
+  return -1
+}
+
+pub fn hex_decode(text: str) -> [u8] fails TlsError {
+  let n = text.byte_len()
+  if n % 2 != 0 { fail .Invalid("hex length must be even") }
+  var out: [u8] = []
+  var i = 0
+  while i < n {
+    let hi = hex_nibble(text.byte_at(i) as i64)
+    let lo = hex_nibble(text.byte_at(i + 1) as i64)
+    if hi < 0 or lo < 0 { fail .Invalid("invalid hex character") }
+    out.push(i_to_u8((hi << 4) | lo))
+    i += 2
+  }
+  return out
+}
+
+pub fn ct_eq_bytes(a: [u8], b: [u8]) -> bool {
+  return crypto.ct_eq_bytes(a, b)
+}
+
+pub fn ct_select_u8(choice: u8, a: u8, b: u8) -> u8 {
+  return crypto.ct_select_u8(choice, a, b)
+}
+
+pub fn ct_select_u64(choice: u64, a: u64, b: u64) -> u64 {
+  return crypto.ct_select_u64(choice, a, b)
+}
+
+pub fn ct_equal(a: [u8], b: [u8]) -> bool {
+  return ct_eq_bytes(a, b)
+}
+
+fn zero_bytes(n: i64) -> [u8] {
+  var out: [u8] = []
+  for _i in 0..n {
+    out.push(0)
+  }
+  return out
+}
+
+fn slice_bytes(data: [u8], start: i64, end: i64) -> [u8] {
+  var out: [u8] = []
+  var i = start
+  while i < end and i < data.len() {
+    if i >= 0 {
+      out.push(data[i])
+    }
+    i += 1
+  }
+  return out
+}
+
+fn concat_bytes(a: [u8], b: [u8]) -> [u8] {
+  var out = a.clone()
+  for x in b {
+    out.push(x)
+  }
+  return out
+}
+
+fn push_u16_be(dst: [u8], v: i64) -> [u8] {
+  var out = dst.clone()
+  out.push(i_to_u8((v >> 8) & 0xFF))
+  out.push(i_to_u8(v & 0xFF))
+  return out
+}
+
+fn push_u24_be(dst: [u8], v: i64) -> [u8] {
+  var out = dst.clone()
+  out.push(i_to_u8((v >> 16) & 0xFF))
+  out.push(i_to_u8((v >> 8) & 0xFF))
+  out.push(i_to_u8(v & 0xFF))
+  return out
+}
+
+fn push_u64_be(dst: [u8], v: u64) -> [u8] {
+  var out = dst.clone()
+  var shift: u64 = 56
+  while true {
+    out.push(to_u8((v >> shift) & 0xFF))
+    if shift == 0 { break }
+    shift -= 8
+  }
+  return out
+}
+
+fn push_u64_le(dst: [u8], v: u64) -> [u8] {
+  var out = dst.clone()
+  var shift: u64 = 0
+  while shift < 64 {
+    out.push(to_u8((v >> shift) & 0xFF))
+    shift += 8
+  }
+  return out
+}
+
+fn read_u16_be(data: [u8], off: i64) -> i64 {
+  return ((data[off] as i64) << 8) | (data[off + 1] as i64)
+}
+
+fn read_u24_be(data: [u8], off: i64) -> i64 {
+  return ((data[off] as i64) << 16) | ((data[off + 1] as i64) << 8) | (data[off + 2] as i64)
+}
+
+fn read_u32_le(data: [u8], off: i64) -> u64 {
+  let b0 = data[off] as u64
+  let b1 = data[off + 1] as u64
+  let b2 = data[off + 2] as u64
+  let b3 = data[off + 3] as u64
+  return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+fn read_u64_be(data: [u8], off: i64) -> u64 {
+  var v: u64 = 0
+  for i in 0..8 {
+    v = (v << 8) | (data[off + i] as u64)
+  }
+  return v
+}
+
+fn random_bytes(n: i64) -> [u8] fails TlsError {
+  if n <= 0 { return [] }
+  let tok = sys.random() catch _e {
+    fail .Io("system random source failed")
+  }
+  var seed = str_bytes(tok)
+  let ns = u64.from(time.monotonic_ns()) ?? 0
+  seed = push_u64_be(seed, ns)
+  var out: [u8] = []
+  var ctr: u64 = 0
+  while out.len() < n {
+    let block_in = push_u64_be(seed, ctr)
+    let h = crypto.sha256_bytes(block_in)
+    for b in h {
+      if out.len() < n {
+        out.push(b)
+      }
+    }
+    ctr += 1
+  }
+  return out
+}
+
+pub fn hkdf_extract(salt: [u8], ikm: [u8]) -> [u8] {
+  var s = salt.clone()
+  if s.len() == 0 {
+    s = zero_bytes(32)
+  }
+  return crypto.hmac_sha256_bytes(s, ikm)
+}
+
+pub fn hkdf_expand(prk: [u8], info: [u8], length: i64) -> [u8] fails TlsError {
+  if length < 0 or length > 255 * 32 {
+    fail .Invalid("invalid hkdf_expand length")
+  }
+  if length == 0 { return [] }
+  var okm: [u8] = []
+  var prev: [u8] = []
+  var counter = 1
+  while okm.len() < length {
+    var msg = prev.clone()
+    msg = concat_bytes(msg, info)
+    msg.push(to_u8(u64.from(counter) ?? 0))
+    prev = crypto.hmac_sha256_bytes(prk, msg)
+    for b in prev {
+      if okm.len() < length {
+        okm.push(b)
+      }
+    }
+    counter += 1
+  }
+  return okm
+}
+
+pub fn hkdf_expand_label(secret: [u8], label: str, context: [u8], length: i64) -> [u8] fails TlsError {
+  let full_label = "tls13 ${label}"
+  let label_bytes = str_bytes(full_label)
+  if label_bytes.len() > 255 or context.len() > 255 {
+    fail .Invalid("hkdf label or context too long")
+  }
+  var hkdf_label: [u8] = []
+  hkdf_label = push_u16_be(hkdf_label, length)
+  hkdf_label.push(to_u8(u64.from(label_bytes.len()) ?? 0))
+  hkdf_label = concat_bytes(hkdf_label, label_bytes)
+  hkdf_label.push(to_u8(u64.from(context.len()) ?? 0))
+  hkdf_label = concat_bytes(hkdf_label, context)
+  return hkdf_expand(secret, hkdf_label, length)?
+}
+
+pub fn derive_secret(secret: [u8], label: str, transcript_hash: [u8]) -> [u8] fails TlsError {
+  return hkdf_expand_label(secret, label, transcript_hash, 32)?
+}
+
+fn gf_zero() -> [i64] {
+  var out: [i64] = []
+  for _i in 0..16 {
+    out.push(0)
+  }
+  return out
+}
+
+fn gf_from_small(v: i64) -> [i64] {
+  var out = gf_zero()
+  out[0] = v
+  return out
+}
+
+fn gf_carry(input: [i64]) -> [i64] {
+  var o = input.clone()
+  for _pass in 0..3 {
+    for i in 0..16 {
+      let rem = o[i] & 65535
+      let c = (o[i] - rem) / 65536
+      o[i] = rem
+      if i < 15 {
+        o[i + 1] = o[i + 1] + c
+      } else {
+        o[0] = o[0] + c * 38
+      }
+    }
+  }
+  return o
+}
+
+fn gf_add(a: [i64], b: [i64]) -> [i64] {
+  var o = gf_zero()
+  for i in 0..16 {
+    o[i] = a[i] + b[i]
+  }
+  return o
+}
+
+fn gf_sub(a: [i64], b: [i64]) -> [i64] {
+  var o = gf_zero()
+  for i in 0..16 {
+    o[i] = a[i] - b[i]
+  }
+  return o
+}
+
+fn gf_mul(a: [i64], b: [i64]) -> [i64] {
+  var t: [i64] = []
+  for _i in 0..31 {
+    t.push(0)
+  }
+  for i in 0..16 {
+    for j in 0..16 {
+      t[i + j] = t[i + j] + a[i] * b[j]
+    }
+  }
+  for i in 0..15 {
+    t[i] = t[i] + 38 * t[i + 16]
+  }
+  var o = gf_zero()
+  for i in 0..16 {
+    o[i] = t[i]
+  }
+  return gf_carry(o)
+}
+
+fn gf_sq(a: [i64]) -> [i64] {
+  return gf_mul(a, a)
+}
+
+fn gf_cswap(p: [i64], q: [i64], b: i64) -> XPair {
+  var np = p.clone()
+  var nq = q.clone()
+  let c = 0 - b
+  for i in 0..16 {
+    let t = c & (np[i] ^ nq[i])
+    np[i] = np[i] ^ t
+    nq[i] = nq[i] ^ t
+  }
+  return XPair { a: np, b: nq }
+}
+
+fn gf_inv(x: [i64]) -> [i64] {
+  var c = x.clone()
+  var a = 253
+  while a >= 0 {
+    c = gf_sq(c)
+    if a != 2 and a != 4 {
+      c = gf_mul(c, x)
+    }
+    a -= 1
+  }
+  return c
+}
+
+fn gf_unpack(n: [u8]) -> [i64] {
+  var o = gf_zero()
+  for i in 0..16 {
+    o[i] = (n[2 * i] as i64) + ((n[2 * i + 1] as i64) << 8)
+  }
+  o[15] = o[15] & 0x7FFF
+  return o
+}
+
+fn gf_pack(n: [i64]) -> [u8] {
+  var t = gf_carry(n)
+  for _j in 0..2 {
+    var m = gf_zero()
+    m[0] = t[0] - 0xFFED
+    for i in 1..15 {
+      let borrow = if m[i - 1] < 0 { 1 } else { 0 }
+      m[i] = t[i] - 0xFFFF - borrow
+      m[i - 1] = m[i - 1] & 0xFFFF
+    }
+    let borrow15 = if m[14] < 0 { 1 } else { 0 }
+    m[15] = t[15] - 0x7FFF - borrow15
+    m[14] = m[14] & 0xFFFF
+    let keep_t = if m[15] < 0 { 1 } else { 0 }
+    let swapped = gf_cswap(t, m, 1 - keep_t)
+    t = swapped.a.clone()
+  }
+  var out: [u8] = []
+  for i in 0..16 {
+    out.push(i_to_u8(t[i] & 0xFF))
+    out.push(i_to_u8((t[i] >> 8) & 0xFF))
+  }
+  return out
+}
+
+pub fn x25519(scalar: [u8], u_coord: [u8]) -> [u8] fails TlsError {
+  if scalar.len() != 32 or u_coord.len() != 32 {
+    fail .Invalid("x25519 inputs must be 32 bytes")
+  }
+  var z: [i64] = []
+  for i in 0..32 {
+    z.push(scalar[i] as i64)
+  }
+  z[0] = z[0] & 248
+  z[31] = (z[31] & 127) | 64
+  let x = gf_unpack(u_coord)
+  var a = gf_from_small(1)
+  var b = x.clone()
+  var c = gf_zero()
+  var d = gf_from_small(1)
+  var a24 = gf_zero()
+  a24[0] = 0xDB41
+  a24[1] = 1
+  var i = 254
+  while i >= 0 {
+    let r = (z[i / 8] >> (i & 7)) & 1
+    let p1 = gf_cswap(a, b, r)
+    a = p1.a.clone()
+    b = p1.b.clone()
+    let p2 = gf_cswap(c, d, r)
+    c = p2.a.clone()
+    d = p2.b.clone()
+    var e = gf_add(a, c)
+    a = gf_sub(a, c)
+    c = gf_add(b, d)
+    b = gf_sub(b, d)
+    d = gf_sq(e)
+    let f = gf_sq(a)
+    a = gf_mul(c, a)
+    c = gf_mul(b, e)
+    e = gf_add(a, c)
+    a = gf_sub(a, c)
+    b = gf_sq(a)
+    c = gf_sub(d, f)
+    a = gf_mul(c, a24)
+    a = gf_add(a, d)
+    c = gf_mul(c, a)
+    a = gf_mul(d, f)
+    d = gf_mul(b, x)
+    b = gf_sq(e)
+    let q1 = gf_cswap(a, b, r)
+    a = q1.a.clone()
+    b = q1.b.clone()
+    let q2 = gf_cswap(c, d, r)
+    c = q2.a.clone()
+    d = q2.b.clone()
+    i -= 1
+  }
+  return gf_pack(gf_mul(a, gf_inv(c)))
+}
+
+pub fn x25519_public(scalar: [u8]) -> [u8] fails TlsError {
+  var base = zero_bytes(32)
+  base[0] = 9
+  return x25519(scalar, base)?
+}
+
+fn mask32(x: u64) -> u64 {
+  return x & 0xFFFFFFFF
+}
+
+fn rotl32(x: u64, n: u64) -> u64 {
+  let v = mask32(x)
+  return mask32((v << n) | (v >> (32 - n)))
+}
+
+fn cc_quarter(s: [u64], ia: i64, ib: i64, ic: i64, id: i64) -> [u64] {
+  var x = s.clone()
+  var a = x[ia]
+  var b = x[ib]
+  var c = x[ic]
+  var d = x[id]
+  a = mask32(a + b)
+  d = rotl32(d ^ a, 16)
+  c = mask32(c + d)
+  b = rotl32(b ^ c, 12)
+  a = mask32(a + b)
+  d = rotl32(d ^ a, 8)
+  c = mask32(c + d)
+  b = rotl32(b ^ c, 7)
+  x[ia] = a
+  x[ib] = b
+  x[ic] = c
+  x[id] = d
+  return x
+}
+
+pub fn chacha20_block(key: [u8], counter: u64, nonce: [u8]) -> [u8] fails TlsError {
+  if key.len() != 32 or nonce.len() != 12 {
+    fail .Invalid("chacha20 requires 32-byte key and 12-byte nonce")
+  }
+  var init: [u64] = [
+    0x61707865, 0x3320646e, 0x79622d32, 0x6b206574
+  ]
+  for i in 0..8 {
+    init.push(read_u32_le(key, i * 4))
+  }
+  init.push(mask32(counter))
+  for i in 0..3 {
+    init.push(read_u32_le(nonce, i * 4))
+  }
+  var x = init.clone()
+  for _r in 0..10 {
+    x = cc_quarter(x, 0, 4, 8, 12)
+    x = cc_quarter(x, 1, 5, 9, 13)
+    x = cc_quarter(x, 2, 6, 10, 14)
+    x = cc_quarter(x, 3, 7, 11, 15)
+    x = cc_quarter(x, 0, 5, 10, 15)
+    x = cc_quarter(x, 1, 6, 11, 12)
+    x = cc_quarter(x, 2, 7, 8, 13)
+    x = cc_quarter(x, 3, 4, 9, 14)
+  }
+  var out: [u8] = []
+  for i in 0..16 {
+    let w = mask32(x[i] + init[i])
+    out.push(to_u8(w & 0xFF))
+    out.push(to_u8((w >> 8) & 0xFF))
+    out.push(to_u8((w >> 16) & 0xFF))
+    out.push(to_u8((w >> 24) & 0xFF))
+  }
+  return out
+}
+
+pub fn chacha20_xor(key: [u8], counter: u64, nonce: [u8], data: [u8]) -> [u8] fails TlsError {
+  var out: [u8] = []
+  var ctr = counter
+  var off = 0
+  let n = data.len()
+  while off < n {
+    let block = chacha20_block(key, ctr, nonce)?
+    var j = 0
+    while j < 64 and off + j < n {
+      out.push(to_u8((data[off + j] as u64) ^ (block[j] as u64)))
+      j += 1
+    }
+    off += 64
+    ctr += 1
+  }
+  return out
+}
+
+pub fn poly1305_mac(otk: [u8], data: [u8]) -> [u8] fails TlsError {
+  if otk.len() != 32 {
+    fail .Invalid("poly1305 requires 32-byte one-time key")
+  }
+  var r = slice_bytes(otk, 0, 16)
+  r[3] = to_u8((r[3] as u64) & 15)
+  r[7] = to_u8((r[7] as u64) & 15)
+  r[11] = to_u8((r[11] as u64) & 15)
+  r[15] = to_u8((r[15] as u64) & 15)
+  r[4] = to_u8((r[4] as u64) & 252)
+  r[8] = to_u8((r[8] as u64) & 252)
+  r[12] = to_u8((r[12] as u64) & 252)
+
+  let r0 = read_u32_le(r, 0) & 0x3FFFFFF
+  let r1 = (read_u32_le(r, 3) >> 2) & 0x3FFFFFF
+  let r2 = (read_u32_le(r, 6) >> 4) & 0x3FFFFFF
+  let r3 = (read_u32_le(r, 9) >> 6) & 0x3FFFFFF
+  let r4 = read_u32_le(r, 12) >> 8
+
+  let s1 = r1 * 5
+  let s2 = r2 * 5
+  let s3 = r3 * 5
+  let s4 = r4 * 5
+
+  var h0: u64 = 0
+  var h1: u64 = 0
+  var h2: u64 = 0
+  var h3: u64 = 0
+  var h4: u64 = 0
+
+  var off = 0
+  let n = data.len()
+  while off < n {
+    var rem = n - off
+    if rem > 16 { rem = 16 }
+    var blk = zero_bytes(16)
+    for j in 0..rem {
+      blk[j] = data[off + j]
+    }
+    var hibit: u64 = 0
+    if rem == 16 {
+      hibit = 1 << 24
+    } else {
+      blk[rem] = 1
+    }
+    h0 += read_u32_le(blk, 0) & 0x3FFFFFF
+    h1 += (read_u32_le(blk, 3) >> 2) & 0x3FFFFFF
+    h2 += (read_u32_le(blk, 6) >> 4) & 0x3FFFFFF
+    h3 += (read_u32_le(blk, 9) >> 6) & 0x3FFFFFF
+    h4 += (read_u32_le(blk, 12) >> 8) | hibit
+
+    let d0 = h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1
+    var d1 = h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2
+    var d2 = h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3
+    var d3 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4
+    var d4 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0
+
+    var c = d0 >> 26
+    h0 = d0 & 0x3FFFFFF
+    d1 += c
+    c = d1 >> 26
+    h1 = d1 & 0x3FFFFFF
+    d2 += c
+    c = d2 >> 26
+    h2 = d2 & 0x3FFFFFF
+    d3 += c
+    c = d3 >> 26
+    h3 = d3 & 0x3FFFFFF
+    d4 += c
+    c = d4 >> 26
+    h4 = d4 & 0x3FFFFFF
+    h0 += c * 5
+    c = h0 >> 26
+    h0 = h0 & 0x3FFFFFF
+    h1 += c
+
+    off += rem
+  }
+
+  var c = h1 >> 26
+  h1 = h1 & 0x3FFFFFF
+  h2 += c
+  c = h2 >> 26
+  h2 = h2 & 0x3FFFFFF
+  h3 += c
+  c = h3 >> 26
+  h3 = h3 & 0x3FFFFFF
+  h4 += c
+  c = h4 >> 26
+  h4 = h4 & 0x3FFFFFF
+  h0 += c * 5
+  c = h0 >> 26
+  h0 = h0 & 0x3FFFFFF
+  h1 += c
+
+  var g0 = h0 + 5
+  c = g0 >> 26
+  g0 = g0 & 0x3FFFFFF
+  var g1 = h1 + c
+  c = g1 >> 26
+  g1 = g1 & 0x3FFFFFF
+  var g2 = h2 + c
+  c = g2 >> 26
+  g2 = g2 & 0x3FFFFFF
+  var g3 = h3 + c
+  c = g3 >> 26
+  g3 = g3 & 0x3FFFFFF
+  let g4 = h4 + c
+  let sel = (g4 >> 26) & 1
+  h0 = ct_select_u64(sel, g0, h0)
+  h1 = ct_select_u64(sel, g1, h1)
+  h2 = ct_select_u64(sel, g2, h2)
+  h3 = ct_select_u64(sel, g3, h3)
+  h4 = ct_select_u64(sel, g4 & 0x3FFFFFF, h4)
+
+  var f0 = mask32(h0 | (h1 << 26))
+  var f1 = mask32((h1 >> 6) | (h2 << 20))
+  var f2 = mask32((h2 >> 12) | (h3 << 14))
+  var f3 = mask32((h3 >> 18) | (h4 << 8))
+
+  f0 += read_u32_le(otk, 16)
+  f1 += (f0 >> 32) + read_u32_le(otk, 20)
+  f2 += (f1 >> 32) + read_u32_le(otk, 24)
+  f3 += (f2 >> 32) + read_u32_le(otk, 28)
+
+  var tag: [u8] = []
+  for w in [mask32(f0), mask32(f1), mask32(f2), mask32(f3)] {
+    tag.push(to_u8(w & 0xFF))
+    tag.push(to_u8((w >> 8) & 0xFF))
+    tag.push(to_u8((w >> 16) & 0xFF))
+    tag.push(to_u8((w >> 24) & 0xFF))
+  }
+  return tag
+}
+
+fn poly1305_pad16(aad: [u8], ct: [u8]) -> [u8] {
+  var out = aad.clone()
+  while out.len() % 16 != 0 {
+    out.push(0)
+  }
+  out = concat_bytes(out, ct)
+  while out.len() % 16 != 0 {
+    out.push(0)
+  }
+  out = push_u64_le(out, u64.from(aad.len()) ?? 0)
+  out = push_u64_le(out, u64.from(ct.len()) ?? 0)
+  return out
+}
+
+pub fn chacha20_poly1305_encrypt(key: [u8], nonce: [u8], aad: [u8], plaintext: [u8]) -> [u8] fails TlsError {
+  let otk = slice_bytes(chacha20_block(key, 0, nonce)?, 0, 32)
+  let ct = chacha20_xor(key, 1, nonce, plaintext)?
+  let mac_data = poly1305_pad16(aad, ct)
+  let tag = poly1305_mac(otk, mac_data)?
+  return concat_bytes(ct, tag)
+}
+
+pub fn chacha20_poly1305_decrypt(key: [u8], nonce: [u8], aad: [u8], ct_and_tag: [u8]) -> [u8] fails TlsError {
+  if ct_and_tag.len() < 16 {
+    fail .AuthFailed("ciphertext shorter than Poly1305 tag")
+  }
+  let ct_len = ct_and_tag.len() - 16
+  let ct = slice_bytes(ct_and_tag, 0, ct_len)
+  let tag = slice_bytes(ct_and_tag, ct_len, ct_and_tag.len())
+  let otk = slice_bytes(chacha20_block(key, 0, nonce)?, 0, 32)
+  let mac_data = poly1305_pad16(aad, ct)
+  let expected = poly1305_mac(otk, mac_data)?
+  if not ct_eq_bytes(tag, expected) {
+    fail .AuthFailed("chacha20-poly1305 authentication failed")
+  }
+  return chacha20_xor(key, 1, nonce, ct)?
+}
+
+fn sbox_at(v: u64) -> u64 {
+  let idx = i64.from(v & 0xFF) ?? 0
+  return AES_SBOX[idx]
+}
+
+fn aes_xtime(a: u64) -> u64 {
+  let hi: u64 = if (a & 0x80) != 0 { 0x1B } else { 0 }
+  return ((a << 1) ^ hi) & 0xFF
+}
+
+fn aes128_expand_key(key: [u8]) -> [u64] fails TlsError {
+  if key.len() != 16 {
+    fail .Invalid("AES-128 requires 16-byte key")
+  }
+  var rk: [u64] = []
+  for b in key {
+    rk.push(b as u64)
+  }
+  var i = 4
+  while i < 44 {
+    var t0 = rk[(i - 1) * 4]
+    var t1 = rk[(i - 1) * 4 + 1]
+    var t2 = rk[(i - 1) * 4 + 2]
+    var t3 = rk[(i - 1) * 4 + 3]
+    if i % 4 == 0 {
+      let tmp = t0
+      t0 = sbox_at(t1) ^ AES_RCON[i / 4 - 1]
+      t1 = sbox_at(t2)
+      t2 = sbox_at(t3)
+      t3 = sbox_at(tmp)
+    }
+    rk.push(rk[(i - 4) * 4] ^ t0)
+    rk.push(rk[(i - 4) * 4 + 1] ^ t1)
+    rk.push(rk[(i - 4) * 4 + 2] ^ t2)
+    rk.push(rk[(i - 4) * 4 + 3] ^ t3)
+    i += 1
+  }
+  return rk
+}
+
+fn aes128_encrypt_with_rk(rk: [u64], block: [u8]) -> [u8] fails TlsError {
+  if block.len() != 16 {
+    fail .Invalid("AES block must be 16 bytes")
+  }
+  var s: [u64] = []
+  for i in 0..16 {
+    s.push((block[i] as u64) ^ rk[i])
+  }
+  for round in 1..11 {
+    for i in 0..16 {
+      s[i] = sbox_at(s[i])
+    }
+    let t1 = s[1]
+    s[1] = s[5]
+    s[5] = s[9]
+    s[9] = s[13]
+    s[13] = t1
+
+    let t2 = s[2]
+    let t6 = s[6]
+    s[2] = s[10]
+    s[6] = s[14]
+    s[10] = t2
+    s[14] = t6
+
+    let t15 = s[15]
+    s[15] = s[11]
+    s[11] = s[7]
+    s[7] = s[3]
+    s[3] = t15
+
+    if round < 10 {
+      for col in 0..4 {
+        let j = col * 4
+        let a0 = s[j]
+        let a1 = s[j + 1]
+        let a2 = s[j + 2]
+        let a3 = s[j + 3]
+        let sum = a0 ^ a1 ^ a2 ^ a3
+        s[j] = a0 ^ sum ^ aes_xtime(a0 ^ a1)
+        s[j + 1] = a1 ^ sum ^ aes_xtime(a1 ^ a2)
+        s[j + 2] = a2 ^ sum ^ aes_xtime(a2 ^ a3)
+        s[j + 3] = a3 ^ sum ^ aes_xtime(a3 ^ a0)
+      }
+    }
+    let rk_off = round * 16
+    for i in 0..16 {
+      s[i] = s[i] ^ rk[rk_off + i]
+    }
+  }
+  var out: [u8] = []
+  for v in s {
+    out.push(to_u8(v))
+  }
+  return out
+}
+
+pub fn aes128_encrypt_block(key: [u8], block: [u8]) -> [u8] fails TlsError {
+  let rk = aes128_expand_key(key)?
+  return aes128_encrypt_with_rk(rk, block)?
+}
+
+fn gf128_mul(x: [u8], y: [u8]) -> [u8] {
+  var z_hi: u64 = 0
+  var z_lo: u64 = 0
+  var v_hi = read_u64_be(y, 0)
+  var v_lo = read_u64_be(y, 8)
+  let x_hi = read_u64_be(x, 0)
+  let x_lo = read_u64_be(x, 8)
+  for i in 0..128 {
+    var bit: u64 = 0
+    if i < 64 {
+      bit = (x_hi >> (u64.from(63 - i) ?? 0)) & 1
+    } else {
+      bit = (x_lo >> (u64.from(127 - i) ?? 0)) & 1
+    }
+    z_hi = ct_select_u64(bit, z_hi ^ v_hi, z_hi)
+    z_lo = ct_select_u64(bit, z_lo ^ v_lo, z_lo)
+    let lsb = v_lo & 1
+    v_lo = (v_lo >> 1) | ((v_hi & 1) << 63)
+    v_hi = v_hi >> 1
+    v_hi = ct_select_u64(lsb, v_hi ^ 0xE100000000000000, v_hi)
+  }
+  var out = push_u64_be([], z_hi)
+  return push_u64_be(out, z_lo)
+}
+
+fn ghash(h: [u8], data: [u8]) -> [u8] {
+  var y = zero_bytes(16)
+  var off = 0
+  let n = data.len()
+  while off < n {
+    var blk = zero_bytes(16)
+    var j = 0
+    while j < 16 and off + j < n {
+      blk[j] = data[off + j]
+      j += 1
+    }
+    for i in 0..16 {
+      y[i] = to_u8((y[i] as u64) ^ (blk[i] as u64))
+    }
+    y = gf128_mul(y, h)
+    off += 16
+  }
+  return y
+}
+
+fn gcm_inc32(cb: [u8]) -> [u8] {
+  var out = cb.clone()
+  var c: u64 = 1
+  var i = 15
+  while i >= 12 {
+    let sum = (out[i] as u64) + c
+    out[i] = to_u8(sum & 0xFF)
+    c = sum >> 8
+    i -= 1
+  }
+  return out
+}
+
+fn gcm_j0(h: [u8], iv: [u8]) -> [u8] {
+  if iv.len() == 12 {
+    var j0 = iv.clone()
+    j0.push(0)
+    j0.push(0)
+    j0.push(0)
+    j0.push(1)
+    return j0
+  }
+  var buf = iv.clone()
+  while buf.len() % 16 != 0 {
+    buf.push(0)
+  }
+  buf = concat_bytes(buf, zero_bytes(8))
+  buf = push_u64_be(buf, (u64.from(iv.len()) ?? 0) * 8)
+  return ghash(h, buf)
+}
+
+fn gcm_gctr(rk: [u64], icb: [u8], data: [u8]) -> [u8] fails TlsError {
+  if data.len() == 0 { return [] }
+  var out: [u8] = []
+  var cb = icb.clone()
+  var off = 0
+  let n = data.len()
+  while off < n {
+    let ks = aes128_encrypt_with_rk(rk, cb)?
+    var j = 0
+    while j < 16 and off + j < n {
+      out.push(to_u8((data[off + j] as u64) ^ (ks[j] as u64)))
+      j += 1
+    }
+    cb = gcm_inc32(cb)
+    off += 16
+  }
+  return out
+}
+
+fn gcm_tag(rk: [u64], h: [u8], j0: [u8], aad: [u8], ct: [u8]) -> [u8] fails TlsError {
+  var buf = aad.clone()
+  while buf.len() % 16 != 0 {
+    buf.push(0)
+  }
+  buf = concat_bytes(buf, ct)
+  while buf.len() % 16 != 0 {
+    buf.push(0)
+  }
+  buf = push_u64_be(buf, (u64.from(aad.len()) ?? 0) * 8)
+  buf = push_u64_be(buf, (u64.from(ct.len()) ?? 0) * 8)
+  let s = ghash(h, buf)
+  let e_j0 = aes128_encrypt_with_rk(rk, j0)?
+  var tag: [u8] = []
+  for i in 0..16 {
+    tag.push(to_u8((s[i] as u64) ^ (e_j0[i] as u64)))
+  }
+  return tag
+}
+
+pub fn aes128_gcm_encrypt(key: [u8], iv: [u8], aad: [u8], plaintext: [u8]) -> [u8] fails TlsError {
+  if iv.len() == 0 { fail .Invalid("GCM IV cannot be empty") }
+  let rk = aes128_expand_key(key)?
+  let h = aes128_encrypt_with_rk(rk, zero_bytes(16))?
+  let j0 = gcm_j0(h, iv)
+  let ct = gcm_gctr(rk, gcm_inc32(j0), plaintext)?
+  let tag = gcm_tag(rk, h, j0, aad, ct)?
+  return concat_bytes(ct, tag)
+}
+
+pub fn aes128_gcm_decrypt(key: [u8], iv: [u8], aad: [u8], ct_and_tag: [u8]) -> [u8] fails TlsError {
+  if iv.len() == 0 { fail .Invalid("GCM IV cannot be empty") }
+  if ct_and_tag.len() < 16 {
+    fail .AuthFailed("ciphertext shorter than GCM tag")
+  }
+  let rk = aes128_expand_key(key)?
+  let h = aes128_encrypt_with_rk(rk, zero_bytes(16))?
+  let j0 = gcm_j0(h, iv)
+  let ct_len = ct_and_tag.len() - 16
+  let ct = slice_bytes(ct_and_tag, 0, ct_len)
+  let tag = slice_bytes(ct_and_tag, ct_len, ct_and_tag.len())
+  let expected = gcm_tag(rk, h, j0, aad, ct)?
+  if not ct_eq_bytes(tag, expected) {
+    fail .AuthFailed("aes128-gcm authentication failed")
+  }
+  return gcm_gctr(rk, gcm_inc32(j0), ct)?
+}
+
+fn der_read(data: [u8], off: i64, limit: i64) -> DerNode fails TlsError {
+  if off >= limit { fail .Invalid("unexpected end of DER") }
+  let tag = data[off] as u64
+  var pos = off + 1
+  if pos >= limit { fail .Invalid("truncated DER length") }
+  let l0 = data[pos] as i64
+  pos += 1
+  var len = 0
+  if (l0 & 0x80) == 0 {
+    len = l0
+  } else {
+    let nbytes = l0 & 0x7F
+    if nbytes == 0 or nbytes > 4 { fail .Invalid("unsupported DER length encoding") }
+    if pos + nbytes > limit { fail .Invalid("truncated DER long length") }
+    for _i in 0..nbytes {
+      len = (len << 8) | (data[pos] as i64)
+      pos += 1
+    }
+  }
+  if len < 0 or pos + len > limit {
+    fail .Invalid("DER element exceeds bounds")
+  }
+  return DerNode { tag: tag, start: pos, end: pos + len, next: pos + len }
+}
+
+fn der_children(data: [u8], start: i64, end: i64) -> [DerNode] fails TlsError {
+  var out: [DerNode] = []
+  var pos = start
+  while pos < end {
+    let node = der_read(data, pos, end)?
+    let next = node.next
+    out.push(node)
+    pos = next
+  }
+  return out
+}
+
+fn decode_oid(data: [u8], start: i64, end: i64) -> str fails TlsError {
+  if start >= end { fail .Invalid("empty OID") }
+  let first = data[start] as i64
+  var a = first / 40
+  var b = first % 40
+  if a > 2 {
+    b = first - 80
+    a = 2
+  }
+  var parts: [str] = ["${a}", "${b}"]
+  var pos = start + 1
+  while pos < end {
+    var val: i64 = 0
+    while true {
+      if pos >= end { fail .Invalid("truncated OID arc") }
+      let byte = data[pos] as i64
+      pos += 1
+      val = (val << 7) | (byte & 0x7F)
+      if (byte & 0x80) == 0 { break }
+    }
+    parts.push("${val}")
+  }
+  return parts.join(".")
+}
+
+fn parse_two_digits(s: str, off: i64) -> i64 fails TlsError {
+  if off + 2 > s.byte_len() { fail .Invalid("truncated ASN.1 time") }
+  let d0 = (s.byte_at(off) as i64) - 48
+  let d1 = (s.byte_at(off + 1) as i64) - 48
+  if d0 < 0 or d0 > 9 or d1 < 0 or d1 > 9 {
+    fail .Invalid("invalid digit in ASN.1 time")
+  }
+  return d0 * 10 + d1
+}
+
+fn civil_to_unix(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64) -> i64 {
+  var yr = year
+  if month <= 2 { yr -= 1 }
+  let era = if yr >= 0 { yr / 400 } else { (yr - 399) / 400 }
+  let yoe = yr - era * 400
+  let adj_m = month + (if month > 2 { -3 } else { 9 })
+  let doy = (153 * adj_m + 2) / 5 + day - 1
+  let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+  let days = era * 146097 + doe - 719468
+  return days * 86400 + hour * 3600 + minute * 60 + second
+}
+
+fn parse_asn1_time(data: [u8], node: DerNode) -> i64 fails TlsError {
+  let raw = bytes_to_ascii(slice_bytes(data, node.start, node.end))
+  if node.tag == 0x17 {
+    if raw.byte_len() < 13 { fail .Invalid("invalid UTCTime length") }
+    let yy = parse_two_digits(raw, 0)?
+    let year = if yy >= 50 { 1900 + yy } else { 2000 + yy }
+    let month = parse_two_digits(raw, 2)?
+    let day = parse_two_digits(raw, 4)?
+    let hour = parse_two_digits(raw, 6)?
+    let minute = parse_two_digits(raw, 8)?
+    let second = parse_two_digits(raw, 10)?
+    return civil_to_unix(year, month, day, hour, minute, second)
+  } else if node.tag == 0x18 {
+    if raw.byte_len() < 15 { fail .Invalid("invalid GeneralizedTime length") }
+    let yhi = parse_two_digits(raw, 0)?
+    let ylo = parse_two_digits(raw, 2)?
+    let year = yhi * 100 + ylo
+    let month = parse_two_digits(raw, 4)?
+    let day = parse_two_digits(raw, 6)?
+    let hour = parse_two_digits(raw, 8)?
+    let minute = parse_two_digits(raw, 10)?
+    let second = parse_two_digits(raw, 12)?
+    return civil_to_unix(year, month, day, hour, minute, second)
+  }
+  fail .Invalid("expected UTCTime or GeneralizedTime")
+}
+
+fn parse_subject_cn(data: [u8], start: i64, end: i64) -> str fails TlsError {
+  let rdns = der_children(data, start, end)?
+  var cn = ""
+  for rdn in rdns {
+    let atvs = der_children(data, rdn.start, rdn.end)?
+    for atv in atvs {
+      let kv = der_children(data, atv.start, atv.end)?
+      if kv.len() >= 2 and kv[0].tag == 0x06 {
+        let oid = decode_oid(data, kv[0].start, kv[0].end)?
+        if oid == "2.5.4.3" {
+          cn = bytes_to_ascii(slice_bytes(data, kv[1].start, kv[1].end))
+        }
+      }
+    }
+  }
+  return cn
+}
+
+fn parse_san_extension(data: [u8], start: i64, end: i64) -> [str] fails TlsError {
+  let seq = der_read(data, start, end)?
+  if seq.tag != 0x30 { fail .Invalid("SAN extension must be SEQUENCE") }
+  let names = der_children(data, seq.start, seq.end)?
+  var dns: [str] = []
+  for gn in names {
+    if gn.tag == 0x82 {
+      dns.push(bytes_to_ascii(slice_bytes(data, gn.start, gn.end)))
+    }
+  }
+  return dns
+}
+
+pub fn parse_x509(der: [u8]) -> X509Cert fails TlsError {
+  let root = der_read(der, 0, der.len())?
+  if root.tag != 0x30 { fail .Invalid("X.509 root must be SEQUENCE") }
+  let top = der_children(der, root.start, root.end)?
+  if top.len() < 3 { fail .Invalid("X.509 certificate missing fields") }
+  let tbs = top[0].clone()
+  if tbs.tag != 0x30 { fail .Invalid("TBSCertificate must be SEQUENCE") }
+  let fields = der_children(der, tbs.start, tbs.end)?
+  var idx = 0
+  if idx < fields.len() and fields[idx].tag == 0xA0 {
+    idx += 1
+  }
+  if idx + 6 > fields.len() {
+    fail .Invalid("TBSCertificate too short")
+  }
+  let validity_node = fields[idx + 3].clone()
+  let subject_node = fields[idx + 4].clone()
+  let spki_node = fields[idx + 5].clone()
+  idx += 6
+
+  if validity_node.tag != 0x30 { fail .Invalid("Validity must be SEQUENCE") }
+  let val_kids = der_children(der, validity_node.start, validity_node.end)?
+  if val_kids.len() < 2 { fail .Invalid("Validity missing dates") }
+  let not_before = parse_asn1_time(der, val_kids[0])?
+  let not_after = parse_asn1_time(der, val_kids[1])?
+
+  let subject_cn = parse_subject_cn(der, subject_node.start, subject_node.end)?
+
+  if spki_node.tag != 0x30 { fail .Invalid("SubjectPublicKeyInfo must be SEQUENCE") }
+  let spki_kids = der_children(der, spki_node.start, spki_node.end)?
+  if spki_kids.len() < 2 or spki_kids[0].tag != 0x30 or spki_kids[1].tag != 0x03 {
+    fail .Invalid("invalid SubjectPublicKeyInfo")
+  }
+  let alg_kids = der_children(der, spki_kids[0].start, spki_kids[0].end)?
+  if alg_kids.len() < 1 or alg_kids[0].tag != 0x06 {
+    fail .Invalid("missing SPKI algorithm OID")
+  }
+  let spki_oid = decode_oid(der, alg_kids[0].start, alg_kids[0].end)?
+  var spki_params_oid = ""
+  if alg_kids.len() >= 2 and alg_kids[1].tag == 0x06 {
+    spki_params_oid = decode_oid(der, alg_kids[1].start, alg_kids[1].end)?
+  }
+  let bs = spki_kids[1].clone()
+  if bs.start >= bs.end { fail .Invalid("empty SPKI BIT STRING") }
+  let public_key = slice_bytes(der, bs.start + 1, bs.end)
+  var spki_off = spki_node.start - 2
+  if (der[spki_node.start - 1] as i64) >= 0x80 {
+    var k = 1
+    while spki_node.start - k >= tbs.start {
+      if (der[spki_node.start - k] as u64) == 0x30 {
+        spki_off = spki_node.start - k
+        break
+      }
+      k += 1
+    }
+  }
+  let spki_der = slice_bytes(der, spki_off, spki_node.end)
+
+  var san_dns: [str] = []
+  while idx < fields.len() {
+    if fields[idx].tag == 0xA3 {
+      let ext_seq = der_read(der, fields[idx].start, fields[idx].end)?
+      if ext_seq.tag == 0x30 {
+        let exts = der_children(der, ext_seq.start, ext_seq.end)?
+        for ext in exts {
+          if ext.tag == 0x30 {
+            let ekids = der_children(der, ext.start, ext.end)?
+            if ekids.len() >= 2 and ekids[0].tag == 0x06 {
+              let ext_oid = decode_oid(der, ekids[0].start, ekids[0].end)?
+              if ext_oid == "2.5.29.17" {
+                let val_node = ekids[ekids.len() - 1].clone()
+                if val_node.tag == 0x04 {
+                  let parsed_san = parse_san_extension(der, val_node.start, val_node.end)?
+                  for name in parsed_san {
+                    san_dns.push(name)
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    idx += 1
+  }
+
+  return X509Cert {
+    subject_cn: subject_cn,
+    san_dns: san_dns,
+    not_before: not_before,
+    not_after: not_after,
+    spki_oid: spki_oid,
+    spki_params_oid: spki_params_oid,
+    public_key: public_key,
+    spki_der: spki_der
+  }
+}
+
+fn ascii_lower(s: str) -> str {
+  var parts: [str] = []
+  for i in 0..s.byte_len() {
+    let b = s.byte_at(i) as i64
+    let lb = if b >= 65 and b <= 90 { b + 32 } else { b }
+    parts.push(sys.from_code(lb))
+  }
+  return parts.join("")
+}
+
+fn count_dots(s: str) -> i64 {
+  var c = 0
+  for i in 0..s.byte_len() {
+    if (s.byte_at(i) as i64) == 46 { c += 1 }
+  }
+  return c
+}
+
+fn find_first_dot(s: str) -> i64 {
+  for i in 0..s.byte_len() {
+    if (s.byte_at(i) as i64) == 46 { return i }
+  }
+  return -1
+}
+
+pub fn hostname_matches(pattern: str, hostname: str) -> bool {
+  let pat = ascii_lower(pattern)
+  let host = ascii_lower(hostname)
+  if pat == "" or host == "" { return false }
+  if pat == host { return true }
+  if pat.byte_len() >= 4 and pat.slice(0, 2) == "*." {
+    let rest = pat.slice(2, pat.byte_len())
+    if count_dots(rest) < 1 { return false }
+    let dot = find_first_dot(host)
+    if dot <= 0 { return false }
+    let host_rest = host.slice(dot + 1, host.byte_len())
+    return host_rest == rest
+  }
+  return false
+}
+
+pub fn cert_matches_hostname(cert: X509Cert, hostname: str) -> bool {
+  if not cert.san_dns.is_empty() {
+    for name in cert.san_dns {
+      if hostname_matches(name, hostname) { return true }
+    }
+    return false
+  }
+  if cert.subject_cn != "" {
+    return hostname_matches(cert.subject_cn, hostname)
+  }
+  return false
+}
+
+pub fn verify_cert(cert: X509Cert, hostname: str, now_unix: i64) -> bool {
+  if now_unix < cert.not_before or now_unix > cert.not_after {
+    return false
+  }
+  return cert_matches_hostname(cert, hostname)
+}
+
+pub fn verify_cert_or_fail(cert: X509Cert, hostname: str, now_unix: i64) fails TlsError {
+  if now_unix < cert.not_before or now_unix > cert.not_after {
+    fail .AuthFailed("certificate expired or not yet valid")
+  }
+  if not cert_matches_hostname(cert, hostname) {
+    fail .AuthFailed("certificate hostname mismatch for ${hostname}")
+  }
+}
+
+pub fn build_nonce(iv: [u8], seq: u64) -> [u8] fails TlsError {
+  if iv.len() != 12 { fail .Invalid("TLS 1.3 IV must be 12 bytes") }
+  var nonce = iv.clone()
+  var shift: u64 = 56
+  var i = 4
+  while i < 12 {
+    let sb = (seq >> shift) & 0xFF
+    nonce[i] = to_u8((nonce[i] as u64) ^ sb)
+    if shift == 0 { break }
+    shift -= 8
+    i += 1
+  }
+  return nonce
+}
+
+fn key_len_for_suite(cipher_suite: i64) -> i64 fails TlsError {
+  if cipher_suite == TLS_AES_128_GCM_SHA256 { return 16 }
+  if cipher_suite == TLS_CHACHA20_POLY1305_SHA256 { return 32 }
+  fail .Invalid("unsupported TLS 1.3 cipher suite")
+}
+
+pub fn make_traffic_keys(secret: [u8], cipher_suite: i64) -> TrafficKeys fails TlsError {
+  let klen = key_len_for_suite(cipher_suite)?
+  let key = hkdf_expand_label(secret, "key", [], klen)?
+  let iv = hkdf_expand_label(secret, "iv", [], 12)?
+  return TrafficKeys { key: key, iv: iv, seq: 0 }
+}
+
+pub fn compute_handshake_secrets(
+  shared_secret: [u8],
+  ch_sh_transcript_hash: [u8],
+  ch_sf_transcript_hash: [u8]
+) -> HandshakeSecrets fails TlsError {
+  let empty_hash = crypto.sha256_bytes([])
+  let zeros32 = zero_bytes(32)
+  let early_secret = hkdf_extract(zeros32, zeros32)
+  let derived_early = derive_secret(early_secret, "derived", empty_hash)?
+  let handshake_secret = hkdf_extract(derived_early, shared_secret)
+  let client_hs = derive_secret(handshake_secret, "c hs traffic", ch_sh_transcript_hash)?
+  let server_hs = derive_secret(handshake_secret, "s hs traffic", ch_sh_transcript_hash)?
+  let derived_hs = derive_secret(handshake_secret, "derived", empty_hash)?
+  let master_secret = hkdf_extract(derived_hs, zeros32)
+  let client_app = derive_secret(master_secret, "c ap traffic", ch_sf_transcript_hash)?
+  let server_app = derive_secret(master_secret, "s ap traffic", ch_sf_transcript_hash)?
+  return HandshakeSecrets {
+    early_secret: early_secret,
+    handshake_secret: handshake_secret,
+    master_secret: master_secret,
+    client_hs_secret: client_hs,
+    server_hs_secret: server_hs,
+    client_app_secret: client_app,
+    server_app_secret: server_app
+  }
+}
+
+pub fn finished_verify_data(traffic_secret: [u8], transcript_hash: [u8]) -> [u8] fails TlsError {
+  let fkey = hkdf_expand_label(traffic_secret, "finished", [], 32)?
+  return crypto.hmac_sha256_bytes(fkey, transcript_hash)
+}
+
+fn aead_encrypt(cipher_suite: i64, key: [u8], nonce: [u8], aad: [u8], pt: [u8]) -> [u8] fails TlsError {
+  if cipher_suite == TLS_AES_128_GCM_SHA256 {
+    return aes128_gcm_encrypt(key, nonce, aad, pt)?
+  }
+  if cipher_suite == TLS_CHACHA20_POLY1305_SHA256 {
+    return chacha20_poly1305_encrypt(key, nonce, aad, pt)?
+  }
+  fail .Invalid("unsupported cipher suite")
+}
+
+fn aead_decrypt(cipher_suite: i64, key: [u8], nonce: [u8], aad: [u8], ct: [u8]) -> [u8] fails TlsError {
+  if cipher_suite == TLS_AES_128_GCM_SHA256 {
+    return aes128_gcm_decrypt(key, nonce, aad, ct)?
+  }
+  if cipher_suite == TLS_CHACHA20_POLY1305_SHA256 {
+    return chacha20_poly1305_decrypt(key, nonce, aad, ct)?
+  }
+  fail .Invalid("unsupported cipher suite")
+}
+
+pub fn wrap_plaintext_record(content_type: u8, payload: [u8]) -> [u8] {
+  var rec: [u8] = [content_type, 3, 3]
+  rec = push_u16_be(rec, payload.len())
+  return concat_bytes(rec, payload)
+}
+
+pub fn encrypt_record(
+  cipher_suite: i64,
+  key: [u8],
+  iv: [u8],
+  seq: u64,
+  content_type: u8,
+  payload: [u8]
+) -> [u8] fails TlsError {
+  var inner = payload.clone()
+  inner.push(content_type)
+  let ct_len = inner.len() + 16
+  var aad: [u8] = [CT_APPLICATION_DATA, 3, 3]
+  aad = push_u16_be(aad, ct_len)
+  let nonce = build_nonce(iv, seq)?
+  let ct = aead_encrypt(cipher_suite, key, nonce, aad, inner)?
+  return concat_bytes(aad, ct)
+}
+
+pub fn decrypt_record(
+  cipher_suite: i64,
+  key: [u8],
+  iv: [u8],
+  seq: u64,
+  record: [u8]
+) -> DecryptedRecord fails TlsError {
+  if record.len() < 22 {
+    fail .Invalid("TLS ciphertext record too short")
+  }
+  if record[0] != CT_APPLICATION_DATA or record[1] != 3 or record[2] != 3 {
+    fail .Invalid("unexpected TLS ciphertext record header")
+  }
+  let rec_len = read_u16_be(record, 3)
+  if rec_len + 5 != record.len() {
+    fail .Invalid("TLS record length mismatch")
+  }
+  let aad = slice_bytes(record, 0, 5)
+  let ct = slice_bytes(record, 5, record.len())
+  let nonce = build_nonce(iv, seq)?
+  let inner = aead_decrypt(cipher_suite, key, nonce, aad, ct)?
+  var end = inner.len()
+  while end > 0 and inner[end - 1] == 0 {
+    end -= 1
+  }
+  if end == 0 {
+    fail .Invalid("TLS inner plaintext missing content type")
+  }
+  let ctype = inner[end - 1]
+  let payload = slice_bytes(inner, 0, end - 1)
+  return DecryptedRecord { content_type: ctype, payload: payload }
+}
+
+pub fn encode_handshake_msg(msg_type: u8, body: [u8]) -> [u8] {
+  var msg: [u8] = [msg_type]
+  msg = push_u24_be(msg, body.len())
+  return concat_bytes(msg, body)
+}
+
+pub fn build_client_hello(random32: [u8], session_id: [u8], x25519_pub: [u8], sni: str) -> [u8] fails TlsError {
+  if random32.len() != 32 or x25519_pub.len() != 32 {
+    fail .Invalid("ClientHello requires 32-byte random and 32-byte X25519 public key")
+  }
+  var body: [u8] = [3, 3]
+  body = concat_bytes(body, random32)
+  body.push(to_u8(u64.from(session_id.len()) ?? 0))
+  body = concat_bytes(body, session_id)
+  body = push_u16_be(body, 4)
+  body = push_u16_be(body, TLS_CHACHA20_POLY1305_SHA256)
+  body = push_u16_be(body, TLS_AES_128_GCM_SHA256)
+  body.push(1)
+  body.push(0)
+
+  var exts: [u8] = []
+  if sni != "" {
+    let host_bytes = str_bytes(sni)
+    let entry_len = 3 + host_bytes.len()
+    exts = push_u16_be(exts, 0x0000)
+    exts = push_u16_be(exts, entry_len + 2)
+    exts = push_u16_be(exts, entry_len)
+    exts.push(0)
+    exts = push_u16_be(exts, host_bytes.len())
+    exts = concat_bytes(exts, host_bytes)
+  }
+  exts = push_u16_be(exts, 0x000A)
+  exts = push_u16_be(exts, 4)
+  exts = push_u16_be(exts, 2)
+  exts = push_u16_be(exts, 0x001D)
+
+  exts = push_u16_be(exts, 0x000D)
+  exts = push_u16_be(exts, 10)
+  exts = push_u16_be(exts, 8)
+  exts = push_u16_be(exts, 0x0403)
+  exts = push_u16_be(exts, 0x0804)
+  exts = push_u16_be(exts, 0x0401)
+  exts = push_u16_be(exts, 0x0807)
+
+  exts = push_u16_be(exts, 0x002B)
+  exts = push_u16_be(exts, 3)
+  exts.push(2)
+  exts = push_u16_be(exts, 0x0304)
+
+  exts = push_u16_be(exts, 0x0033)
+  exts = push_u16_be(exts, 38)
+  exts = push_u16_be(exts, 36)
+  exts = push_u16_be(exts, 0x001D)
+  exts = push_u16_be(exts, 32)
+  exts = concat_bytes(exts, x25519_pub)
+
+  body = push_u16_be(body, exts.len())
+  body = concat_bytes(body, exts)
+  return encode_handshake_msg(HS_CLIENT_HELLO, body)
+}
+
+pub fn parse_client_hello(msg: [u8]) -> ClientHelloData fails TlsError {
+  if msg.len() < 42 or msg[0] != HS_CLIENT_HELLO {
+    fail .Invalid("invalid ClientHello")
+  }
+  let body_len = read_u24_be(msg, 1)
+  if body_len + 4 != msg.len() {
+    fail .Invalid("ClientHello length mismatch")
+  }
+  var off = 6
+  let random = slice_bytes(msg, off, off + 32)
+  off += 32
+  let sid_len = msg[off] as i64
+  off += 1
+  if off + sid_len + 2 > msg.len() { fail .Invalid("truncated ClientHello session_id") }
+  let session_id = slice_bytes(msg, off, off + sid_len)
+  off += sid_len
+  let cs_len = read_u16_be(msg, off)
+  off += 2
+  if off + cs_len + 1 > msg.len() or cs_len % 2 != 0 {
+    fail .Invalid("invalid ClientHello cipher suites")
+  }
+  var suites: [i64] = []
+  var ci = 0
+  while ci < cs_len {
+    suites.push(read_u16_be(msg, off + ci))
+    ci += 2
+  }
+  off += cs_len
+  let comp_len = msg[off] as i64
+  off += 1 + comp_len
+  if off + 2 > msg.len() { fail .Invalid("ClientHello missing extensions") }
+  let ext_total = read_u16_be(msg, off)
+  off += 2
+  let ext_end = off + ext_total
+  if ext_end > msg.len() { fail .Invalid("truncated ClientHello extensions") }
+
+  var sni = ""
+  var ks_group = 0
+  var ks_pub: [u8] = []
+  var supports_tls13 = false
+
+  while off + 4 <= ext_end {
+    let etype = read_u16_be(msg, off)
+    let elen = read_u16_be(msg, off + 2)
+    off += 4
+    if off + elen > ext_end { fail .Invalid("truncated ClientHello extension") }
+    if etype == 0x0000 and elen >= 5 {
+      let list_len = read_u16_be(msg, off)
+      if 2 + list_len <= elen and msg[off + 2] == 0 {
+        let name_len = read_u16_be(msg, off + 3)
+        if 5 + name_len <= elen {
+          sni = bytes_to_ascii(slice_bytes(msg, off + 5, off + 5 + name_len))
+        }
+      }
+    } else if etype == 0x002B and elen >= 3 {
+      let vlen = msg[off] as i64
+      var vi = 1
+      while vi + 1 <= vlen and vi + 2 <= elen {
+        if read_u16_be(msg, off + vi) == 0x0304 {
+          supports_tls13 = true
+        }
+        vi += 2
+      }
+    } else if etype == 0x0033 and elen >= 2 {
+      let shares_len = read_u16_be(msg, off)
+      var si = 2
+      while si + 4 <= 2 + shares_len and si + 4 <= elen {
+        let grp = read_u16_be(msg, off + si)
+        let klen = read_u16_be(msg, off + si + 2)
+        si += 4
+        if si + klen <= elen and grp == 0x001D and klen == 32 {
+          ks_group = grp
+          ks_pub = slice_bytes(msg, off + si, off + si + klen)
+        }
+        si += klen
+      }
+    }
+    off += elen
+  }
+  if not supports_tls13 {
+    fail .Invalid("ClientHello does not support TLS 1.3")
+  }
+  return ClientHelloData {
+    random: random,
+    session_id: session_id,
+    cipher_suites: suites,
+    sni: sni,
+    key_share_group: ks_group,
+    key_share: ks_pub
+  }
+}
+
+pub fn build_server_hello(random32: [u8], session_id: [u8], cipher_suite: i64, x25519_pub: [u8]) -> [u8] fails TlsError {
+  if random32.len() != 32 or x25519_pub.len() != 32 {
+    fail .Invalid("ServerHello requires 32-byte random and 32-byte X25519 public key")
+  }
+  var body: [u8] = [3, 3]
+  body = concat_bytes(body, random32)
+  body.push(to_u8(u64.from(session_id.len()) ?? 0))
+  body = concat_bytes(body, session_id)
+  body = push_u16_be(body, cipher_suite)
+  body.push(0)
+
+  var exts: [u8] = []
+  exts = push_u16_be(exts, 0x002B)
+  exts = push_u16_be(exts, 2)
+  exts = push_u16_be(exts, 0x0304)
+
+  exts = push_u16_be(exts, 0x0033)
+  exts = push_u16_be(exts, 36)
+  exts = push_u16_be(exts, 0x001D)
+  exts = push_u16_be(exts, 32)
+  exts = concat_bytes(exts, x25519_pub)
+
+  body = push_u16_be(body, exts.len())
+  body = concat_bytes(body, exts)
+  return encode_handshake_msg(HS_SERVER_HELLO, body)
+}
+
+pub fn parse_server_hello(msg: [u8]) -> ServerHelloData fails TlsError {
+  if msg.len() < 42 or msg[0] != HS_SERVER_HELLO {
+    fail .Invalid("invalid ServerHello")
+  }
+  let body_len = read_u24_be(msg, 1)
+  if body_len + 4 != msg.len() {
+    fail .Invalid("ServerHello length mismatch")
+  }
+  var off = 6
+  let random = slice_bytes(msg, off, off + 32)
+  off += 32
+  let sid_len = msg[off] as i64
+  off += 1
+  if off + sid_len + 3 > msg.len() { fail .Invalid("truncated ServerHello") }
+  let session_id = slice_bytes(msg, off, off + sid_len)
+  off += sid_len
+  let cipher_suite = read_u16_be(msg, off)
+  off += 3
+  if off + 2 > msg.len() { fail .Invalid("ServerHello missing extensions") }
+  let ext_total = read_u16_be(msg, off)
+  off += 2
+  let ext_end = off + ext_total
+  if ext_end > msg.len() { fail .Invalid("truncated ServerHello extensions") }
+
+  var is_tls13 = false
+  var ks_group = 0
+  var ks_pub: [u8] = []
+  while off + 4 <= ext_end {
+    let etype = read_u16_be(msg, off)
+    let elen = read_u16_be(msg, off + 2)
+    off += 4
+    if off + elen > ext_end { fail .Invalid("truncated ServerHello extension") }
+    if etype == 0x002B and elen == 2 {
+      if read_u16_be(msg, off) == 0x0304 {
+        is_tls13 = true
+      }
+    } else if etype == 0x0033 and elen >= 4 {
+      let grp = read_u16_be(msg, off)
+      let klen = read_u16_be(msg, off + 2)
+      if 4 + klen <= elen and grp == 0x001D and klen == 32 {
+        ks_group = grp
+        ks_pub = slice_bytes(msg, off + 4, off + 4 + klen)
+      }
+    }
+    off += elen
+  }
+  if not is_tls13 or ks_pub.len() != 32 {
+    fail .Invalid("ServerHello missing TLS 1.3 version or X25519 key_share")
+  }
+  return ServerHelloData {
+    random: random,
+    session_id: session_id,
+    cipher_suite: cipher_suite,
+    key_share_group: ks_group,
+    key_share: ks_pub
+  }
+}
+
+pub fn build_encrypted_extensions() -> [u8] {
+  return encode_handshake_msg(HS_ENCRYPTED_EXTENSIONS, [0, 0])
+}
+
+pub fn build_certificate_msg(cert_der: [u8]) -> [u8] {
+  var entry: [u8] = []
+  entry = push_u24_be(entry, cert_der.len())
+  entry = concat_bytes(entry, cert_der)
+  entry = push_u16_be(entry, 0)
+  var body: [u8] = [0]
+  body = push_u24_be(body, entry.len())
+  body = concat_bytes(body, entry)
+  return encode_handshake_msg(HS_CERTIFICATE, body)
+}
+
+pub fn parse_certificate_msg(msg: [u8]) -> [[u8]] fails TlsError {
+  if msg.len() < 8 or msg[0] != HS_CERTIFICATE {
+    fail .Invalid("invalid Certificate message")
+  }
+  let body_len = read_u24_be(msg, 1)
+  if body_len + 4 != msg.len() {
+    fail .Invalid("Certificate message length mismatch")
+  }
+  let ctx_len = msg[4] as i64
+  var off = 5 + ctx_len
+  if off + 3 > msg.len() { fail .Invalid("truncated Certificate list") }
+  let list_len = read_u24_be(msg, off)
+  off += 3
+  let list_end = off + list_len
+  if list_end > msg.len() { fail .Invalid("Certificate list exceeds message") }
+  var certs: [[u8]] = []
+  while off + 3 <= list_end {
+    let clen = read_u24_be(msg, off)
+    off += 3
+    if off + clen + 2 > list_end { fail .Invalid("truncated Certificate entry") }
+    certs.push(slice_bytes(msg, off, off + clen))
+    off += clen
+    let ext_len = read_u16_be(msg, off)
+    off += 2 + ext_len
+  }
+  return certs
+}
+
+pub fn build_finished_msg(verify_data: [u8]) -> [u8] {
+  return encode_handshake_msg(HS_FINISHED, verify_data)
+}
+
+pub fn connect(host: str, port: i64) -> TlsConn fails TlsError {
+  let raw = net.connect(host, port) catch e {
+    fail .Io("${e}")
+  }
+  var conn = TlsConn {
+    conn: raw,
+    cipher_suite: TLS_CHACHA20_POLY1305_SHA256,
+    server_cert: .None,
+    client_write: TrafficKeys { key: [], iv: [], seq: 0 },
+    client_read: TrafficKeys { key: [], iv: [], seq: 0 },
+    rx_buf: [],
+    app_buf: [],
+    closed: false
+  }
+  conn.client_handshake(host) catch e {
+    conn.close()
+    fail e
+  }
+  return conn
+}
+
+pub fn from_conn(conn: net.Conn) -> TlsConn {
+  return TlsConn {
+    conn: conn.clone(),
+    cipher_suite: TLS_CHACHA20_POLY1305_SHA256,
+    server_cert: .None,
+    client_write: TrafficKeys { key: [], iv: [], seq: 0 },
+    client_read: TrafficKeys { key: [], iv: [], seq: 0 },
+    rx_buf: [],
+    app_buf: [],
+    closed: false
+  }
+}
+
+impl TlsConn {
+  fn read_more(mut self) fails TlsError {
+    let chunk = self.conn.receive_bytes(4096) catch e {
+      fail .Io("${e}")
+    }
+    if chunk.is_empty() {
+      fail .Io("unexpected EOF on TLS stream")
+    }
+    self.rx_buf = concat_bytes(self.rx_buf, chunk)
+  }
+
+  fn read_raw_record(mut self) -> [u8] fails TlsError {
+    while self.rx_buf.len() < 5 {
+      self.read_more()?
+    }
+    let rec_len = read_u16_be(self.rx_buf, 3)
+    if rec_len > 18432 {
+      fail .Invalid("TLS record too large")
+    }
+    let total = 5 + rec_len
+    while self.rx_buf.len() < total {
+      self.read_more()?
+    }
+    let rec = slice_bytes(self.rx_buf, 0, total)
+    self.rx_buf = slice_bytes(self.rx_buf, total, self.rx_buf.len())
+    return rec
+  }
+
+  fn write_raw(self, data: [u8]) fails TlsError {
+    self.conn.send_bytes(data) catch e {
+      fail .Io("${e}")
+    }
+  }
+
+  pub fn client_handshake(mut self, sni: str) fails TlsError {
+    let ch_rand = random_bytes(32)?
+    let sid = random_bytes(32)?
+    let priv_key = random_bytes(32)?
+    let pub_key = x25519_public(priv_key)?
+    let ch_msg = build_client_hello(ch_rand, sid, pub_key, sni)?
+    self.write_raw(wrap_plaintext_record(CT_HANDSHAKE, ch_msg))?
+
+    var sh_msg: [u8] = []
+    while true {
+      let rec = self.read_raw_record()?
+      if rec[0] == CT_CHANGE_CIPHER_SPEC {
+        continue
+      }
+      if rec[0] == CT_ALERT {
+        fail .Alert("server sent TLS alert during handshake")
+      }
+      if rec[0] != CT_HANDSHAKE {
+        fail .Invalid("expected ServerHello handshake record")
+      }
+      sh_msg = slice_bytes(rec, 5, rec.len())
+      break
+    }
+    let sh = parse_server_hello(sh_msg)?
+    self.cipher_suite = sh.cipher_suite
+    let shared = x25519(priv_key, sh.key_share)?
+
+    var transcript = concat_bytes(ch_msg, sh_msg)
+    let ch_sh_hash = crypto.sha256_bytes(transcript)
+    let empty_hash = crypto.sha256_bytes([])
+    let zeros32 = zero_bytes(32)
+    let early = hkdf_extract(zeros32, zeros32)
+    let d_early = derive_secret(early, "derived", empty_hash)?
+    let hs_secret = hkdf_extract(d_early, shared)
+    let c_hs_secret = derive_secret(hs_secret, "c hs traffic", ch_sh_hash)?
+    let s_hs_secret = derive_secret(hs_secret, "s hs traffic", ch_sh_hash)?
+
+    var c_hs_keys = make_traffic_keys(c_hs_secret, self.cipher_suite)?
+    var s_hs_keys = make_traffic_keys(s_hs_secret, self.cipher_suite)?
+
+    var hs_buf: [u8] = []
+    var got_server_finished = false
+    while not got_server_finished {
+      let rec = self.read_raw_record()?
+      if rec[0] == CT_CHANGE_CIPHER_SPEC {
+        continue
+      }
+      let dec = decrypt_record(self.cipher_suite, s_hs_keys.key, s_hs_keys.iv, s_hs_keys.seq, rec)?
+      s_hs_keys.seq += 1
+      if dec.content_type == CT_ALERT {
+        fail .Alert("server sent encrypted TLS alert")
+      }
+      if dec.content_type != CT_HANDSHAKE {
+        continue
+      }
+      hs_buf = concat_bytes(hs_buf, dec.payload)
+      while hs_buf.len() >= 4 {
+        let mlen = read_u24_be(hs_buf, 1)
+        if hs_buf.len() < 4 + mlen {
+          break
+        }
+        let mtype = hs_buf[0]
+        let raw = slice_bytes(hs_buf, 0, 4 + mlen)
+        let body = slice_bytes(hs_buf, 4, 4 + mlen)
+        hs_buf = slice_bytes(hs_buf, 4 + mlen, hs_buf.len())
+        if mtype == HS_CERTIFICATE {
+          let certs = parse_certificate_msg(raw)?
+          if certs.is_empty() { fail .AuthFailed("server sent empty certificate chain") }
+          let cert = parse_x509(certs[0])?
+          let now_unix = time.now_ms() / 1000
+          verify_cert_or_fail(cert, sni, now_unix)?
+          self.server_cert = cert
+          transcript = concat_bytes(transcript, raw)
+        } else if mtype == HS_FINISHED {
+          let th = crypto.sha256_bytes(transcript)
+          let expected_sf = finished_verify_data(s_hs_secret, th)?
+          if not ct_eq_bytes(body, expected_sf) {
+            fail .AuthFailed("server Finished verification failed")
+          }
+          transcript = concat_bytes(transcript, raw)
+          got_server_finished = true
+          break
+        } else {
+          transcript = concat_bytes(transcript, raw)
+        }
+      }
+    }
+
+    let ch_sf_hash = crypto.sha256_bytes(transcript)
+    let d_hs = derive_secret(hs_secret, "derived", empty_hash)?
+    let master = hkdf_extract(d_hs, zeros32)
+    let c_app_secret = derive_secret(master, "c ap traffic", ch_sf_hash)?
+    let s_app_secret = derive_secret(master, "s ap traffic", ch_sf_hash)?
+
+    let cf_verify = finished_verify_data(c_hs_secret, ch_sf_hash)?
+    let cf_msg = build_finished_msg(cf_verify)
+    let cf_rec = encrypt_record(self.cipher_suite, c_hs_keys.key, c_hs_keys.iv, c_hs_keys.seq, CT_HANDSHAKE, cf_msg)?
+    c_hs_keys.seq += 1
+    self.write_raw(cf_rec)?
+
+    self.client_write = make_traffic_keys(c_app_secret, self.cipher_suite)?
+    self.client_read = make_traffic_keys(s_app_secret, self.cipher_suite)?
+  }
+
+  pub fn server_handshake(mut self, cert_der: [u8], cipher_suite: i64) fails TlsError {
+    self.cipher_suite = cipher_suite
+    let ch_rec = self.read_raw_record()?
+    if ch_rec[0] != CT_HANDSHAKE {
+      fail .Invalid("expected ClientHello handshake record")
+    }
+    let ch_msg = slice_bytes(ch_rec, 5, ch_rec.len())
+    let ch = parse_client_hello(ch_msg)?
+    if ch.key_share.len() != 32 {
+      fail .Invalid("ClientHello missing X25519 key_share")
+    }
+    let sh_rand = random_bytes(32)?
+    let priv_key = random_bytes(32)?
+    let pub_key = x25519_public(priv_key)?
+    let sh_msg = build_server_hello(sh_rand, ch.session_id, cipher_suite, pub_key)?
+    self.write_raw(wrap_plaintext_record(CT_HANDSHAKE, sh_msg))?
+
+    let shared = x25519(priv_key, ch.key_share)?
+    var transcript = concat_bytes(ch_msg, sh_msg)
+    let ch_sh_hash = crypto.sha256_bytes(transcript)
+    let empty_hash = crypto.sha256_bytes([])
+    let zeros32 = zero_bytes(32)
+    let early = hkdf_extract(zeros32, zeros32)
+    let d_early = derive_secret(early, "derived", empty_hash)?
+    let hs_secret = hkdf_extract(d_early, shared)
+    let c_hs_secret = derive_secret(hs_secret, "c hs traffic", ch_sh_hash)?
+    let s_hs_secret = derive_secret(hs_secret, "s hs traffic", ch_sh_hash)?
+
+    var c_hs_keys = make_traffic_keys(c_hs_secret, cipher_suite)?
+    var s_hs_keys = make_traffic_keys(s_hs_secret, cipher_suite)?
+
+    let ee_msg = build_encrypted_extensions()
+    let cert_msg = build_certificate_msg(cert_der)
+    transcript = concat_bytes(transcript, ee_msg)
+    transcript = concat_bytes(transcript, cert_msg)
+
+    let sf_verify = finished_verify_data(s_hs_secret, crypto.sha256_bytes(transcript))?
+    let sf_msg = build_finished_msg(sf_verify)
+    transcript = concat_bytes(transcript, sf_msg)
+
+    let ee_rec = encrypt_record(cipher_suite, s_hs_keys.key, s_hs_keys.iv, s_hs_keys.seq, CT_HANDSHAKE, ee_msg)?
+    s_hs_keys.seq += 1
+    let cert_rec = encrypt_record(cipher_suite, s_hs_keys.key, s_hs_keys.iv, s_hs_keys.seq, CT_HANDSHAKE, cert_msg)?
+    s_hs_keys.seq += 1
+    let sf_rec = encrypt_record(cipher_suite, s_hs_keys.key, s_hs_keys.iv, s_hs_keys.seq, CT_HANDSHAKE, sf_msg)?
+    s_hs_keys.seq += 1
+    self.write_raw(ee_rec)?
+    self.write_raw(cert_rec)?
+    self.write_raw(sf_rec)?
+
+    let ch_sf_hash = crypto.sha256_bytes(transcript)
+    let d_hs = derive_secret(hs_secret, "derived", empty_hash)?
+    let master = hkdf_extract(d_hs, zeros32)
+    let c_app_secret = derive_secret(master, "c ap traffic", ch_sf_hash)?
+    let s_app_secret = derive_secret(master, "s ap traffic", ch_sf_hash)?
+
+    let cf_rec = self.read_raw_record()?
+    let cf_dec = decrypt_record(cipher_suite, c_hs_keys.key, c_hs_keys.iv, c_hs_keys.seq, cf_rec)?
+    c_hs_keys.seq += 1
+    if cf_dec.content_type != CT_HANDSHAKE or cf_dec.payload.len() < 4 or cf_dec.payload[0] != HS_FINISHED {
+      fail .Invalid("expected client Finished message")
+    }
+    let cf_body = slice_bytes(cf_dec.payload, 4, cf_dec.payload.len())
+    let expected_cf = finished_verify_data(c_hs_secret, ch_sf_hash)?
+    if not ct_eq_bytes(cf_body, expected_cf) {
+      fail .AuthFailed("client Finished verification failed")
+    }
+
+    self.client_write = make_traffic_keys(s_app_secret, cipher_suite)?
+    self.client_read = make_traffic_keys(c_app_secret, cipher_suite)?
+  }
+
+  pub fn send(mut self, data: [u8]) fails TlsError {
+    if self.closed { fail .Io("TLS connection is closed") }
+    var off = 0
+    while off < data.len() {
+      var end = off + 16384
+      if end > data.len() { end = data.len() }
+      let chunk = slice_bytes(data, off, end)
+      let rec = encrypt_record(
+        self.cipher_suite,
+        self.client_write.key,
+        self.client_write.iv,
+        self.client_write.seq,
+        CT_APPLICATION_DATA,
+        chunk
+      )?
+      self.client_write.seq += 1
+      self.write_raw(rec)?
+      off = end
+    }
+  }
+
+  pub fn send_str(mut self, text: str) fails TlsError {
+    self.send(str_bytes(text))?
+  }
+
+  pub fn recv(mut self, max: i64) -> [u8] fails TlsError {
+    if max <= 0 { return [] }
+    while self.app_buf.is_empty() {
+      if self.closed { return [] }
+      let rec = self.read_raw_record()?
+      if rec[0] == CT_ALERT {
+        self.closed = true
+        return []
+      }
+      let dec = decrypt_record(
+        self.cipher_suite,
+        self.client_read.key,
+        self.client_read.iv,
+        self.client_read.seq,
+        rec
+      )?
+      self.client_read.seq += 1
+      if dec.content_type == CT_APPLICATION_DATA {
+        self.app_buf = concat_bytes(self.app_buf, dec.payload)
+      } else if dec.content_type == CT_ALERT {
+        self.closed = true
+        return []
+      }
+    }
+    var nread = max
+    if nread > self.app_buf.len() { nread = self.app_buf.len() }
+    let out = slice_bytes(self.app_buf, 0, nread)
+    self.app_buf = slice_bytes(self.app_buf, nread, self.app_buf.len())
+    return out
+  }
+
+  pub fn close(mut self) {
+    if not self.closed {
+      let alert = encrypt_record(
+        self.cipher_suite,
+        self.client_write.key,
+        self.client_write.iv,
+        self.client_write.seq,
+        CT_ALERT,
+        [1, 0]
+      ) catch _e {
+        self.closed = true
+        self.conn.close()
+        return
+      }
+      self.client_write.seq += 1
+      self.conn.send_bytes(alert) catch _e {
+      }
+      self.closed = true
+    }
+    self.conn.close()
+  }
+}

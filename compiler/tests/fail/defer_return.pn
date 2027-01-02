@@ -1,0 +1,8 @@
+fn f() -> i64 {
+  defer { return 2 }
+  return 1
+}
+
+fn main() {
+  print("${f()}")
+}

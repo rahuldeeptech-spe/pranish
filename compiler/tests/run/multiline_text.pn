@@ -1,0 +1,49 @@
+fn greet(who: str) -> str {
+  return """
+    Hello, ${who}!
+    "Welcome" to ${"Pranish"}.
+    """
+}
+
+fn main() {
+  let a = """
+    line 1
+      indented
+    line 3
+    """
+  print(a)
+
+  let b = """
+    first
+
+    third
+    """
+  print(b)
+
+  let empty = """
+    """
+  print(empty.byte_len(), empty == "")
+
+  let esc = """
+    tab:\there
+    quote:\" slash:\\ dollar:\$
+    """
+  print(esc)
+
+  print("""
+    inline
+    """)
+
+  let trimmed = """
+    trimmed
+    """.trim()
+  print(trimmed)
+
+  let zero = """
+at col 0
+  indented
+"""
+  print(zero)
+
+  print(greet("Asha"))
+}

@@ -1,0 +1,9 @@
+enum Err { Bad }
+
+fn f() {
+  fail Err.Bad
+}
+
+fn main() {
+  f()
+}

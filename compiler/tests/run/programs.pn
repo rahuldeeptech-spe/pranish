@@ -1,0 +1,21 @@
+import std.env
+import std.process
+import std.time
+
+fn main() fails {
+  let a = process.run(["sh", "-c", "cat; echo problem >&2; exit 3"], "hello")?
+  print(a.code, a.out, a.err.trim())
+  let b = process.run(["echo", "a; b $HOME `id`"], "")?
+  print(b.out.trim())
+  let big = "x".repeat(300000)
+  print(process.run(["cat"], big)?.out.len())
+  let c = process.run(["/no/such/program"], "") catch e {
+    print(e)
+    print(env.get("PRANISH_SURELY_NOT_SET"))
+    let start = time.now_ms()
+    time.sleep_ms(20)
+    print(time.now_ms() - start >= 20)
+    return
+  }
+  print(c)
+}

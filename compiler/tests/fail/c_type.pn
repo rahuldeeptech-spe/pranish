@@ -1,0 +1,8 @@
+struct Point { x: i64 }
+
+extern "C" {
+  header "stdio.h"
+  fn puts(p: Point) -> i32
+}
+
+fn main() {}

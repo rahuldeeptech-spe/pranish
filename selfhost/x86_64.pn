@@ -1,0 +1,2908 @@
+import ir
+import words
+import lexer
+import parser
+
+pub const RAX: i64 = 0
+pub const RCX: i64 = 1
+pub const RDX: i64 = 2
+pub const RBX: i64 = 3
+pub const RSP: i64 = 4
+pub const RBP: i64 = 5
+pub const RSI: i64 = 6
+pub const RDI: i64 = 7
+pub const R8: i64 = 8
+pub const R9: i64 = 9
+pub const R10: i64 = 10
+pub const R11: i64 = 11
+pub const R12: i64 = 12
+pub const R13: i64 = 13
+pub const R14: i64 = 14
+pub const R15: i64 = 15
+
+pub const CC_E: i64 = 4
+pub const CC_NE: i64 = 5
+pub const CC_L: i64 = 12
+pub const CC_GE: i64 = 13
+pub const CC_LE: i64 = 14
+pub const CC_G: i64 = 15
+
+fn push_u8(mut out: [u8], v: i64) {
+  out.push(u8.from(v & 255) ?? 0)
+}
+
+fn push_u16_le(mut out: [u8], v: i64) {
+  push_u8(mut out, v & 255)
+  push_u8(mut out, (v >> 8) & 255)
+}
+
+fn push_u32_le(mut out: [u8], v: i64) {
+  push_u8(mut out, v & 255)
+  push_u8(mut out, (v >> 8) & 255)
+  push_u8(mut out, (v >> 16) & 255)
+  push_u8(mut out, (v >> 24) & 255)
+}
+
+fn push_u64_le(mut out: [u8], v: i64) {
+  push_u32_le(mut out, v & 0xFFFFFFFF)
+  push_u32_le(mut out, (v >> 32) & 0xFFFFFFFF)
+}
+
+fn patch_u32_le(mut out: [u8], off: i64, v: i64) {
+  out[off] = u8.from(v & 255) ?? 0
+  out[off + 1] = u8.from((v >> 8) & 255) ?? 0
+  out[off + 2] = u8.from((v >> 16) & 255) ?? 0
+  out[off + 3] = u8.from((v >> 24) & 255) ?? 0
+}
+
+fn rex_w(reg: i64, rm: i64) -> i64 {
+  return 0x48 | (((reg >> 3) & 1) << 2) | ((rm >> 3) & 1)
+}
+
+fn modrm(mod_bits: i64, reg: i64, rm: i64) -> i64 {
+  return ((mod_bits & 3) << 6) | ((reg & 7) << 3) | (rm & 7)
+}
+
+pub fn enc_push(r: i64) -> [u8] {
+  var out: [u8] = []
+  if r >= 8 { push_u8(mut out, 0x41) }
+  push_u8(mut out, 0x50 + (r & 7))
+  return out
+}
+
+pub fn enc_pop(r: i64) -> [u8] {
+  var out: [u8] = []
+  if r >= 8 { push_u8(mut out, 0x41) }
+  push_u8(mut out, 0x58 + (r & 7))
+  return out
+}
+
+pub fn enc_mov_rr(dst: i64, src: i64) -> [u8] {
+  var out: [u8] = []
+  push_u8(mut out, rex_w(src, dst))
+  push_u8(mut out, 0x89)
+  push_u8(mut out, modrm(3, src, dst))
+  return out
+}
+
+pub fn enc_mov_ri64(dst: i64, imm: i64) -> [u8] {
+  var out: [u8] = []
+  push_u8(mut out, 0x48 | ((dst >> 3) & 1))
+  push_u8(mut out, 0xB8 + (dst & 7))
+  push_u64_le(mut out, imm)
+  return out
+}
+
+pub fn enc_mov_ri32(dst: i64, imm: i64) -> [u8] {
+  var out: [u8] = []
+  push_u8(mut out, rex_w(0, dst))
+  push_u8(mut out, 0xC7)
+  push_u8(mut out, modrm(3, 0, dst))
+  push_u32_le(mut out, imm)
+  return out
+}
+
+pub fn enc_add_rr(dst: i64, src: i64) -> [u8] {
+  var out: [u8] = []
+  push_u8(mut out, rex_w(src, dst))
+  push_u8(mut out, 0x01)
+  push_u8(mut out, modrm(3, src, dst))
+  return out
+}
+
+pub fn enc_add_ri32(dst: i64, imm: i64) -> [u8] {
+  var out: [u8] = []
+  push_u8(mut out, rex_w(0, dst))
+  push_u8(mut out, 0x81)
+  push_u8(mut out, modrm(3, 0, dst))
+  push_u32_le(mut out, imm)
+  return out
+}
+
+pub fn enc_sub_rr(dst: i64, src: i64) -> [u8] {
+  var out: [u8] = []
+  push_u8(mut out, rex_w(src, dst))
+  push_u8(mut out, 0x29)
+  push_u8(mut out, modrm(3, src, dst))
+  return out
+}
+
+pub fn enc_sub_ri32(dst: i64, imm: i64) -> [u8] {
+  var out: [u8] = []
+  push_u8(mut out, rex_w(0, dst))
+  push_u8(mut out, 0x81)
+  push_u8(mut out, modrm(3, 5, dst))
+  push_u32_le(mut out, imm)
+  return out
+}
+
+pub fn enc_imul_rr(dst: i64, src: i64) -> [u8] {
+  var out: [u8] = []
+  push_u8(mut out, rex_w(dst, src))
+  push_u8(mut out, 0x0F)
+  push_u8(mut out, 0xAF)
+  push_u8(mut out, modrm(3, dst, src))
+  return out
+}
+
+pub fn enc_cqo() -> [u8] {
+  return [0x48, 0x99]
+}
+
+pub fn enc_idiv_r(src: i64) -> [u8] {
+  var out: [u8] = []
+  push_u8(mut out, rex_w(0, src))
+  push_u8(mut out, 0xF7)
+  push_u8(mut out, modrm(3, 7, src))
+  return out
+}
+
+pub fn enc_cmp_rr(a: i64, b: i64) -> [u8] {
+  var out: [u8] = []
+  push_u8(mut out, rex_w(b, a))
+  push_u8(mut out, 0x39)
+  push_u8(mut out, modrm(3, b, a))
+  return out
+}
+
+pub fn enc_cmp_ri32(a: i64, imm: i64) -> [u8] {
+  var out: [u8] = []
+  push_u8(mut out, rex_w(0, a))
+  push_u8(mut out, 0x81)
+  push_u8(mut out, modrm(3, 7, a))
+  push_u32_le(mut out, imm)
+  return out
+}
+
+pub fn enc_setcc(cc: i64, dst: i64) -> [u8] {
+  var out: [u8] = []
+  if dst >= 4 {
+    push_u8(mut out, 0x40 | ((dst >> 3) & 1))
+  }
+  push_u8(mut out, 0x0F)
+  push_u8(mut out, 0x90 | (cc & 15))
+  push_u8(mut out, modrm(3, 0, dst))
+  push_u8(mut out, rex_w(dst, dst))
+  push_u8(mut out, 0x0F)
+  push_u8(mut out, 0xB6)
+  push_u8(mut out, modrm(3, dst, dst))
+  return out
+}
+
+pub fn enc_mov_load_mem(dst: i64, base: i64, disp32: i64) -> [u8] {
+  var out: [u8] = []
+  push_u8(mut out, rex_w(dst, base))
+  push_u8(mut out, 0x8B)
+  push_u8(mut out, modrm(2, dst, base))
+  if (base & 7) == 4 {
+    push_u8(mut out, 0x24)
+  }
+  push_u32_le(mut out, disp32)
+  return out
+}
+
+pub fn enc_mov_store_mem(base: i64, disp32: i64, src: i64) -> [u8] {
+  var out: [u8] = []
+  push_u8(mut out, rex_w(src, base))
+  push_u8(mut out, 0x89)
+  push_u8(mut out, modrm(2, src, base))
+  if (base & 7) == 4 {
+    push_u8(mut out, 0x24)
+  }
+  push_u32_le(mut out, disp32)
+  return out
+}
+
+pub fn enc_lea_rip(dst: i64, rel32: i64) -> [u8] {
+  var out: [u8] = []
+  push_u8(mut out, rex_w(dst, 0))
+  push_u8(mut out, 0x8D)
+  push_u8(mut out, modrm(0, dst, 5))
+  push_u32_le(mut out, rel32)
+  return out
+}
+
+pub fn enc_jmp(rel32: i64) -> [u8] {
+  var out: [u8] = []
+  push_u8(mut out, 0xE9)
+  push_u32_le(mut out, rel32)
+  return out
+}
+
+pub fn enc_jcc(cc: i64, rel32: i64) -> [u8] {
+  var out: [u8] = []
+  push_u8(mut out, 0x0F)
+  push_u8(mut out, 0x80 | (cc & 15))
+  push_u32_le(mut out, rel32)
+  return out
+}
+
+pub fn enc_call(rel32: i64) -> [u8] {
+  var out: [u8] = []
+  push_u8(mut out, 0xE8)
+  push_u32_le(mut out, rel32)
+  return out
+}
+
+pub fn enc_ret() -> [u8] {
+  return [0xC3]
+}
+
+pub fn enc_syscall() -> [u8] {
+  return [0x0F, 0x05]
+}
+
+fn rex_bits(w: i64, reg: i64, idx: i64, base: i64) -> i64 {
+  return 0x40 | (w << 3) | (((reg >> 3) & 1) << 2) | (((idx >> 3) & 1) << 1) | ((base >> 3) & 1)
+}
+
+fn enc_alu_rr(opcode: i64, dst: i64, src: i64) -> [u8] {
+  var out: [u8] = []
+  push_u8(mut out, rex_w(src, dst))
+  push_u8(mut out, opcode)
+  push_u8(mut out, modrm(3, src, dst))
+  return out
+}
+
+pub fn enc_and_rr(dst: i64, src: i64) -> [u8] {
+  return enc_alu_rr(0x21, dst, src)
+}
+
+pub fn enc_or_rr(dst: i64, src: i64) -> [u8] {
+  return enc_alu_rr(0x09, dst, src)
+}
+
+pub fn enc_xor_rr(dst: i64, src: i64) -> [u8] {
+  return enc_alu_rr(0x31, dst, src)
+}
+
+pub fn enc_test_rr(a: i64, b: i64) -> [u8] {
+  return enc_alu_rr(0x85, a, b)
+}
+
+fn enc_shift_cl(ext: i64, dst: i64) -> [u8] {
+  var out: [u8] = []
+  push_u8(mut out, rex_w(0, dst))
+  push_u8(mut out, 0xD3)
+  push_u8(mut out, modrm(3, ext, dst))
+  return out
+}
+
+pub fn enc_shl_cl(dst: i64) -> [u8] {
+  return enc_shift_cl(4, dst)
+}
+
+pub fn enc_sar_cl(dst: i64) -> [u8] {
+  return enc_shift_cl(7, dst)
+}
+
+pub fn enc_shl_ri8(dst: i64, imm8: i64) -> [u8] {
+  var out: [u8] = []
+  push_u8(mut out, rex_w(0, dst))
+  push_u8(mut out, 0xC1)
+  push_u8(mut out, modrm(3, 4, dst))
+  push_u8(mut out, imm8 & 63)
+  return out
+}
+
+pub fn enc_and_ri8(dst: i64, imm8: i64) -> [u8] {
+  var out: [u8] = []
+  push_u8(mut out, rex_w(0, dst))
+  push_u8(mut out, 0x83)
+  push_u8(mut out, modrm(3, 4, dst))
+  push_u8(mut out, imm8 & 255)
+  return out
+}
+
+pub fn enc_mov_ri32_zx(dst: i64, imm: i64) -> [u8] {
+  var out: [u8] = []
+  if dst >= 8 { push_u8(mut out, 0x41) }
+  push_u8(mut out, 0xB8 + (dst & 7))
+  push_u32_le(mut out, imm)
+  return out
+}
+
+pub fn enc_load_d(dst: i64, base: i64, disp: i64) -> [u8] {
+  if disp < -128 or disp > 127 {
+    return enc_mov_load_mem(dst, base, disp)
+  }
+  var out: [u8] = []
+  push_u8(mut out, rex_w(dst, base))
+  push_u8(mut out, 0x8B)
+  push_u8(mut out, modrm(1, dst, base))
+  if (base & 7) == 4 {
+    push_u8(mut out, 0x24)
+  }
+  push_u8(mut out, disp & 255)
+  return out
+}
+
+pub fn enc_store_d(base: i64, disp: i64, src: i64) -> [u8] {
+  if disp < -128 or disp > 127 {
+    return enc_mov_store_mem(base, disp, src)
+  }
+  var out: [u8] = []
+  push_u8(mut out, rex_w(src, base))
+  push_u8(mut out, 0x89)
+  push_u8(mut out, modrm(1, src, base))
+  if (base & 7) == 4 {
+    push_u8(mut out, 0x24)
+  }
+  push_u8(mut out, disp & 255)
+  return out
+}
+
+fn enc_sib_mem(w: i64, opcode: [i64], reg: i64, base: i64, idx: i64, scale: i64, disp8: i64) -> [u8] {
+  var out: [u8] = []
+  push_u8(mut out, rex_bits(w, reg, idx, base))
+  for op in opcode {
+    push_u8(mut out, op)
+  }
+  push_u8(mut out, modrm(1, reg, 4))
+  push_u8(mut out, (scale << 6) | ((idx & 7) << 3) | (base & 7))
+  push_u8(mut out, disp8 & 255)
+  return out
+}
+
+pub fn enc_load_idx8(dst: i64, base: i64, idx: i64) -> [u8] {
+  return enc_sib_mem(1, [0x8B], dst, base, idx, 3, 8)
+}
+
+pub fn enc_store_idx8(base: i64, idx: i64, src: i64) -> [u8] {
+  return enc_sib_mem(1, [0x89], src, base, idx, 3, 8)
+}
+
+pub fn enc_load_byte_idx(dst: i64, base: i64, idx: i64) -> [u8] {
+  return enc_sib_mem(1, [0x0F, 0xB6], dst, base, idx, 0, 0)
+}
+
+pub fn enc_store_byte_idx(base: i64, idx: i64, src: i64) -> [u8] {
+  return enc_sib_mem(0, [0x88], src, base, idx, 0, 0)
+}
+
+pub fn enc_load_rip(dst: i64, rel32: i64) -> [u8] {
+  var out: [u8] = []
+  push_u8(mut out, rex_w(dst, 0))
+  push_u8(mut out, 0x8B)
+  push_u8(mut out, modrm(0, dst, 5))
+  push_u32_le(mut out, rel32)
+  return out
+}
+
+pub fn enc_store_rip(rel32: i64, src: i64) -> [u8] {
+  var out: [u8] = []
+  push_u8(mut out, rex_w(src, 0))
+  push_u8(mut out, 0x89)
+  push_u8(mut out, modrm(0, src, 5))
+  push_u32_le(mut out, rel32)
+  return out
+}
+
+fn emit_bytes(mut out: [u8], bs: [u8]) {
+  for b in bs {
+    out.push(b)
+  }
+}
+
+fn emit_mov_imm64_smart(mut out: [u8], dst: i64, val: i64) {
+  if val >= 0 and val <= 4294967295 {
+    emit_bytes(mut out, enc_mov_ri32_zx(dst, val))
+  } else if val >= -2147483648 and val <= 2147483647 {
+    emit_bytes(mut out, enc_mov_ri32(dst, val))
+  } else {
+    emit_bytes(mut out, enc_mov_ri64(dst, val))
+  }
+}
+
+struct FuncLoc {
+  name: str
+  byte_off: i64
+}
+
+struct CallPatch {
+  disp_off: i64
+  next_ip: i64
+  target: str
+}
+
+struct BranchPatch {
+  disp_off: i64
+  next_ip: i64
+  target_bb: i64
+}
+
+struct StrPatch {
+  disp_off: i64
+  next_ip: i64
+  str_idx: i64
+}
+
+struct GlobPatch {
+  disp_off: i64
+  slot: i64
+}
+
+fn find_func(locs: [FuncLoc], name: str) -> i64 {
+  for loc in locs {
+    if loc.name == name {
+      return loc.byte_off
+    }
+  }
+  return -1
+}
+
+fn intern_str(mut str_lits: [str], s: str) -> i64 {
+  for i in 0..str_lits.len() {
+    if str_lits[i] == s {
+      return i
+    }
+  }
+  str_lits.push(s)
+  return str_lits.len() - 1
+}
+
+fn max_ssa_val(f: ir.IrFunc) -> i64 {
+  var m = f.params.len() - 1
+  for blk in f.blocks {
+    for inst in blk.insts {
+      if inst.dst > m { m = inst.dst }
+    }
+  }
+  return m
+}
+
+fn emit_glob_load(mut out: [u8], mut gpatches: [GlobPatch], rd: i64, slot: i64) {
+  gpatches.push(GlobPatch { disp_off: out.len() + 3, slot: slot })
+  emit_bytes(mut out, enc_load_rip(rd, 0))
+}
+
+fn emit_glob_store(mut out: [u8], mut gpatches: [GlobPatch], slot: i64, rs: i64) {
+  gpatches.push(GlobPatch { disp_off: out.len() + 3, slot: slot })
+  emit_bytes(mut out, enc_store_rip(0, rs))
+}
+
+const RA_BITS: i64 = 60
+const RA_NREG: i64 = 16
+
+fn ra_pool() -> [i64] {
+  return [R10, R11, RBX, R12, R13, R14]
+}
+
+fn ra_is_callee(x: i64) -> bool {
+  return x == RBX or (x >= R12 and x <= R14)
+}
+
+fn ra_is_caller(x: i64) -> bool {
+  return x == R10 or x == R11
+}
+
+struct Live {
+  nvals: i64
+  nvars: i64
+  npos: i64
+  first: [i64]
+  last: [i64]
+  home: [i64]
+  multi: [i64]
+  weight: [i64]
+  crosses: [i64]
+  order: [i64]
+  bstart: [i64]
+  bend: [i64]
+  call_pos: [i64]
+  br_pos: [i64]
+  br_tgt: [i64]
+}
+
+struct Alloc {
+  nvals: i64
+  reg: [i64]
+  cell: [i64]
+  saved: [i64]
+  spills: i64
+}
+
+fn fill(n: i64, v: i64) -> [i64] {
+  var out: [i64] = []
+  for _ in 0..n {
+    out.push(v)
+  }
+  return out
+}
+
+fn pow8(d: i64) -> i64 {
+  var w = 1
+  for _ in 0..d {
+    w = w * 8
+  }
+  return w
+}
+
+fn val_total(f: ir.IrFunc) -> i64 {
+  let m = max_ssa_val(f)
+  if m >= 0 {
+    return m + 1
+  }
+  return 0
+}
+
+fn push2(mut u: [i64], a: i64, b_op: i64) {
+  u.push(a)
+  u.push(b_op)
+}
+
+fn op_uses(op: ir.IrOp) -> [i64] {
+  var u: [i64] = []
+  match op {
+    .Add(a, b_op) => { push2(mut u, a, b_op) }
+    .Sub(a, b_op) => { push2(mut u, a, b_op) }
+    .Mul(a, b_op) => { push2(mut u, a, b_op) }
+    .Div(a, b_op) => { push2(mut u, a, b_op) }
+    .Mod(a, b_op) => { push2(mut u, a, b_op) }
+    .CmpEq(a, b_op) => { push2(mut u, a, b_op) }
+    .CmpNe(a, b_op) => { push2(mut u, a, b_op) }
+    .CmpLt(a, b_op) => { push2(mut u, a, b_op) }
+    .CmpLe(a, b_op) => { push2(mut u, a, b_op) }
+    .CmpGt(a, b_op) => { push2(mut u, a, b_op) }
+    .CmpGe(a, b_op) => { push2(mut u, a, b_op) }
+    .BitAnd(a, b_op) => { push2(mut u, a, b_op) }
+    .BitOr(a, b_op) => { push2(mut u, a, b_op) }
+    .BitXor(a, b_op) => { push2(mut u, a, b_op) }
+    .Shl(a, b_op) => { push2(mut u, a, b_op) }
+    .Shr(a, b_op) => { push2(mut u, a, b_op) }
+    .IndexGet(a, b_op) => { push2(mut u, a, b_op) }
+    .ByteGet(a, b_op) => { push2(mut u, a, b_op) }
+    .PrintStr(a, b_op) => { push2(mut u, a, b_op) }
+    .WriteFile(a, b_op) => { push2(mut u, a, b_op) }
+    .FieldSet(a, _, c) => { push2(mut u, a, c) }
+    .IndexSet(a, b_op, c) => {
+      push2(mut u, a, b_op)
+      u.push(c)
+    }
+    .ByteSet(a, b_op, c) => {
+      push2(mut u, a, b_op)
+      u.push(c)
+    }
+    .Store(_, v) => { u.push(v) }
+    .CondBr(c, _, _) => { u.push(c) }
+    .PrintI64(v) => { u.push(v) }
+    .PrintBool(v) => { u.push(v) }
+    .Exit(v) => { u.push(v) }
+    .AllocDyn(v) => { u.push(v) }
+    .ReadFile(v) => { u.push(v) }
+    .FileExists(v) => { u.push(v) }
+    .ArgAt(v) => { u.push(v) }
+    .FieldGet(p, _) => { u.push(p) }
+    .Ret(v) => {
+      if v >= 0 {
+        u.push(v)
+      }
+    }
+    .Call(_, args) => {
+      for a in args {
+        u.push(a)
+      }
+    }
+    .CallInd(code, args) => {
+      u.push(code)
+      for a in args {
+        u.push(a)
+      }
+    }
+    _ => {}
+  }
+  return u
+}
+
+fn op_load_slot(op: ir.IrOp) -> i64 {
+  match op {
+    .Load(s) => { return s }
+    _ => { return -1 }
+  }
+}
+
+fn op_store_slot(op: ir.IrOp) -> i64 {
+  match op {
+    .Store(s, _) => { return s }
+    _ => { return -1 }
+  }
+}
+
+fn op_is_call(op: ir.IrOp) -> bool {
+  match op {
+    .Call(_, _) => { return true }
+    .CallInd(_, _) => { return true }
+    .PrintI64(_) => { return true }
+    .PrintBool(_) => { return true }
+    .PrintStr(_, _) => { return true }
+    .ReadFile(_) => { return true }
+    .WriteFile(_, _) => { return true }
+    .FileExists(_) => { return true }
+    .ArgAt(_) => { return true }
+    _ => { return false }
+  }
+}
+
+fn op_is_term(op: ir.IrOp) -> bool {
+  match op {
+    .Br(_) => { return true }
+    .CondBr(_, _, _) => { return true }
+    .Ret(_) => { return true }
+    _ => { return false }
+  }
+}
+
+fn op_targets(op: ir.IrOp) -> [i64] {
+  var t: [i64] = []
+  match op {
+    .Br(x) => { t.push(x) }
+    .CondBr(_, x, y) => {
+      t.push(x)
+      t.push(y)
+    }
+    _ => {}
+  }
+  return t
+}
+
+fn new_live(nvals: i64, nvars: i64, nb: i64) -> Live {
+  let order: [i64] = []
+  let call_pos: [i64] = []
+  let br_pos: [i64] = []
+  let br_tgt: [i64] = []
+  return Live {
+    nvals: nvals,
+    nvars: nvars,
+    npos: 0,
+    first: fill(nvars, -1),
+    last: fill(nvars, -1),
+    home: fill(nvars, -1),
+    multi: fill(nvars, 0),
+    weight: fill(nvars, 0),
+    crosses: fill(nvars, 0),
+    order: order,
+    bstart: fill(nb, 0),
+    bend: fill(nb, -1),
+    call_pos: call_pos,
+    br_pos: br_pos,
+    br_tgt: br_tgt
+  }
+}
+
+fn touch(mut lv: Live, v: i64, pos: i64, bi: i64, is_def: bool) {
+  if lv.first[v] < 0 {
+    lv.first[v] = pos
+    lv.last[v] = pos
+    lv.home[v] = bi
+    if v < lv.nvals and not is_def {
+      lv.multi[v] = 1
+    }
+    return
+  }
+  if lv.home[v] != bi {
+    lv.multi[v] = 1
+  }
+  if pos < lv.first[v] {
+    lv.first[v] = pos
+  }
+  if pos > lv.last[v] {
+    lv.last[v] = pos
+  }
+}
+
+fn widen(mut lv: Live, v: i64, p: i64) {
+  if p < lv.first[v] {
+    lv.first[v] = p
+  }
+  if p > lv.last[v] {
+    lv.last[v] = p
+  }
+}
+
+fn mark_use(mut lv: Live, mut usebits: [i64], defbits: [i64], gid: [i64], nw: i64, bi: i64, v: i64, wt: i64) {
+  lv.weight[v] = lv.weight[v] + wt
+  let g = gid[v]
+  if g >= 0 {
+    let idx = bi * nw + g / RA_BITS
+    let bit = 1 << (g % RA_BITS)
+    if (defbits[idx] & bit) == 0 {
+      usebits[idx] = usebits[idx] | bit
+    }
+  }
+}
+
+fn mark_def(mut lv: Live, mut defbits: [i64], gid: [i64], nw: i64, bi: i64, v: i64, wt: i64) {
+  lv.weight[v] = lv.weight[v] + wt
+  let g = gid[v]
+  if g >= 0 {
+    let idx = bi * nw + g / RA_BITS
+    let bit = 1 << (g % RA_BITS)
+    defbits[idx] = defbits[idx] | bit
+  }
+}
+
+fn compute_live(f: ir.IrFunc) -> Live {
+  let nb = f.blocks.len()
+  let nv = val_total(f)
+  let nvars = nv + f.slots
+  var lv = new_live(nv, nvars, nb)
+  var idx_of = fill(nb, 0)
+
+  var pos = 1
+  var bi = 0
+  for blk in f.blocks {
+    idx_of[blk.id] = bi
+    lv.bstart[bi] = pos
+    for inst in blk.insts {
+      let us = op_uses(inst.op)
+      for u in us {
+        touch(mut lv, u, pos, bi, false)
+      }
+      let ls = op_load_slot(inst.op)
+      if ls >= 0 {
+        touch(mut lv, nv + ls, pos, bi, false)
+      }
+      if inst.dst >= 0 {
+        touch(mut lv, inst.dst, pos, bi, true)
+      }
+      let ss = op_store_slot(inst.op)
+      if ss >= 0 {
+        touch(mut lv, nv + ss, pos, bi, true)
+      }
+      if op_is_call(inst.op) {
+        lv.call_pos.push(pos)
+      }
+      let ts = op_targets(inst.op)
+      for t in ts {
+        lv.br_pos.push(pos)
+        lv.br_tgt.push(t)
+      }
+      pos += 1
+    }
+    lv.bend[bi] = pos - 1
+    bi += 1
+  }
+  lv.npos = pos
+
+  for pi in 0..f.params.len() {
+    if lv.first[pi] >= 0 {
+      lv.first[pi] = 0
+      lv.multi[pi] = 1
+    }
+  }
+
+  var diff = fill(pos + 2, 0)
+  var k = 0
+  while k < lv.br_pos.len() {
+    let tp = lv.bstart[idx_of[lv.br_tgt[k]]]
+    let bp = lv.br_pos[k]
+    if tp <= bp {
+      diff[tp] = diff[tp] + 1
+      diff[bp + 1] = diff[bp + 1] - 1
+    }
+    k += 1
+  }
+  var depth = fill(pos + 2, 0)
+  var run = 0
+  for p in 0..pos + 1 {
+    run = run + diff[p]
+    depth[p] = run
+  }
+
+  var gid = fill(nvars, -1)
+  var gvar: [i64] = []
+  for v in 0..nvars {
+    if lv.first[v] >= 0 and (lv.multi[v] == 1 or v >= nv) {
+      gid[v] = gvar.len()
+      gvar.push(v)
+    }
+  }
+  let ng = gvar.len()
+  let nw = (ng + RA_BITS - 1) / RA_BITS
+  var usebits = fill(nb * nw, 0)
+  var defbits = fill(nb * nw, 0)
+  var inb = fill(nb * nw, 0)
+  var outb = fill(nb * nw, 0)
+  var s1 = fill(nb, -1)
+  var s2 = fill(nb, -1)
+
+  pos = 1
+  bi = 0
+  for blk in f.blocks {
+    for inst in blk.insts {
+      var d = depth[pos]
+      if d > 4 {
+        d = 4
+      }
+      let wt = pow8(d)
+      let us = op_uses(inst.op)
+      for u in us {
+        mark_use(mut lv, mut usebits, defbits, gid, nw, bi, u, wt)
+      }
+      let ls = op_load_slot(inst.op)
+      if ls >= 0 {
+        mark_use(mut lv, mut usebits, defbits, gid, nw, bi, nv + ls, wt)
+      }
+      if inst.dst >= 0 {
+        mark_def(mut lv, mut defbits, gid, nw, bi, inst.dst, wt)
+      }
+      let ss = op_store_slot(inst.op)
+      if ss >= 0 {
+        mark_def(mut lv, mut defbits, gid, nw, bi, nv + ss, wt)
+      }
+      pos += 1
+    }
+    let n = blk.insts.len()
+    var term = false
+    if n > 0 {
+      if op_is_term(blk.insts[n - 1].op) {
+        term = true
+        let ts = op_targets(blk.insts[n - 1].op)
+        if ts.len() >= 1 {
+          s1[bi] = idx_of[ts[0]]
+        }
+        if ts.len() >= 2 {
+          s2[bi] = idx_of[ts[1]]
+        }
+      }
+    }
+    if not term and bi + 1 < nb {
+      s1[bi] = bi + 1
+    }
+    bi += 1
+  }
+
+  var changed = ng > 0
+  while changed {
+    changed = false
+    var b2 = nb - 1
+    while b2 >= 0 {
+      for w in 0..nw {
+        let at = b2 * nw + w
+        var o = 0
+        if s1[b2] >= 0 {
+          o = o | inb[s1[b2] * nw + w]
+        }
+        if s2[b2] >= 0 {
+          o = o | inb[s2[b2] * nw + w]
+        }
+        let ni = usebits[at] | (o & (defbits[at] ^ -1))
+        if o != outb[at] or ni != inb[at] {
+          outb[at] = o
+          inb[at] = ni
+          changed = true
+        }
+      }
+      b2 -= 1
+    }
+  }
+
+  for b3 in 0..nb {
+    for g in 0..ng {
+      let at = b3 * nw + g / RA_BITS
+      let bit = 1 << (g % RA_BITS)
+      if (inb[at] & bit) != 0 {
+        widen(mut lv, gvar[g], lv.bstart[b3] - 1)
+      }
+      if (outb[at] & bit) != 0 {
+        widen(mut lv, gvar[g], lv.bend[b3] + 1)
+      }
+    }
+  }
+
+  var cc = fill(pos + 2, 0)
+  for c in lv.call_pos {
+    cc[c] = cc[c] + 1
+  }
+  for p in 1..pos + 2 {
+    cc[p] = cc[p] + cc[p - 1]
+  }
+  for v in 0..nvars {
+    if lv.first[v] >= 0 and lv.last[v] - lv.first[v] >= 2 {
+      if cc[lv.last[v] - 1] - cc[lv.first[v]] > 0 {
+        lv.crosses[v] = 1
+      }
+    }
+  }
+
+  var head = fill(pos + 2, -1)
+  var nxt = fill(nvars, -1)
+  var vi = nvars - 1
+  while vi >= 0 {
+    if lv.first[vi] >= 0 {
+      nxt[vi] = head[lv.first[vi]]
+      head[lv.first[vi]] = vi
+    }
+    vi -= 1
+  }
+  for p in 0..pos + 2 {
+    var cur = head[p]
+    while cur >= 0 {
+      lv.order.push(cur)
+      cur = nxt[cur]
+    }
+  }
+  return lv
+}
+
+fn assign_regs(f: ir.IrFunc, lv: Live, use_regs: bool) -> Alloc {
+  let nv = lv.nvals
+  var reg = fill(lv.nvars, -1)
+  var cell = fill(lv.nvars, -1)
+  for s in 0..f.slots {
+    cell[nv + s] = s
+  }
+  if use_regs {
+    let pool = ra_pool()
+    var free = fill(RA_NREG, 0)
+    for x in pool {
+      free[x] = 1
+    }
+    var active: [i64] = []
+    for v in lv.order {
+      let s = lv.first[v]
+      var keep = 0
+      var i = 0
+      while i < active.len() {
+        let a = active[i]
+        if lv.last[a] < s {
+          free[reg[a]] = 1
+        } else {
+          active[keep] = a
+          keep += 1
+        }
+        i += 1
+      }
+      while active.len() > keep {
+        let _ = active.pop()
+      }
+      var r = -1
+      for x in pool {
+        if r < 0 and free[x] == 1 and (lv.crosses[v] == 0 or ra_is_callee(x)) {
+          r = x
+        }
+      }
+      if r >= 0 {
+        reg[v] = r
+        free[r] = 0
+        active.push(v)
+      } else {
+        var victim = -1
+        var vslot = -1
+        for j in 0..active.len() {
+          let a = active[j]
+          if lv.crosses[v] == 0 or ra_is_callee(reg[a]) {
+            var better = victim < 0
+            if victim >= 0 {
+              if lv.weight[a] < lv.weight[victim] {
+                better = true
+              }
+              if lv.weight[a] == lv.weight[victim] and lv.last[a] > lv.last[victim] {
+                better = true
+              }
+            }
+            if better {
+              victim = a
+              vslot = j
+            }
+          }
+        }
+        if victim >= 0 {
+          var steal = lv.weight[victim] < lv.weight[v]
+          if lv.weight[victim] == lv.weight[v] and lv.last[victim] > lv.last[v] {
+            steal = true
+          }
+          if steal {
+            reg[v] = reg[victim]
+            reg[victim] = -1
+            active[vslot] = v
+          }
+        }
+      }
+    }
+  }
+  var spills = 0
+  for v in 0..nv {
+    if lv.first[v] >= 0 and reg[v] < 0 {
+      cell[v] = f.slots + spills
+      spills += 1
+    }
+  }
+  var used = fill(RA_NREG, 0)
+  for v in 0..lv.nvars {
+    if reg[v] >= 0 {
+      used[reg[v]] = 1
+    }
+  }
+  var saved: [i64] = []
+  for x in ra_pool() {
+    if used[x] == 1 and ra_is_callee(x) {
+      saved.push(x)
+    }
+  }
+  return Alloc { nvals: nv, reg: reg, cell: cell, saved: saved, spills: spills }
+}
+
+fn alloc_consistent(lv: Live, al: Alloc) -> bool {
+  let pool = ra_pool()
+  for a in lv.order {
+    for b_v in lv.order {
+      if a < b_v and al.reg[a] >= 0 and al.reg[a] == al.reg[b_v] {
+        if lv.first[a] <= lv.last[b_v] and lv.first[b_v] <= lv.last[a] {
+          return false
+        }
+      }
+    }
+    if al.reg[a] < 0 and al.cell[a] < 0 {
+      return false
+    }
+    if al.reg[a] >= 0 {
+      var known = false
+      for x in pool {
+        if x == al.reg[a] {
+          known = true
+        }
+      }
+      if not known {
+        return false
+      }
+      if ra_is_caller(al.reg[a]) and lv.crosses[a] == 1 {
+        return false
+      }
+    }
+  }
+  return true
+}
+
+fn emit_epilogue(mut out: [u8]) {
+  emit_bytes(mut out, enc_mov_rr(RSP, RBP))
+  emit_bytes(mut out, enc_pop(RBP))
+  emit_bytes(mut out, enc_ret())
+}
+
+fn emit_print_i64_helper(mut out: [u8]) {
+  emit_bytes(mut out, enc_sub_ri32(RSP, 48))
+  emit_bytes(mut out, enc_mov_rr(R8, RSP))
+  emit_bytes(mut out, enc_add_ri32(R8, 47))
+  push_u8(mut out, 0x41)
+  push_u8(mut out, 0xC6)
+  push_u8(mut out, 0x00)
+  push_u8(mut out, 10)
+  emit_bytes(mut out, enc_mov_ri32(R9, 1))
+  emit_bytes(mut out, enc_mov_ri32(R10, 0))
+  emit_bytes(mut out, enc_mov_rr(RAX, RDI))
+  emit_bytes(mut out, enc_cmp_ri32(RAX, 0))
+  let jge_disp = out.len() + 2
+  emit_bytes(mut out, enc_jcc(CC_GE, 0))
+  let jge_next = out.len()
+  emit_bytes(mut out, enc_mov_ri32(R10, 1))
+  push_u8(mut out, rex_w(0, RAX))
+  push_u8(mut out, 0xF7)
+  push_u8(mut out, modrm(3, 3, RAX))
+  patch_u32_le(mut out, jge_disp, out.len() - jge_next)
+  emit_bytes(mut out, enc_mov_ri32(RCX, 10))
+  let loop_start = out.len()
+  push_u8(mut out, 0x48)
+  push_u8(mut out, 0x31)
+  push_u8(mut out, 0xD2)
+  push_u8(mut out, rex_w(0, RCX))
+  push_u8(mut out, 0xF7)
+  push_u8(mut out, modrm(3, 6, RCX))
+  emit_bytes(mut out, enc_add_ri32(RDX, 48))
+  emit_bytes(mut out, enc_sub_ri32(R8, 1))
+  push_u8(mut out, 0x41)
+  push_u8(mut out, 0x88)
+  push_u8(mut out, 0x10)
+  emit_bytes(mut out, enc_add_ri32(R9, 1))
+  emit_bytes(mut out, enc_cmp_ri32(RAX, 0))
+  let jne_disp = out.len() + 2
+  emit_bytes(mut out, enc_jcc(CC_NE, 0))
+  let jne_next = out.len()
+  patch_u32_le(mut out, jne_disp, loop_start - jne_next)
+  emit_bytes(mut out, enc_cmp_ri32(R10, 0))
+  let je_disp = out.len() + 2
+  emit_bytes(mut out, enc_jcc(CC_E, 0))
+  let je_next = out.len()
+  emit_bytes(mut out, enc_sub_ri32(R8, 1))
+  push_u8(mut out, 0x41)
+  push_u8(mut out, 0xC6)
+  push_u8(mut out, 0x00)
+  push_u8(mut out, 45)
+  emit_bytes(mut out, enc_add_ri32(R9, 1))
+  patch_u32_le(mut out, je_disp, out.len() - je_next)
+  emit_bytes(mut out, enc_mov_ri32(RAX, 1))
+  emit_bytes(mut out, enc_mov_ri32(RDI, 1))
+  emit_bytes(mut out, enc_mov_rr(RSI, R8))
+  emit_bytes(mut out, enc_mov_rr(RDX, R9))
+  emit_bytes(mut out, enc_syscall())
+  emit_bytes(mut out, enc_add_ri32(RSP, 48))
+  emit_bytes(mut out, enc_ret())
+}
+
+fn emit_print_str_helper(mut out: [u8]) {
+  emit_bytes(mut out, enc_cmp_ri32(RSI, 0))
+  let jge_disp = out.len() + 2
+  emit_bytes(mut out, enc_jcc(CC_GE, 0))
+  let jge_next = out.len()
+  emit_bytes(mut out, enc_mov_load_mem(RSI, RDI, -8))
+  patch_u32_le(mut out, jge_disp, out.len() - jge_next)
+  emit_bytes(mut out, enc_mov_rr(RDX, RSI))
+  emit_bytes(mut out, enc_mov_rr(RSI, RDI))
+  emit_bytes(mut out, enc_mov_ri32(RDI, 1))
+  emit_bytes(mut out, enc_mov_ri32(RAX, 1))
+  emit_bytes(mut out, enc_syscall())
+  emit_bytes(mut out, enc_sub_ri32(RSP, 16))
+  emit_bytes(mut out, enc_mov_ri32(RAX, 10))
+  emit_bytes(mut out, enc_mov_store_mem(RSP, 0, RAX))
+  emit_bytes(mut out, enc_mov_ri32(RAX, 1))
+  emit_bytes(mut out, enc_mov_ri32(RDI, 1))
+  emit_bytes(mut out, enc_mov_rr(RSI, RSP))
+  emit_bytes(mut out, enc_mov_ri32(RDX, 1))
+  emit_bytes(mut out, enc_syscall())
+  emit_bytes(mut out, enc_add_ri32(RSP, 16))
+  emit_bytes(mut out, enc_ret())
+}
+
+fn emit_sys_err_helper(mut out: [u8]) {
+  emit_bytes(mut out, enc_mov_rr(RDX, RSI))
+  emit_bytes(mut out, enc_mov_rr(RSI, RDI))
+  emit_bytes(mut out, enc_mov_ri32(RDI, 2))
+  emit_bytes(mut out, enc_mov_ri32(RAX, 1))
+  emit_bytes(mut out, enc_syscall())
+  emit_bytes(mut out, enc_ret())
+}
+
+fn emit_print_bool_helper(mut out: [u8]) {
+  emit_bytes(mut out, enc_sub_ri32(RSP, 16))
+  emit_bytes(mut out, enc_cmp_ri32(RDI, 0))
+  let jne_disp = out.len() + 2
+  emit_bytes(mut out, enc_jcc(CC_NE, 0))
+  let jne_next = out.len()
+  emit_bytes(mut out, enc_mov_ri64(RAX, 0x0a65736c6166))
+  emit_bytes(mut out, enc_mov_ri32(RDX, 6))
+  let jmp_disp = out.len() + 1
+  emit_bytes(mut out, enc_jmp(0))
+  let jmp_next = out.len()
+  patch_u32_le(mut out, jne_disp, out.len() - jne_next)
+  emit_bytes(mut out, enc_mov_ri64(RAX, 0x0a65757274))
+  emit_bytes(mut out, enc_mov_ri32(RDX, 5))
+  patch_u32_le(mut out, jmp_disp, out.len() - jmp_next)
+  emit_bytes(mut out, enc_mov_store_mem(RSP, 0, RAX))
+  emit_bytes(mut out, enc_mov_ri32(RAX, 1))
+  emit_bytes(mut out, enc_mov_ri32(RDI, 1))
+  emit_bytes(mut out, enc_mov_rr(RSI, RSP))
+  emit_bytes(mut out, enc_syscall())
+  emit_bytes(mut out, enc_add_ri32(RSP, 16))
+  emit_bytes(mut out, enc_ret())
+}
+
+fn emit_file_exists_helper(mut out: [u8]) {
+  emit_bytes(mut out, enc_mov_ri32(RAX, 21))
+  emit_bytes(mut out, enc_mov_ri32(RSI, 0))
+  emit_bytes(mut out, enc_syscall())
+  emit_bytes(mut out, enc_cmp_ri32(RAX, 0))
+  emit_bytes(mut out, enc_setcc(CC_E, RAX))
+  emit_bytes(mut out, enc_ret())
+}
+
+fn emit_write_file_helper(mut out: [u8]) {
+  emit_bytes(mut out, enc_sub_ri32(RSP, 32))
+  emit_bytes(mut out, enc_mov_store_mem(RSP, 0, RDI))
+  emit_bytes(mut out, enc_mov_store_mem(RSP, 8, RSI))
+  emit_bytes(mut out, enc_mov_load_mem(RDI, RSP, 0))
+  emit_bytes(mut out, enc_mov_ri32(RAX, 2))
+  emit_bytes(mut out, enc_mov_ri32(RSI, 0x241))
+  emit_bytes(mut out, enc_mov_ri32(RDX, 0x1ED))
+  emit_bytes(mut out, enc_syscall())
+  emit_bytes(mut out, enc_cmp_ri32(RAX, 0))
+  let jl_disp = out.len() + 2
+  emit_bytes(mut out, enc_jcc(CC_L, 0))
+  let jl_next = out.len()
+  emit_bytes(mut out, enc_mov_store_mem(RSP, 16, RAX))
+  emit_bytes(mut out, enc_mov_load_mem(R8, RSP, 8))
+  emit_bytes(mut out, enc_mov_load_mem(R9, R8, 0))
+  emit_bytes(mut out, enc_mov_load_mem(R10, R8, 16))
+  emit_bytes(mut out, enc_add_ri32(R10, 8))
+  emit_bytes(mut out, enc_mov_rr(R11, R15))
+  emit_bytes(mut out, enc_mov_ri32(RCX, 0))
+  let pack_loop = out.len()
+  emit_bytes(mut out, enc_cmp_rr(RCX, R9))
+  let jge_disp = out.len() + 2
+  emit_bytes(mut out, enc_jcc(CC_GE, 0))
+  let jge_next = out.len()
+  emit_bytes(mut out, enc_mov_rr(RAX, RCX))
+  emit_bytes(mut out, enc_add_rr(RAX, RAX))
+  emit_bytes(mut out, enc_add_rr(RAX, RAX))
+  emit_bytes(mut out, enc_add_rr(RAX, RAX))
+  emit_bytes(mut out, enc_add_rr(RAX, R10))
+  emit_bytes(mut out, enc_mov_load_mem(RDX, RAX, 0))
+  emit_bytes(mut out, enc_mov_rr(RAX, R11))
+  emit_bytes(mut out, enc_add_rr(RAX, RCX))
+  emit_bytes(mut out, [136, 16])
+  emit_bytes(mut out, enc_add_ri32(RCX, 1))
+  let jmp_pack = out.len() + 1
+  emit_bytes(mut out, enc_jmp(0))
+  patch_u32_le(mut out, jmp_pack, pack_loop - out.len())
+  patch_u32_le(mut out, jge_disp, out.len() - jge_next)
+  emit_bytes(mut out, enc_mov_ri32(RAX, 1))
+  emit_bytes(mut out, enc_mov_load_mem(RDI, RSP, 16))
+  emit_bytes(mut out, enc_mov_rr(RSI, R11))
+  emit_bytes(mut out, enc_mov_rr(RDX, R9))
+  emit_bytes(mut out, enc_syscall())
+  emit_bytes(mut out, enc_mov_ri32(RAX, 3))
+  emit_bytes(mut out, enc_mov_load_mem(RDI, RSP, 16))
+  emit_bytes(mut out, enc_syscall())
+  emit_bytes(mut out, enc_mov_ri32(RAX, 0))
+  emit_bytes(mut out, enc_add_ri32(RSP, 32))
+  emit_bytes(mut out, enc_ret())
+  patch_u32_le(mut out, jl_disp, out.len() - jl_next)
+  emit_bytes(mut out, enc_add_ri32(RSP, 32))
+  emit_bytes(mut out, enc_ret())
+}
+
+fn emit_arg_at_helper(mut out: [u8], mut gpatches: [GlobPatch]) {
+  emit_bytes(mut out, enc_cmp_ri32(RDI, 0))
+  let jl_disp = out.len() + 2
+  emit_bytes(mut out, enc_jcc(CC_L, 0))
+  let jl_next = out.len()
+  emit_glob_load(mut out, mut gpatches, R11, 0)
+  emit_bytes(mut out, enc_cmp_rr(RDI, R11))
+  let jge_disp = out.len() + 2
+  emit_bytes(mut out, enc_jcc(CC_GE, 0))
+  let jge_next = out.len()
+  emit_bytes(mut out, enc_mov_rr(RAX, RDI))
+  emit_bytes(mut out, enc_add_rr(RAX, RAX))
+  emit_bytes(mut out, enc_add_rr(RAX, RAX))
+  emit_bytes(mut out, enc_add_rr(RAX, RAX))
+  emit_glob_load(mut out, mut gpatches, R11, 1)
+  emit_bytes(mut out, enc_add_rr(RAX, R11))
+  emit_bytes(mut out, enc_mov_load_mem(R8, RAX, 0))
+  emit_bytes(mut out, enc_mov_ri32(R9, 0))
+  let len_loop = out.len()
+  emit_bytes(mut out, enc_mov_rr(RAX, R8))
+  emit_bytes(mut out, enc_add_rr(RAX, R9))
+  emit_bytes(mut out, [72, 15, 182, 0])
+  emit_bytes(mut out, enc_cmp_ri32(RAX, 0))
+  let je_disp = out.len() + 2
+  emit_bytes(mut out, enc_jcc(CC_E, 0))
+  let je_next = out.len()
+  emit_bytes(mut out, enc_add_ri32(R9, 1))
+  let jmp_len = out.len() + 1
+  emit_bytes(mut out, enc_jmp(0))
+  patch_u32_le(mut out, jmp_len, len_loop - out.len())
+  patch_u32_le(mut out, je_disp, out.len() - je_next)
+  emit_bytes(mut out, enc_mov_store_mem(R15, 0, R9))
+  emit_bytes(mut out, enc_add_ri32(R15, 8))
+  emit_bytes(mut out, enc_mov_rr(R10, R15))
+  emit_bytes(mut out, enc_mov_ri32(RCX, 0))
+  let cp_loop = out.len()
+  emit_bytes(mut out, enc_cmp_rr(RCX, R9))
+  let jge2_disp = out.len() + 2
+  emit_bytes(mut out, enc_jcc(CC_GE, 0))
+  let jge2_next = out.len()
+  emit_bytes(mut out, enc_mov_rr(RAX, R8))
+  emit_bytes(mut out, enc_add_rr(RAX, RCX))
+  emit_bytes(mut out, [72, 15, 182, 16])
+  emit_bytes(mut out, enc_mov_rr(RAX, R10))
+  emit_bytes(mut out, enc_add_rr(RAX, RCX))
+  emit_bytes(mut out, [136, 16])
+  emit_bytes(mut out, enc_add_ri32(RCX, 1))
+  let jmp_cp = out.len() + 1
+  emit_bytes(mut out, enc_jmp(0))
+  patch_u32_le(mut out, jmp_cp, cp_loop - out.len())
+  patch_u32_le(mut out, jge2_disp, out.len() - jge2_next)
+  emit_bytes(mut out, enc_mov_ri32(RDX, 0))
+  emit_bytes(mut out, enc_mov_rr(RAX, R10))
+  emit_bytes(mut out, enc_add_rr(RAX, R9))
+  emit_bytes(mut out, [136, 16])
+  emit_bytes(mut out, enc_add_rr(R15, R9))
+  emit_bytes(mut out, enc_add_ri32(R15, 15))
+  emit_bytes(mut out, [73, 131, 231, 248])
+  emit_bytes(mut out, enc_mov_rr(RAX, R10))
+  emit_bytes(mut out, enc_ret())
+  patch_u32_le(mut out, jl_disp, out.len() - jl_next)
+  patch_u32_le(mut out, jge_disp, out.len() - jge_next)
+  emit_bytes(mut out, enc_mov_ri32(RAX, 0))
+  emit_bytes(mut out, enc_mov_store_mem(R15, 0, RAX))
+  emit_bytes(mut out, enc_mov_store_mem(R15, 8, RAX))
+  emit_bytes(mut out, enc_add_ri32(R15, 8))
+  emit_bytes(mut out, enc_mov_rr(RAX, R15))
+  emit_bytes(mut out, enc_add_ri32(R15, 8))
+  emit_bytes(mut out, enc_ret())
+}
+
+fn emit_read_file_helper(mut out: [u8]) {
+  emit_bytes(mut out, enc_sub_ri32(RSP, 16))
+  emit_bytes(mut out, enc_mov_store_mem(RSP, 0, RDI))
+  emit_bytes(mut out, enc_mov_ri32(RAX, 2))
+  emit_bytes(mut out, enc_mov_load_mem(RDI, RSP, 0))
+  emit_bytes(mut out, enc_mov_ri32(RSI, 0))
+  emit_bytes(mut out, enc_mov_ri32(RDX, 0))
+  emit_bytes(mut out, enc_syscall())
+  emit_bytes(mut out, enc_cmp_ri32(RAX, 0))
+  let jl_disp = out.len() + 2
+  emit_bytes(mut out, enc_jcc(CC_L, 0))
+  let jl_next = out.len()
+  emit_bytes(mut out, enc_mov_store_mem(RSP, 8, RAX))
+  emit_bytes(mut out, enc_mov_rr(RAX, R15))
+  emit_bytes(mut out, enc_add_ri32(RAX, 8))
+  emit_bytes(mut out, enc_mov_rr(R8, RAX))
+  emit_bytes(mut out, enc_add_ri32(R15, 8))
+  emit_bytes(mut out, enc_mov_ri32(R9, 0))
+  let loop_start = out.len()
+  emit_bytes(mut out, enc_mov_ri32(RAX, 0))
+  emit_bytes(mut out, enc_mov_load_mem(RDI, RSP, 8))
+  emit_bytes(mut out, enc_mov_rr(RSI, R15))
+  emit_bytes(mut out, enc_mov_ri32(RDX, 65536))
+  emit_bytes(mut out, enc_syscall())
+  emit_bytes(mut out, enc_cmp_ri32(RAX, 0))
+  let jle_disp = out.len() + 2
+  emit_bytes(mut out, enc_jcc(CC_LE, 0))
+  let jle_next = out.len()
+  emit_bytes(mut out, enc_add_rr(R15, RAX))
+  emit_bytes(mut out, enc_add_rr(R9, RAX))
+  let jmp_disp = out.len() + 1
+  emit_bytes(mut out, enc_jmp(0))
+  patch_u32_le(mut out, jmp_disp, loop_start - (out.len()))
+  patch_u32_le(mut out, jle_disp, out.len() - jle_next)
+  emit_bytes(mut out, enc_mov_ri32(RAX, 3))
+  emit_bytes(mut out, enc_mov_load_mem(RDI, RSP, 8))
+  emit_bytes(mut out, enc_syscall())
+  emit_bytes(mut out, enc_mov_ri32(RDX, 0))
+  emit_bytes(mut out, enc_mov_rr(RAX, R15))
+  emit_bytes(mut out, [136, 16])
+  emit_bytes(mut out, enc_add_ri32(R15, 15))
+  emit_bytes(mut out, [73, 131, 231, 248])
+  emit_bytes(mut out, enc_mov_rr(RAX, R8))
+  emit_bytes(mut out, enc_sub_ri32(RAX, 8))
+  emit_bytes(mut out, enc_mov_store_mem(RAX, 0, R9))
+  emit_bytes(mut out, enc_mov_rr(RAX, R8))
+  emit_bytes(mut out, enc_add_ri32(RSP, 16))
+  emit_bytes(mut out, enc_ret())
+  patch_u32_le(mut out, jl_disp, out.len() - jl_next)
+  emit_bytes(mut out, enc_mov_ri32(RAX, 0))
+  emit_bytes(mut out, enc_add_ri32(RSP, 16))
+  emit_bytes(mut out, enc_ret())
+}
+
+fn cell_disp(cell: i64) -> i64 {
+  return 0 - (cell + 1) * 8
+}
+
+fn emit_mov(mut out: [u8], dst: i64, src: i64) {
+  if dst != src {
+    emit_bytes(mut out, enc_mov_rr(dst, src))
+  }
+}
+
+fn emit_ld_cell(mut out: [u8], rd: i64, cell: i64) {
+  emit_bytes(mut out, enc_load_d(rd, RBP, cell_disp(cell)))
+}
+
+fn emit_st_cell(mut out: [u8], cell: i64, rs: i64) {
+  emit_bytes(mut out, enc_store_d(RBP, cell_disp(cell), rs))
+}
+
+fn src_reg(mut out: [u8], al: Alloc, v: i64, scratch: i64) -> i64 {
+  let r = al.reg[v]
+  if r >= 0 {
+    return r
+  }
+  emit_ld_cell(mut out, scratch, al.cell[v])
+  return scratch
+}
+
+fn dst_reg(al: Alloc, v: i64, scratch: i64) -> i64 {
+  let r = al.reg[v]
+  if r >= 0 {
+    return r
+  }
+  return scratch
+}
+
+fn dst_done(mut out: [u8], al: Alloc, v: i64, r: i64) {
+  if al.reg[v] < 0 {
+    emit_st_cell(mut out, al.cell[v], r)
+  }
+}
+
+fn load_into(mut out: [u8], al: Alloc, v: i64, rd: i64) {
+  let r = al.reg[v]
+  if r >= 0 {
+    emit_mov(mut out, rd, r)
+  } else {
+    emit_ld_cell(mut out, rd, al.cell[v])
+  }
+}
+
+fn def_from(mut out: [u8], al: Alloc, v: i64, rs: i64) {
+  let r = al.reg[v]
+  if r >= 0 {
+    emit_mov(mut out, r, rs)
+  } else {
+    emit_st_cell(mut out, al.cell[v], rs)
+  }
+}
+
+fn emit_save_regs(mut out: [u8], saved: [i64], base_cell: i64, save: bool) {
+  for i in 0..saved.len() {
+    if save {
+      emit_st_cell(mut out, base_cell + i, saved[i])
+    } else {
+      emit_ld_cell(mut out, saved[i], base_cell + i)
+    }
+  }
+}
+
+fn emit_alu(mut out: [u8], al: Alloc, dst: i64, a: i64, b_op: i64, kind: i64) {
+  let rb = src_reg(mut out, al, b_op, RCX)
+  let rd = dst_reg(al, dst, RAX)
+  load_into(mut out, al, a, rd)
+  if kind == 0 {
+    emit_bytes(mut out, enc_add_rr(rd, rb))
+  } else if kind == 1 {
+    emit_bytes(mut out, enc_sub_rr(rd, rb))
+  } else if kind == 2 {
+    emit_bytes(mut out, enc_imul_rr(rd, rb))
+  } else if kind == 3 {
+    emit_bytes(mut out, enc_and_rr(rd, rb))
+  } else if kind == 4 {
+    emit_bytes(mut out, enc_or_rr(rd, rb))
+  } else {
+    emit_bytes(mut out, enc_xor_rr(rd, rb))
+  }
+  dst_done(mut out, al, dst, rd)
+}
+
+fn emit_shift(mut out: [u8], al: Alloc, dst: i64, a: i64, b_op: i64, left: bool) {
+  load_into(mut out, al, b_op, RCX)
+  let rd = dst_reg(al, dst, RAX)
+  load_into(mut out, al, a, rd)
+  if left {
+    emit_bytes(mut out, enc_shl_cl(rd))
+  } else {
+    emit_bytes(mut out, enc_sar_cl(rd))
+  }
+  dst_done(mut out, al, dst, rd)
+}
+
+struct Fold {
+  keep: i64
+  drop: i64
+  shift: i64
+}
+
+fn log2_exact(v: i64) -> i64 {
+  if v < 2 or (v & (v - 1)) != 0 {
+    return 0
+  }
+  var n = 0
+  var rest = v
+  while rest > 1 {
+    rest = rest >> 1
+    n += 1
+  }
+  return n
+}
+
+fn const_values(f: ir.IrFunc) -> Map<i64, i64> {
+  var defs = fill(val_total(f), 0)
+  for pi in 0..f.params.len() {
+    defs[pi] = 1
+  }
+  for blk in f.blocks {
+    for inst in blk.insts {
+      if inst.dst >= 0 {
+        defs[inst.dst] = defs[inst.dst] + 1
+      }
+    }
+  }
+  var consts: Map<i64, i64> = {}
+  for blk in f.blocks {
+    for inst in blk.insts {
+      match inst.op {
+        .ConstI64(v) => {
+          if inst.dst >= 0 and defs[inst.dst] == 1 {
+            consts.set(inst.dst, v)
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+  return consts
+}
+
+fn fold_op(op: ir.IrOp, consts: Map<i64, i64>) -> Fold {
+  match op {
+    .Add(a, b_op) => {
+      if consts.has(b_op) and (consts.get(b_op) ?? 1) == 0 {
+        return Fold { keep: a, drop: b_op, shift: 0 }
+      }
+      if consts.has(a) and (consts.get(a) ?? 1) == 0 {
+        return Fold { keep: b_op, drop: a, shift: 0 }
+      }
+    }
+    .Sub(a, b_op) => {
+      if consts.has(b_op) and (consts.get(b_op) ?? 1) == 0 {
+        return Fold { keep: a, drop: b_op, shift: 0 }
+      }
+    }
+    .Mul(a, b_op) => {
+      let kb = log2_exact(consts.get(b_op) ?? 0)
+      if kb > 0 {
+        return Fold { keep: a, drop: b_op, shift: kb }
+      }
+      let ka = log2_exact(consts.get(a) ?? 0)
+      if ka > 0 {
+        return Fold { keep: b_op, drop: a, shift: ka }
+      }
+    }
+    _ => {}
+  }
+  return Fold { keep: -1, drop: -1, shift: 0 }
+}
+
+fn needed_vals(f: ir.IrFunc, consts: Map<i64, i64>) -> Map<i64, bool> {
+  var needed: Map<i64, bool> = {}
+  for blk in f.blocks {
+    for inst in blk.insts {
+      let fold = fold_op(inst.op, consts)
+      for u in op_uses(inst.op) {
+        if u != fold.drop or u == fold.keep {
+          needed.set(u, true)
+        }
+      }
+    }
+  }
+  return needed
+}
+
+fn emit_fold(mut out: [u8], al: Alloc, dst: i64, fold: Fold) {
+  if fold.shift == 0 {
+    let rs = src_reg(mut out, al, fold.keep, RAX)
+    def_from(mut out, al, dst, rs)
+  } else {
+    let rd = dst_reg(al, dst, RAX)
+    load_into(mut out, al, fold.keep, rd)
+    emit_bytes(mut out, enc_shl_ri8(rd, fold.shift))
+    dst_done(mut out, al, dst, rd)
+  }
+}
+
+fn emit_arith(mut out: [u8], al: Alloc, consts: Map<i64, i64>, inst: ir.IrInst, a: i64, b_op: i64, kind: i64) {
+  let fold = fold_op(inst.op, consts)
+  if fold.keep >= 0 {
+    emit_fold(mut out, al, inst.dst, fold)
+  } else {
+    emit_alu(mut out, al, inst.dst, a, b_op, kind)
+  }
+}
+
+fn emit_divmod(mut out: [u8], al: Alloc, dst: i64, a: i64, b_op: i64, want_rem: bool) {
+  load_into(mut out, al, a, RAX)
+  let rb = src_reg(mut out, al, b_op, RCX)
+  emit_bytes(mut out, enc_cqo())
+  emit_bytes(mut out, enc_idiv_r(rb))
+  if want_rem {
+    def_from(mut out, al, dst, RDX)
+  } else {
+    def_from(mut out, al, dst, RAX)
+  }
+}
+
+fn emit_cmp_op(mut out: [u8], al: Alloc, dst: i64, a: i64, b_op: i64, cc: i64) {
+  let ra = src_reg(mut out, al, a, RAX)
+  let rb = src_reg(mut out, al, b_op, RCX)
+  let rd = dst_reg(al, dst, RAX)
+  emit_bytes(mut out, enc_cmp_rr(ra, rb))
+  emit_bytes(mut out, enc_setcc(cc, rd))
+  dst_done(mut out, al, dst, rd)
+}
+
+fn emit_rt_call(mut out: [u8], mut call_patches: [CallPatch], target: str) {
+  let disp_off = out.len() + 1
+  emit_bytes(mut out, enc_call(0))
+  call_patches.push(CallPatch { disp_off: disp_off, next_ip: out.len(), target: target })
+}
+
+fn compile_func(f: ir.IrFunc, mut out: [u8], mut call_patches: [CallPatch], mut str_lits: [str], mut str_patches: [StrPatch], mut gpatches: [GlobPatch], use_regs: bool) {
+  let slot_count = f.slots
+  let lv = compute_live(f)
+  let al = assign_regs(f, lv, use_regs)
+  let ncells = slot_count + al.spills
+  let raw_bytes = (ncells + al.saved.len()) * 8
+  let frame_size = ((raw_bytes + 15) / 16) * 16
+
+  emit_bytes(mut out, enc_push(RBP))
+  emit_bytes(mut out, enc_mov_rr(RBP, RSP))
+  if frame_size > 0 {
+    emit_bytes(mut out, enc_sub_ri32(RSP, frame_size))
+  }
+  emit_save_regs(mut out, al.saved, ncells, true)
+
+  let param_regs: [i64] = [RDI, RSI, RDX, RCX, R8, R9]
+  let param_lim = if f.params.len() < 6 { f.params.len() } else { 6 }
+  for pi in 0..param_lim {
+    if al.reg[pi] >= 0 or al.cell[pi] >= 0 {
+      def_from(mut out, al, pi, param_regs[pi])
+    }
+  }
+  for pi in param_lim..f.params.len() {
+    let src_disp = 16 + (pi - 6) * 8
+    if al.reg[pi] >= 0 {
+      emit_bytes(mut out, enc_load_d(al.reg[pi], RBP, src_disp))
+    } else if al.cell[pi] >= 0 {
+      emit_bytes(mut out, enc_load_d(RAX, RBP, src_disp))
+      emit_st_cell(mut out, al.cell[pi], RAX)
+    }
+  }
+
+  var bb_offs: [i64] = []
+  for _ in 0..f.blocks.len() {
+    bb_offs.push(0)
+  }
+  var b_patches: [BranchPatch] = []
+  var consts: Map<i64, i64> = {}
+  if use_regs {
+    consts = const_values(f)
+  }
+  let needed = needed_vals(f, consts)
+
+  for blk in f.blocks {
+    bb_offs[blk.id] = out.len()
+    for inst in blk.insts {
+      match inst.op {
+        .ConstI64(v) => {
+          if needed.has(inst.dst) or not consts.has(inst.dst) {
+            let rd = dst_reg(al, inst.dst, RAX)
+            emit_mov_imm64_smart(mut out, rd, v)
+            dst_done(mut out, al, inst.dst, rd)
+          }
+        }
+        .Add(a, b_op) => { emit_arith(mut out, al, consts, inst, a, b_op, 0) }
+        .Sub(a, b_op) => { emit_arith(mut out, al, consts, inst, a, b_op, 1) }
+        .Mul(a, b_op) => { emit_arith(mut out, al, consts, inst, a, b_op, 2) }
+        .BitAnd(a, b_op) => { emit_alu(mut out, al, inst.dst, a, b_op, 3) }
+        .BitOr(a, b_op) => { emit_alu(mut out, al, inst.dst, a, b_op, 4) }
+        .BitXor(a, b_op) => { emit_alu(mut out, al, inst.dst, a, b_op, 5) }
+        .Shl(a, b_op) => { emit_shift(mut out, al, inst.dst, a, b_op, true) }
+        .Shr(a, b_op) => { emit_shift(mut out, al, inst.dst, a, b_op, false) }
+        .Div(a, b_op) => { emit_divmod(mut out, al, inst.dst, a, b_op, false) }
+        .Mod(a, b_op) => { emit_divmod(mut out, al, inst.dst, a, b_op, true) }
+        .CmpEq(a, b_op) => { emit_cmp_op(mut out, al, inst.dst, a, b_op, CC_E) }
+        .CmpNe(a, b_op) => { emit_cmp_op(mut out, al, inst.dst, a, b_op, CC_NE) }
+        .CmpLt(a, b_op) => { emit_cmp_op(mut out, al, inst.dst, a, b_op, CC_L) }
+        .CmpLe(a, b_op) => { emit_cmp_op(mut out, al, inst.dst, a, b_op, CC_LE) }
+        .CmpGt(a, b_op) => { emit_cmp_op(mut out, al, inst.dst, a, b_op, CC_G) }
+        .CmpGe(a, b_op) => { emit_cmp_op(mut out, al, inst.dst, a, b_op, CC_GE) }
+        .Load(slot) => {
+          let sv = al.nvals + slot
+          let rd = dst_reg(al, inst.dst, RAX)
+          if al.reg[sv] >= 0 {
+            emit_mov(mut out, rd, al.reg[sv])
+          } else {
+            emit_ld_cell(mut out, rd, slot)
+          }
+          dst_done(mut out, al, inst.dst, rd)
+        }
+        .Store(slot, val) => {
+          let sv = al.nvals + slot
+          if al.reg[sv] >= 0 {
+            load_into(mut out, al, val, al.reg[sv])
+          } else {
+            let rs = src_reg(mut out, al, val, RAX)
+            emit_st_cell(mut out, slot, rs)
+          }
+        }
+        .Call(name, args) => {
+          let arg_lim = if args.len() < 6 { args.len() } else { 6 }
+          for ai in 0..arg_lim {
+            load_into(mut out, al, args[ai], param_regs[ai])
+          }
+          let extra_n = if args.len() > 6 { args.len() - 6 } else { 0 }
+          let extra_bytes = ((extra_n * 8 + 15) / 16) * 16
+          if extra_bytes > 0 {
+            emit_bytes(mut out, enc_sub_ri32(RSP, extra_bytes))
+            for ai in 6..args.len() {
+              let rs = src_reg(mut out, al, args[ai], RAX)
+              emit_bytes(mut out, enc_mov_store_mem(RSP, (ai - 6) * 8, rs))
+            }
+          }
+          emit_rt_call(mut out, mut call_patches, name)
+          if extra_bytes > 0 {
+            emit_bytes(mut out, enc_add_ri32(RSP, extra_bytes))
+          }
+          if inst.dst >= 0 {
+            def_from(mut out, al, inst.dst, RAX)
+          }
+        }
+        .CallInd(code, args) => {
+          let arg_lim = if args.len() < 6 { args.len() } else { 6 }
+          for ai in 0..arg_lim {
+            load_into(mut out, al, args[ai], param_regs[ai])
+          }
+          let extra_n = if args.len() > 6 { args.len() - 6 } else { 0 }
+          let extra_bytes = ((extra_n * 8 + 15) / 16) * 16
+          if extra_bytes > 0 {
+            emit_bytes(mut out, enc_sub_ri32(RSP, extra_bytes))
+            for ai in 6..args.len() {
+              let rs = src_reg(mut out, al, args[ai], RAX)
+              emit_bytes(mut out, enc_mov_store_mem(RSP, (ai - 6) * 8, rs))
+            }
+          }
+          load_into(mut out, al, code, RAX)
+          out.push(255)
+          out.push(208)
+          if extra_bytes > 0 {
+            emit_bytes(mut out, enc_add_ri32(RSP, extra_bytes))
+          }
+          if inst.dst >= 0 {
+            def_from(mut out, al, inst.dst, RAX)
+          }
+        }
+        .FuncAddr(name) => {
+          let rd = dst_reg(al, inst.dst, RAX)
+          let disp_off = out.len() + 3
+          emit_bytes(mut out, enc_lea_rip(rd, 0))
+          call_patches.push(CallPatch { disp_off: disp_off, next_ip: out.len(), target: name })
+          dst_done(mut out, al, inst.dst, rd)
+        }
+        .Br(tbb) => {
+          let disp_off = out.len() + 1
+          emit_bytes(mut out, enc_jmp(0))
+          b_patches.push(BranchPatch { disp_off: disp_off, next_ip: out.len(), target_bb: tbb })
+        }
+        .CondBr(cond_v, then_bb, else_bb) => {
+          let rc = src_reg(mut out, al, cond_v, RAX)
+          emit_bytes(mut out, enc_test_rr(rc, rc))
+          let j_disp = out.len() + 2
+          emit_bytes(mut out, enc_jcc(CC_NE, 0))
+          b_patches.push(BranchPatch { disp_off: j_disp, next_ip: out.len(), target_bb: then_bb })
+          let e_disp = out.len() + 1
+          emit_bytes(mut out, enc_jmp(0))
+          b_patches.push(BranchPatch { disp_off: e_disp, next_ip: out.len(), target_bb: else_bb })
+        }
+        .Ret(v) => {
+          if v >= 0 {
+            load_into(mut out, al, v, RAX)
+          } else {
+            emit_bytes(mut out, enc_mov_ri32(RAX, 0))
+          }
+          emit_save_regs(mut out, al.saved, ncells, false)
+          emit_epilogue(mut out)
+        }
+        .PrintI64(v) => {
+          load_into(mut out, al, v, RDI)
+          emit_rt_call(mut out, mut call_patches, "__print_i64")
+        }
+        .PrintBool(v) => {
+          load_into(mut out, al, v, RDI)
+          emit_rt_call(mut out, mut call_patches, "__print_bool")
+        }
+        .Exit(v) => {
+          load_into(mut out, al, v, RDI)
+          emit_bytes(mut out, enc_mov_ri32(RAX, 60))
+          emit_bytes(mut out, enc_syscall())
+        }
+        .ConstStr(s) => {
+          let sidx = intern_str(mut str_lits, s)
+          let rd = dst_reg(al, inst.dst, RAX)
+          let disp_off = out.len() + 3
+          emit_bytes(mut out, enc_lea_rip(rd, 0))
+          str_patches.push(StrPatch { disp_off: disp_off, next_ip: out.len(), str_idx: sidx })
+          dst_done(mut out, al, inst.dst, rd)
+        }
+        .Alloc(sz) => {
+          var asz = ((sz + 7) / 8) * 8
+          if asz < 8 { asz = 8 }
+          let rd = dst_reg(al, inst.dst, RAX)
+          emit_mov(mut out, rd, R15)
+          emit_bytes(mut out, enc_add_ri32(R15, asz))
+          dst_done(mut out, al, inst.dst, rd)
+        }
+        .FieldGet(base_ptr, off) => {
+          let rb = src_reg(mut out, al, base_ptr, RAX)
+          let rd = dst_reg(al, inst.dst, RAX)
+          emit_bytes(mut out, enc_load_d(rd, rb, off))
+          dst_done(mut out, al, inst.dst, rd)
+        }
+        .FieldSet(base_ptr, off, val) => {
+          let rb = src_reg(mut out, al, base_ptr, RAX)
+          let rv = src_reg(mut out, al, val, RCX)
+          emit_bytes(mut out, enc_store_d(rb, off, rv))
+        }
+        .IndexGet(base_ptr, idx_v) => {
+          let rb = src_reg(mut out, al, base_ptr, RAX)
+          let ri = src_reg(mut out, al, idx_v, RCX)
+          let rd = dst_reg(al, inst.dst, RAX)
+          emit_bytes(mut out, enc_load_idx8(rd, rb, ri))
+          dst_done(mut out, al, inst.dst, rd)
+        }
+        .IndexSet(base_ptr, idx_v, val) => {
+          let rb = src_reg(mut out, al, base_ptr, RAX)
+          let ri = src_reg(mut out, al, idx_v, RCX)
+          let rv = src_reg(mut out, al, val, RDX)
+          emit_bytes(mut out, enc_store_idx8(rb, ri, rv))
+        }
+        .ByteGet(base_ptr, idx_v) => {
+          let rb = src_reg(mut out, al, base_ptr, RAX)
+          let ri = src_reg(mut out, al, idx_v, RCX)
+          let rd = dst_reg(al, inst.dst, RAX)
+          emit_bytes(mut out, enc_load_byte_idx(rd, rb, ri))
+          dst_done(mut out, al, inst.dst, rd)
+        }
+        .ByteSet(base_ptr, idx_v, val_v) => {
+          let rb = src_reg(mut out, al, base_ptr, RAX)
+          let ri = src_reg(mut out, al, idx_v, RCX)
+          let rv = src_reg(mut out, al, val_v, RDX)
+          emit_bytes(mut out, enc_store_byte_idx(rb, ri, rv))
+        }
+        .AllocDyn(sz_v) => {
+          load_into(mut out, al, sz_v, RCX)
+          emit_bytes(mut out, enc_add_ri32(RCX, 7))
+          emit_bytes(mut out, enc_and_ri8(RCX, -8))
+          let rd = dst_reg(al, inst.dst, RAX)
+          emit_mov(mut out, rd, R15)
+          emit_bytes(mut out, enc_add_rr(R15, RCX))
+          dst_done(mut out, al, inst.dst, rd)
+        }
+        .HeapBase => {
+          let rd = dst_reg(al, inst.dst, RAX)
+          emit_glob_load(mut out, mut gpatches, rd, 2)
+          dst_done(mut out, al, inst.dst, rd)
+        }
+        .PrintStr(ptr_v, len_v) => {
+          load_into(mut out, al, ptr_v, RDI)
+          load_into(mut out, al, len_v, RSI)
+          emit_rt_call(mut out, mut call_patches, "__print_str")
+        }
+        .ReadFile(p_v) => {
+          load_into(mut out, al, p_v, RDI)
+          emit_rt_call(mut out, mut call_patches, "__rt_read_file")
+          if inst.dst >= 0 {
+            def_from(mut out, al, inst.dst, RAX)
+          }
+        }
+        .WriteFile(p_v, b_v) => {
+          load_into(mut out, al, p_v, RDI)
+          load_into(mut out, al, b_v, RSI)
+          emit_rt_call(mut out, mut call_patches, "__rt_write_file")
+          if inst.dst >= 0 {
+            def_from(mut out, al, inst.dst, RAX)
+          }
+        }
+        .FileExists(p_v) => {
+          load_into(mut out, al, p_v, RDI)
+          emit_rt_call(mut out, mut call_patches, "__rt_file_exists")
+          if inst.dst >= 0 {
+            def_from(mut out, al, inst.dst, RAX)
+          }
+        }
+        .ArgCount => {
+          let rd = dst_reg(al, inst.dst, RAX)
+          emit_glob_load(mut out, mut gpatches, rd, 0)
+          dst_done(mut out, al, inst.dst, rd)
+        }
+        .ArgAt(i_v) => {
+          load_into(mut out, al, i_v, RDI)
+          emit_rt_call(mut out, mut call_patches, "__rt_arg_at")
+          if inst.dst >= 0 {
+            def_from(mut out, al, inst.dst, RAX)
+          }
+        }
+        .Float(_, _, _) => { emit_bytes(mut out, [0x0F, 0x0B]) }
+        .SlotAddr(_) => { emit_bytes(mut out, [0x0F, 0x0B]) }
+      }
+    }
+  }
+
+  for bp in b_patches {
+    let target_off = bb_offs[bp.target_bb]
+    patch_u32_le(mut out, bp.disp_off, target_off - bp.next_ip)
+  }
+}
+
+pub fn compile_ir_to_x86_64(m: ir.IrModule) -> [u8] {
+  return compile_module(m, true)
+}
+
+fn compile_module(m: ir.IrModule, use_regs: bool) -> [u8] {
+  var out: [u8] = []
+  var func_locs: [FuncLoc] = []
+  var call_patches: [CallPatch] = []
+  var str_lits: [str] = []
+  var str_patches: [StrPatch] = []
+  var gpatches: [GlobPatch] = []
+
+  var has_main = false
+  var need_heap = false
+  var need_globals = false
+  for f in m.funcs {
+    if f.name == "main" {
+      has_main = true
+    }
+    for blk in f.blocks {
+      for inst in blk.insts {
+        match inst.op {
+          .Alloc(_) => { need_heap = true }
+          .AllocDyn(_) => { need_heap = true }
+          .ReadFile(_) => { need_heap = true }
+          .WriteFile(_, _) => { need_heap = true }
+          .ArgAt(_) => {
+            need_heap = true
+            need_globals = true
+          }
+          .ArgCount => { need_globals = true }
+          .HeapBase => { need_globals = true }
+          _ => {}
+        }
+      }
+    }
+  }
+
+  if need_globals {
+    emit_bytes(mut out, enc_mov_load_mem(RAX, RSP, 0))
+    emit_glob_store(mut out, mut gpatches, 0, RAX)
+    emit_bytes(mut out, enc_mov_rr(RAX, RSP))
+    emit_bytes(mut out, enc_add_ri32(RAX, 8))
+    emit_glob_store(mut out, mut gpatches, 1, RAX)
+  }
+
+  if need_heap {
+    emit_bytes(mut out, enc_mov_ri32(RAX, 9))
+    emit_bytes(mut out, enc_mov_ri32(RDI, 0))
+    emit_bytes(mut out, enc_mov_ri32(RSI, 1073741824))
+    emit_bytes(mut out, enc_mov_ri32(RDX, 3))
+    emit_bytes(mut out, enc_mov_ri32(R10, 0x22))
+    emit_bytes(mut out, enc_mov_ri64(R8, -1))
+    emit_bytes(mut out, enc_mov_ri32(R9, 0))
+    emit_bytes(mut out, enc_syscall())
+    if need_globals {
+      emit_glob_store(mut out, mut gpatches, 2, RAX)
+    }
+    emit_bytes(mut out, enc_mov_rr(R15, RAX))
+    emit_bytes(mut out, enc_add_ri32(R15, 64))
+  }
+
+  if has_main {
+    emit_rt_call(mut out, mut call_patches, "main")
+    emit_bytes(mut out, enc_mov_rr(RDI, RAX))
+  } else {
+    emit_bytes(mut out, enc_mov_ri32(RDI, 0))
+  }
+  emit_bytes(mut out, enc_mov_ri32(RAX, 60))
+  emit_bytes(mut out, enc_syscall())
+
+  for f in m.funcs {
+    func_locs.push(FuncLoc { name: f.name, byte_off: out.len() })
+    compile_func(f, mut out, mut call_patches, mut str_lits, mut str_patches, mut gpatches, use_regs)
+  }
+
+  var need_print = false
+  var need_print_str = false
+  var need_print_bool = false
+  var need_read_file = false
+  var need_write_file = false
+  var need_file_exists = false
+  var need_arg_at = false
+  for cp in call_patches {
+    if cp.target == "__print_i64" {
+      need_print = true
+    }
+    if cp.target == "__print_str" {
+      need_print_str = true
+    }
+    if cp.target == "__print_bool" {
+      need_print_bool = true
+    }
+    if cp.target == "__rt_read_file" {
+      need_read_file = true
+    }
+    if cp.target == "__rt_write_file" {
+      need_write_file = true
+    }
+    if cp.target == "__rt_file_exists" {
+      need_file_exists = true
+    }
+    if cp.target == "__rt_arg_at" {
+      need_arg_at = true
+    }
+  }
+  if need_print {
+    func_locs.push(FuncLoc { name: "__print_i64", byte_off: out.len() })
+    emit_print_i64_helper(mut out)
+  }
+  if need_print_str {
+    func_locs.push(FuncLoc { name: "__print_str", byte_off: out.len() })
+    emit_print_str_helper(mut out)
+  }
+  var need_sys_err = false
+  for cp in call_patches { if cp.target == "__sys_err" { need_sys_err = true } }
+  if need_sys_err {
+    func_locs.push(FuncLoc { name: "__sys_err", byte_off: out.len() })
+    emit_sys_err_helper(mut out)
+  }
+  if need_print_bool {
+    func_locs.push(FuncLoc { name: "__print_bool", byte_off: out.len() })
+    emit_print_bool_helper(mut out)
+  }
+  if need_read_file {
+    func_locs.push(FuncLoc { name: "__rt_read_file", byte_off: out.len() })
+    emit_read_file_helper(mut out)
+  }
+  if need_write_file {
+    func_locs.push(FuncLoc { name: "__rt_write_file", byte_off: out.len() })
+    emit_write_file_helper(mut out)
+  }
+  if need_file_exists {
+    func_locs.push(FuncLoc { name: "__rt_file_exists", byte_off: out.len() })
+    emit_file_exists_helper(mut out)
+  }
+  if need_arg_at {
+    func_locs.push(FuncLoc { name: "__rt_arg_at", byte_off: out.len() })
+    emit_arg_at_helper(mut out, mut gpatches)
+  }
+
+  for cp in call_patches {
+    let t_off = find_func(func_locs, cp.target)
+    if t_off >= 0 {
+      patch_u32_le(mut out, cp.disp_off, t_off - cp.next_ip)
+    } else {
+      out[cp.disp_off - 1] = 15
+      out[cp.disp_off] = 11
+      out[cp.disp_off + 1] = 144
+      out[cp.disp_off + 2] = 144
+      out[cp.disp_off + 3] = 144
+    }
+  }
+
+  var str_data_offs: [i64] = []
+  for s in str_lits {
+    let data_off = out.len() + 8
+    str_data_offs.push(data_off)
+    push_u64_le(mut out, s.byte_len())
+    for i in 0..s.byte_len() {
+      out.push(s.byte_at(i))
+    }
+    push_u8(mut out, 0)
+    while (out.len() % 8) != 0 {
+      push_u8(mut out, 0)
+    }
+  }
+
+  for sp in str_patches {
+    let target_off = str_data_offs[sp.str_idx]
+    patch_u32_le(mut out, sp.disp_off, target_off - sp.next_ip)
+  }
+
+  if gpatches.len() > 0 {
+    while (out.len() % 8) != 0 {
+      push_u8(mut out, 0)
+    }
+    let glob_off = out.len()
+    for _ in 0..24 {
+      push_u8(mut out, 0)
+    }
+    for gp in gpatches {
+      patch_u32_le(mut out, gp.disp_off, glob_off + gp.slot * 8 - (gp.disp_off + 4))
+    }
+  }
+
+  return out
+}
+
+pub fn emit_elf64_x86_64(code: [u8]) -> [u8] {
+  let hdr_size = 64
+  let phdr_size = 56
+  let entry_off = hdr_size + phdr_size
+  let vaddr_base = 0x400000
+  let total_size = entry_off + code.len()
+
+  var out: [u8] = []
+  push_u8(mut out, 0x7F)
+  push_u8(mut out, 69)
+  push_u8(mut out, 76)
+  push_u8(mut out, 70)
+  push_u8(mut out, 2)
+  push_u8(mut out, 1)
+  push_u8(mut out, 1)
+  for _ in 0..9 {
+    push_u8(mut out, 0)
+  }
+  push_u16_le(mut out, 2)
+  push_u16_le(mut out, 62)
+  push_u32_le(mut out, 1)
+  push_u64_le(mut out, vaddr_base + entry_off)
+  push_u64_le(mut out, hdr_size)
+  push_u64_le(mut out, 0)
+  push_u32_le(mut out, 0)
+  push_u16_le(mut out, hdr_size)
+  push_u16_le(mut out, phdr_size)
+  push_u16_le(mut out, 1)
+  push_u16_le(mut out, 0)
+  push_u16_le(mut out, 0)
+  push_u16_le(mut out, 0)
+
+  push_u32_le(mut out, 1)
+  push_u32_le(mut out, 7)
+  push_u64_le(mut out, 0)
+  push_u64_le(mut out, vaddr_base)
+  push_u64_le(mut out, vaddr_base)
+  push_u64_le(mut out, total_size)
+  push_u64_le(mut out, total_size)
+  push_u64_le(mut out, 0x1000)
+
+  for b in code {
+    out.push(b)
+  }
+  return out
+}
+
+test "exact x86_64 instruction encodings" {
+  let p = enc_push(RBP)
+  assert p.len() == 1 and p[0] == 0x55
+  let pp = enc_pop(RBP)
+  assert pp.len() == 1 and pp[0] == 0x5D
+  let m = enc_mov_rr(RBP, RSP)
+  assert m.len() == 3 and m[0] == 0x48 and m[1] == 0x89 and m[2] == 0xE5
+  let mi = enc_mov_ri64(RAX, 0x123456789ABCDEF0)
+  assert mi.len() == 10 and mi[0] == 0x48 and mi[1] == 0xB8 and mi[2] == 0xF0 and mi[9] == 0x12
+  let add = enc_add_rr(RAX, RCX)
+  assert add.len() == 3 and add[0] == 0x48 and add[1] == 0x01 and add[2] == 0xC8
+  let sub = enc_sub_rr(RAX, RCX)
+  assert sub.len() == 3 and sub[0] == 0x48 and sub[1] == 0x29 and sub[2] == 0xC8
+  let mul = enc_imul_rr(RAX, RCX)
+  assert mul.len() == 4 and mul[0] == 0x48 and mul[1] == 0x0F and mul[2] == 0xAF and mul[3] == 0xC1
+  let cq = enc_cqo()
+  assert cq.len() == 2 and cq[0] == 0x48 and cq[1] == 0x99
+  let idv = enc_idiv_r(RCX)
+  assert idv.len() == 3 and idv[0] == 0x48 and idv[1] == 0xF7 and idv[2] == 0xF9
+  let cmp = enc_cmp_rr(RAX, RCX)
+  assert cmp.len() == 3 and cmp[0] == 0x48 and cmp[1] == 0x39 and cmp[2] == 0xC8
+  let sc = enc_setcc(CC_E, RAX)
+  assert sc.len() == 7 and sc[0] == 0x0F and sc[1] == 0x94 and sc[2] == 0xC0 and sc[3] == 0x48
+  let rt = enc_ret()
+  assert rt.len() == 1 and rt[0] == 0xC3
+  let sy = enc_syscall()
+  assert sy.len() == 2 and sy[0] == 0x0F and sy[1] == 0x05
+}
+
+test "compile ir to elf64 x86_64 executable" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "struct Point { x: i64, y: i64 }\nfn add(a: i64, b: i64) -> i64 { return a + b }\nfn main() -> i64 {\n  let p = Point { x: 19, y: 23 }\n  print(\"x64\")\n  print(p.x)\n  return add(p.x, p.y)\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.lower_program(tree)
+  let code = compile_ir_to_x86_64(m)
+  assert code.len() > 20
+  let elf = emit_elf64_x86_64(code)
+  assert elf.len() == 120 + code.len()
+  assert elf[0] == 0x7F and elf[1] == 69 and elf[2] == 76 and elf[3] == 70
+  assert elf[4] == 2 and elf[5] == 1 and elf[6] == 1
+  assert elf[16] == 2 and elf[17] == 0
+  assert elf[18] == 62 and elf[19] == 0
+  assert elf[24] == 0x78 and elf[25] == 0x00 and elf[26] == 0x40 and elf[27] == 0x00
+}
+
+test "compile native arrays to elf64 x86_64 executable" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "fn main() -> i64 {\n  var arr: [i64] = [1, 2, 3, 4]\n  var i = 0\n  var sum = 0\n  while i < arr.len() {\n    arr[i] = arr[i] + 1\n    sum = sum + arr[i]\n    i = i + 1\n  }\n  print(sum)\n  return sum\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.lower_program(tree)
+  let code = compile_ir_to_x86_64(m)
+  assert code.len() > 20
+  let elf = emit_elf64_x86_64(code)
+  assert elf.len() == 120 + code.len()
+  assert elf[0] == 0x7F and elf[1] == 69 and elf[2] == 76 and elf[3] == 70
+  assert elf[4] == 2 and elf[5] == 1 and elf[6] == 1
+}
+
+test "compile array mutation and while sum to elf64 x86_64 executable" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "fn main() -> i64 {\n  var arr: [i64] = [10, 20, 30]\n  var i: i64 = 0\n  var total: i64 = 0\n  while i < arr.len() {\n    arr[i] = arr[i] * 2\n    total = total + arr[i]\n    i = i + 1\n  }\n  return total + arr.len()\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.lower_program(tree)
+  let code = compile_ir_to_x86_64(m)
+  assert code.len() > 20
+  let elf = emit_elf64_x86_64(code)
+  assert elf.len() == 120 + code.len()
+  assert elf[0] == 0x7F and elf[1] == 69 and elf[2] == 76 and elf[3] == 70
+}
+
+test "compile dynamic print str to elf64 x86_64 executable" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "fn main() -> i64 {\n  let s = \"hello\"\n  print(s)\n  return 0\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.lower_program(tree)
+  let code = compile_ir_to_x86_64(m)
+  assert code.len() > 20
+  let elf = emit_elf64_x86_64(code)
+  assert elf.len() == 120 + code.len()
+  assert elf[0] == 0x7F and elf[1] == 69 and elf[2] == 76 and elf[3] == 70
+  assert elf[4] == 2 and elf[5] == 1 and elf[6] == 1
+}
+
+test "compile byteset and allocdyn to elf64 x86_64 executable" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "fn main() -> i64 {\n  let buf = __alloc_dyn(16)\n  let _ = __byte_set(buf, 0, 65)\n  let _ = __byte_set(buf, 1, 0)\n  print(buf)\n  return __byte_get(buf, 0)\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.lower_program(tree)
+  let code = compile_ir_to_x86_64(m)
+  assert code.len() > 20
+  let elf = emit_elf64_x86_64(code)
+  assert elf.len() == 120 + code.len()
+  assert elf[0] == 0x7F and elf[1] == 69 and elf[2] == 76 and elf[3] == 70
+}
+
+test "compile syscall helpers to elf64 x86_64 executable" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "fn main() -> i64 {\n  let e = __rt_file_exists(\"/tmp/nope\")\n  let w = __rt_write_file(\"/tmp/x\", \"hi\", 2)\n  let r = __rt_read_file(\"/tmp/x\")\n  print(r)\n  return e + w\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.lower_program(tree)
+  let code = compile_ir_to_x86_64(m)
+  assert code.len() > 20
+  let elf = emit_elf64_x86_64(code)
+  assert elf.len() == 120 + code.len()
+  assert elf[0] == 0x7F and elf[1] == 69 and elf[2] == 76 and elf[3] == 70
+}
+
+test "x86_64 print bool helper and trap on unresolved call" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let tree = parser.parse("fn main() {\n  print(1 < 2)\n}\n", 0, wm, mut ds)
+  assert ds.is_empty()
+  let code = compile_ir_to_x86_64(ir.lower_program(tree))
+  var found_true = false
+  var found_false = false
+  var i = 0
+  while i + 5 < code.len() {
+    if code[i] == 0x74 and code[i + 1] == 0x72 and code[i + 2] == 0x75 and code[i + 3] == 0x65 and code[i + 4] == 0x0A { found_true = true }
+    if code[i] == 0x66 and code[i + 1] == 0x61 and code[i + 2] == 0x6C and code[i + 3] == 0x73 and code[i + 4] == 0x65 and code[i + 5] == 0x0A { found_false = true }
+    i += 1
+  }
+  assert found_true and found_false
+  var ds2: [lexer.Diag] = []
+  let tree2 = parser.parse("fn main() {\n  nope()\n}\n", 0, wm, mut ds2)
+  assert ds2.is_empty()
+  let code2 = compile_ir_to_x86_64(ir.lower_program(tree2))
+  var trap = false
+  var j = 0
+  while j + 4 < code2.len() {
+    if code2[j] == 0x0F and code2[j + 1] == 0x0B and code2[j + 2] == 0x90 and code2[j + 3] == 0x90 and code2[j + 4] == 0x90 { trap = true }
+    j += 1
+  }
+  assert trap
+}
+
+test "x86_64 env args and write text compile to elf64" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "import std.env\nimport std.fs\nfn main() {\n  let args = env.args()\n  print(args.len())\n  print(args[0])\n  fs.write_text(\"/tmp/o\", \"hi\")\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let code = compile_ir_to_x86_64(ir.lower_program(tree))
+  let elf = emit_elf64_x86_64(code)
+  assert elf.len() == 120 + code.len()
+  assert elf[0] == 0x7F and elf[1] == 69 and elf[2] == 76 and elf[3] == 70
+}
+
+fn mk_inst(dst: i64, take op: ir.IrOp) -> ir.IrInst {
+  return ir.IrInst { dst: dst, ty: .Int64, op: op }
+}
+
+fn mk_block(id: i64, take insts: [ir.IrInst]) -> ir.IrBlock {
+  return ir.IrBlock { id: id, label: "bb", insts: insts }
+}
+
+fn mk_func(slots: i64, params: [ir.IrParam], take blocks: [ir.IrBlock]) -> ir.IrFunc {
+  return ir.IrFunc { name: "k", params: params.clone(), ret: .Int64, slots: slots, blocks: blocks }
+}
+
+fn mk_loop_func() -> ir.IrFunc {
+  var b0: [ir.IrInst] = []
+  b0.push(mk_inst(0, .ConstI64(5)))
+  b0.push(mk_inst(1, .ConstI64(0)))
+  b0.push(mk_inst(-1, .Store(0, 1)))
+  b0.push(mk_inst(-1, .Br(1)))
+  var b1: [ir.IrInst] = []
+  b1.push(mk_inst(2, .Load(0)))
+  b1.push(mk_inst(3, .ConstI64(10)))
+  b1.push(mk_inst(4, .CmpLt(2, 3)))
+  b1.push(mk_inst(-1, .CondBr(4, 2, 3)))
+  var b2: [ir.IrInst] = []
+  b2.push(mk_inst(5, .Load(0)))
+  b2.push(mk_inst(6, .Add(5, 0)))
+  b2.push(mk_inst(-1, .Store(0, 6)))
+  b2.push(mk_inst(-1, .Br(1)))
+  var b3: [ir.IrInst] = []
+  b3.push(mk_inst(7, .Load(0)))
+  b3.push(mk_inst(-1, .Ret(7)))
+  var blocks: [ir.IrBlock] = []
+  blocks.push(mk_block(0, take b0))
+  blocks.push(mk_block(1, take b1))
+  blocks.push(mk_block(2, take b2))
+  blocks.push(mk_block(3, take b3))
+  let no_params: [ir.IrParam] = []
+  return mk_func(1, no_params, take blocks)
+}
+
+fn count_stack_ops(code: [u8]) -> i64 {
+  var n = 0
+  var i = 0
+  while i + 2 < code.len() {
+    let rex = code[i] as i64
+    let op = code[i + 1] as i64
+    let mrm = (code[i + 2] as i64) & 0xC7
+    if (rex == 0x48 or rex == 0x4C) and (op == 0x8B or op == 0x89) and (mrm == 0x45 or mrm == 0x85) {
+      n += 1
+    }
+    i += 1
+  }
+  return n
+}
+
+fn bytes_eq(code: [u8], at: i64, want: [u8]) -> bool {
+  if at < 0 or at + want.len() > code.len() {
+    return false
+  }
+  for i in 0..want.len() {
+    if code[at + i] != want[i] {
+      return false
+    }
+  }
+  return true
+}
+
+fn lower_src(src: str) -> ir.IrModule {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  return ir.lower_program(tree)
+}
+
+fn compile_one(f: ir.IrFunc, use_regs: bool) -> [u8] {
+  var out: [u8] = []
+  var cp: [CallPatch] = []
+  var sl: [str] = []
+  var sp: [StrPatch] = []
+  var gp: [GlobPatch] = []
+  compile_func(f, mut out, mut cp, mut sl, mut sp, mut gp, use_regs)
+  return out
+}
+
+test "x86_64 register allocator instruction encodings" {
+  assert bytes_eq(enc_and_rr(RAX, RCX), 0, [0x48, 0x21, 0xC8])
+  assert bytes_eq(enc_or_rr(RAX, RCX), 0, [0x48, 0x09, 0xC8])
+  assert bytes_eq(enc_xor_rr(RAX, RCX), 0, [0x48, 0x31, 0xC8])
+  assert bytes_eq(enc_and_rr(R10, RBX), 0, [0x49, 0x21, 0xDA])
+  assert bytes_eq(enc_or_rr(RBX, R12), 0, [0x4C, 0x09, 0xE3])
+  assert bytes_eq(enc_test_rr(RAX, RAX), 0, [0x48, 0x85, 0xC0])
+  assert bytes_eq(enc_test_rr(R10, R10), 0, [0x4D, 0x85, 0xD2])
+  assert bytes_eq(enc_shl_cl(RAX), 0, [0x48, 0xD3, 0xE0])
+  assert bytes_eq(enc_sar_cl(R10), 0, [0x49, 0xD3, 0xFA])
+  assert bytes_eq(enc_and_ri8(RCX, -8), 0, [0x48, 0x83, 0xE1, 0xF8])
+  assert bytes_eq(enc_mov_ri32_zx(RAX, 5), 0, [0xB8, 5, 0, 0, 0])
+  assert bytes_eq(enc_mov_ri32_zx(R10, 5), 0, [0x41, 0xBA, 5, 0, 0, 0])
+  assert bytes_eq(enc_load_d(RAX, RBP, -8), 0, [0x48, 0x8B, 0x45, 0xF8])
+  assert bytes_eq(enc_load_d(R11, RBP, -128), 0, [0x4C, 0x8B, 0x5D, 0x80])
+  assert bytes_eq(enc_load_d(RAX, RSP, 8), 0, [0x48, 0x8B, 0x44, 0x24, 0x08])
+  assert enc_load_d(RAX, RBP, -129).len() == 7
+  assert enc_load_d(RAX, RBP, 128).len() == 7
+  assert bytes_eq(enc_store_d(RBP, -16, RBX), 0, [0x48, 0x89, 0x5D, 0xF0])
+  assert bytes_eq(enc_store_d(R12, 8, R10), 0, [0x4D, 0x89, 0x54, 0x24, 0x08])
+  assert bytes_eq(enc_load_idx8(RAX, RBX, RCX), 0, [0x48, 0x8B, 0x44, 0xCB, 0x08])
+  assert bytes_eq(enc_store_idx8(R12, R10, R11), 0, [0x4F, 0x89, 0x5C, 0xD4, 0x08])
+  assert bytes_eq(enc_load_byte_idx(RAX, RBX, RCX), 0, [0x48, 0x0F, 0xB6, 0x44, 0x0B, 0x00])
+  assert bytes_eq(enc_load_byte_idx(R10, R13, R11), 0, [0x4F, 0x0F, 0xB6, 0x54, 0x1D, 0x00])
+  assert bytes_eq(enc_store_byte_idx(RBX, RCX, RDX), 0, [0x40, 0x88, 0x54, 0x0B, 0x00])
+  assert bytes_eq(enc_store_byte_idx(R13, R12, R10), 0, [0x47, 0x88, 0x54, 0x25, 0x00])
+  assert bytes_eq(enc_load_rip(RAX, 16), 0, [0x48, 0x8B, 0x05, 0x10, 0, 0, 0])
+  assert bytes_eq(enc_store_rip(16, R11), 0, [0x4C, 0x89, 0x1D, 0x10, 0, 0, 0])
+}
+
+test "x86_64 live intervals cover loops and back edges" {
+  let f = mk_loop_func()
+  let lv = compute_live(f)
+  assert lv.nvals == 8
+  assert lv.nvars == 9
+  assert lv.npos == 15
+  assert lv.first[0] == 1
+  assert lv.last[0] >= 12
+  assert lv.first[2] == 5 and lv.last[2] == 7
+  assert lv.first[5] == 9 and lv.last[5] == 10
+  assert lv.first[6] == 10 and lv.last[6] == 11
+  let sv = lv.nvals
+  assert lv.first[sv] <= 3
+  assert lv.last[sv] >= 13
+  assert lv.bstart[1] == 5 and lv.bend[1] == 8
+  assert lv.bstart[2] == 9 and lv.bend[2] == 12
+  var prev = -1
+  for v in lv.order {
+    assert lv.first[v] >= prev
+    prev = lv.first[v]
+  }
+  for v in 0..lv.nvars {
+    assert lv.crosses[v] == 0
+  }
+  assert lv.weight[sv] > lv.weight[7]
+  assert lv.weight[0] >= 9
+}
+
+test "x86_64 loop carried values keep distinct registers" {
+  let f = mk_loop_func()
+  let lv = compute_live(f)
+  let al = assign_regs(f, lv, true)
+  assert alloc_consistent(lv, al)
+  assert al.spills == 0
+  for v in 0..lv.nvars {
+    assert al.reg[v] >= 0
+    assert al.reg[v] != RAX and al.reg[v] != RCX and al.reg[v] != RDX
+    assert al.reg[v] != RSP and al.reg[v] != RBP and al.reg[v] != R15
+  }
+  assert al.reg[0] != al.reg[lv.nvals]
+  assert al.reg[0] != al.reg[2]
+  assert al.reg[0] != al.reg[5]
+  assert al.reg[0] != al.reg[6]
+  assert al.reg[lv.nvals] != al.reg[2]
+  assert al.reg[lv.nvals] != al.reg[5]
+  assert al.reg[lv.nvals] != al.reg[6]
+}
+
+test "x86_64 values live across calls use callee saved registers" {
+  var b0: [ir.IrInst] = []
+  let no_args: [i64] = []
+  b0.push(mk_inst(0, .ConstI64(1)))
+  b0.push(mk_inst(1, .Call("foo", no_args)))
+  b0.push(mk_inst(2, .Add(0, 1)))
+  b0.push(mk_inst(-1, .Ret(2)))
+  var blocks: [ir.IrBlock] = []
+  blocks.push(mk_block(0, take b0))
+  let no_params: [ir.IrParam] = []
+  let f = mk_func(0, no_params, take blocks)
+  let lv = compute_live(f)
+  assert lv.crosses[0] == 1
+  assert lv.crosses[1] == 0
+  assert lv.crosses[2] == 0
+  let al = assign_regs(f, lv, true)
+  assert alloc_consistent(lv, al)
+  assert ra_is_callee(al.reg[0])
+  assert ra_is_caller(al.reg[1])
+  assert ra_is_caller(al.reg[2])
+  assert al.saved.len() == 1 and al.saved[0] == al.reg[0]
+  let code = compile_one(f, true)
+  assert bytes_eq(code, 0, enc_push(RBP))
+  assert bytes_eq(code, 1, enc_mov_rr(RBP, RSP))
+  assert bytes_eq(code, 4, enc_sub_ri32(RSP, 16))
+  assert bytes_eq(code, 11, enc_store_d(RBP, -8, al.reg[0]))
+  let plain = compile_one(f, false)
+  assert code.len() < plain.len()
+}
+
+test "x86_64 register pressure spills cleanly and stays consistent" {
+  var b0: [ir.IrInst] = []
+  for i in 0..14 {
+    b0.push(mk_inst(i, .ConstI64(i + 1)))
+  }
+  var acc = 0
+  b0.push(mk_inst(14, .Add(0, 1)))
+  acc = 14
+  for i in 2..14 {
+    b0.push(mk_inst(acc + 1, .Add(acc, i)))
+    acc += 1
+  }
+  b0.push(mk_inst(-1, .Ret(acc)))
+  var blocks: [ir.IrBlock] = []
+  blocks.push(mk_block(0, take b0))
+  let no_params: [ir.IrParam] = []
+  let f = mk_func(0, no_params, take blocks)
+  let lv = compute_live(f)
+  let al = assign_regs(f, lv, true)
+  assert alloc_consistent(lv, al)
+  assert al.spills >= 8
+  var in_reg = 0
+  var in_mem = 0
+  for v in 0..lv.nvars {
+    if lv.first[v] >= 0 {
+      if al.reg[v] >= 0 {
+        in_reg += 1
+      } else {
+        in_mem += 1
+        assert al.cell[v] >= f.slots
+      }
+    }
+  }
+  assert in_reg >= 6
+  assert in_mem == al.spills
+  assert al.saved.len() == 4
+  let code = compile_one(f, true)
+  let frame = ((al.spills + al.saved.len()) * 8 + 15) / 16 * 16
+  assert bytes_eq(code, 4, enc_sub_ri32(RSP, frame))
+  assert bytes_eq(code, 11, enc_store_d(RBP, 0 - (al.spills + 1) * 8, al.saved[0]))
+}
+
+test "x86_64 spill choice keeps hot loop variables in registers" {
+  var src = "fn hot(n: i64) -> i64 {\n"
+  for i in 0..12 {
+    src = "${src}  var c${i} = ${i + 1}\n"
+  }
+  src = "${src}  var i = 0\n  var acc = 0\n  while i < n {\n    acc = acc + i * 3 + i % 7\n    i = i + 1\n  }\n"
+  src = "${src}  return acc + c0 + c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 + c9 + c10 + c11\n}\nfn main() -> i64 {\n  return hot(10)\n}\n"
+  let m = lower_src(src)
+  var found = false
+  for f in m.funcs {
+    if f.name == "hot" {
+      found = true
+      let lv = compute_live(f)
+      let al = assign_regs(f, lv, true)
+      assert alloc_consistent(lv, al)
+      var spilled = 0
+      for v in 0..lv.nvars {
+        if lv.first[v] >= 0 and al.reg[v] < 0 {
+          spilled += 1
+        }
+      }
+      assert spilled >= 1
+      var hot_in_reg = 0
+      var cold_spilled = 0
+      for s in 0..f.slots {
+        let sv = lv.nvals + s
+        if lv.first[sv] >= 0 and lv.weight[sv] >= 16 {
+          assert al.reg[sv] >= 0
+          hot_in_reg += 1
+        }
+        if lv.first[sv] >= 0 and lv.weight[sv] <= 2 and al.reg[sv] < 0 {
+          cold_spilled += 1
+        }
+      }
+      assert hot_in_reg >= 2
+      assert cold_spilled >= 1
+    }
+  }
+  assert found
+}
+
+test "x86_64 allocator cuts stack loads and stores on arithmetic and loop kernels" {
+  let src = "fn kernel(n: i64) -> i64 {\n  var i = 0\n  var acc = 0\n  while i < n {\n    acc = acc + i * i - (i % 3) + (i << 2)\n    i = i + 1\n  }\n  return acc\n}\nfn main() -> i64 {\n  return kernel(100)\n}\n"
+  let m = lower_src(src)
+  let base = compile_module(m, false)
+  let fast = compile_module(m, true)
+  let base_ops = count_stack_ops(base)
+  let fast_ops = count_stack_ops(fast)
+  assert base_ops > 40
+  assert fast_ops * 3 < base_ops
+  assert fast.len() < base.len()
+  assert compile_ir_to_x86_64(m).len() == fast.len()
+  let elf = emit_elf64_x86_64(fast)
+  assert elf.len() == 120 + fast.len()
+  assert elf[0] == 0x7F and elf[1] == 69 and elf[2] == 76 and elf[3] == 70
+}
+
+test "x86_64 allocator shrinks array and byte access to one instruction" {
+  let src = "fn fill(n: i64) -> i64 {\n  var arr: [i64] = [1, 2, 3, 4]\n  var i = 0\n  var sum = 0\n  while i < n {\n    arr[i % 4] = arr[i % 4] + i\n    sum = sum + arr[i % 4]\n    i = i + 1\n  }\n  return sum\n}\nfn main() -> i64 {\n  return fill(50)\n}\n"
+  let m = lower_src(src)
+  let base = compile_module(m, false)
+  let fast = compile_module(m, true)
+  assert count_stack_ops(fast) * 2 < count_stack_ops(base)
+  assert fast.len() * 10 < base.len() * 7
+  var has_idx = false
+  var i = 0
+  while i + 4 < fast.len() {
+    if (fast[i] & 0xF8) == 0x48 and fast[i + 1] == 0x8B and (fast[i + 2] & 0xC7) == 0x44 and fast[i + 4] == 0x08 {
+      has_idx = true
+    }
+    i += 1
+  }
+  assert has_idx
+}
+
+test "x86_64 allocator keeps frames 16 byte aligned and spills many arguments" {
+  let src = "fn many(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64, j: i64, k: i64) -> i64 {\n  return a * b + c * d + e * f + g * h + i * j + k\n}\nfn main() -> i64 {\n  return many(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)\n}\n"
+  let m = lower_src(src)
+  for f in m.funcs {
+    let lv = compute_live(f)
+    let al = assign_regs(f, lv, true)
+    assert alloc_consistent(lv, al)
+    let cells = f.slots + al.spills + al.saved.len()
+    let frame = ((cells * 8 + 15) / 16) * 16
+    assert frame % 16 == 0
+    let code = compile_one(f, true)
+    assert bytes_eq(code, 0, enc_push(RBP))
+    assert bytes_eq(code, 1, enc_mov_rr(RBP, RSP))
+    if frame > 0 {
+      assert bytes_eq(code, 4, enc_sub_ri32(RSP, frame))
+    }
+    for x in [RBX, R12, R13, R14] {
+      var used = false
+      for v in 0..lv.nvars {
+        if al.reg[v] == x {
+          used = true
+        }
+      }
+      var listed = false
+      for s in al.saved {
+        if s == x {
+          listed = true
+        }
+      }
+      assert used == listed
+    }
+  }
+  let code = compile_ir_to_x86_64(m)
+  assert code.len() > 12
+  var j = 0
+  var found_sub = false
+  while j + 6 < code.len() {
+    if bytes_eq(code, j, enc_sub_ri32(RSP, 48)) {
+      found_sub = true
+    }
+    j += 1
+  }
+  assert found_sub
+}
+
+test "x86_64 runtime globals free r12 to r14 for allocation" {
+  let src = "import std.env\nfn main() {\n  let args = env.args()\n  print(args.len())\n  print(args[0])\n}\n"
+  let m = lower_src(src)
+  let code = compile_ir_to_x86_64(m)
+  assert bytes_eq(code, 0, enc_mov_load_mem(RAX, RSP, 0))
+  assert code[8] == 0x48 and code[9] == 0x89 and code[10] == 0x05
+  let rel0 = (code[11] as i64) | ((code[12] as i64) << 8) | ((code[13] as i64) << 16) | ((code[14] as i64) << 24)
+  let glob_off = code.len() - 24
+  assert 8 + 7 + rel0 == glob_off
+  for k in 0..24 {
+    assert code[glob_off + k] == 0
+  }
+  assert not bytes_eq(code, 0, enc_mov_load_mem(R12, RSP, 0))
+  assert not bytes_eq(code, 0, enc_mov_rr(R13, RSP))
+  let plain = lower_src("fn main() {\n  print(1 + 2)\n}\n")
+  let pcode = compile_ir_to_x86_64(plain)
+  assert pcode[0] == 0xE8
+}
+
+test "x86_64 heap setup loads the mmap syscall number" {
+  let m = lower_src("struct Point { x: i64, y: i64 }\nfn main() -> i64 {\n  let p = Point { x: 1, y: 2 }\n  return p.x + p.y\n}\n")
+  let code = compile_ir_to_x86_64(m)
+  assert bytes_eq(code, 0, enc_mov_ri32(RAX, 9))
+  assert bytes_eq(code, 7, enc_mov_ri32(RDI, 0))
+  var syscalls = 0
+  var j = 0
+  while j + 1 < code.len() {
+    if code[j] == 0x0F and code[j + 1] == 0x05 {
+      syscalls += 1
+    }
+    j += 1
+  }
+  assert syscalls >= 2
+}
+
+test "x86_64 heap mmap length is 1 GiB like ARM64" {
+  let m = lower_src("struct Point { x: i64, y: i64 }\nfn main() -> i64 {\n  let p = Point { x: 1, y: 2 }\n  return p.x + p.y\n}\n")
+  let code = compile_ir_to_x86_64(m)
+  assert bytes_eq(code, 14, enc_mov_ri32(RSI, 1073741824))
+  assert not bytes_eq(code, 14, enc_mov_ri32(RSI, 67108864))
+  assert bytes_eq(code, 21, enc_mov_ri32(RDX, 3))
+}
+
+test "x86_64 allocation stays consistent across a call heavy program" {
+  let src = "struct Node { v: i64, next: i64 }\nfn sum(n: i64, acc: i64) -> i64 {\n  if n == 0 { return acc }\n  return sum(n - 1, acc + n)\n}\nfn mix(a: i64, b: i64, c: i64) -> i64 {\n  var t = 0\n  var i = 0\n  while i < c {\n    t = t + (a * i) / (b + 1) - (a % (i + 1))\n    i = i + 1\n  }\n  return t + sum(c, a)\n}\nfn main() -> i64 {\n  var arr: [i64] = [3, 1, 2]\n  var k = 0\n  var total = 0\n  while k < arr.len() {\n    total = total + mix(arr[k], k, 5)\n    k = k + 1\n  }\n  let n = Node { v: total, next: 0 }\n  print(\"done\")\n  print(n.v)\n  return n.v\n}\n"
+  let m = lower_src(src)
+  var checked = 0
+  for f in m.funcs {
+    let lv = compute_live(f)
+    let al = assign_regs(f, lv, true)
+    assert alloc_consistent(lv, al)
+    var prev = -1
+    for s in al.saved {
+      assert ra_is_callee(s)
+      assert s > prev
+      prev = s
+    }
+    for v in 0..lv.nvars {
+      if lv.first[v] >= 0 and lv.crosses[v] == 1 {
+        assert al.reg[v] < 0 or ra_is_callee(al.reg[v])
+      }
+    }
+    checked += 1
+  }
+  assert checked >= 3
+  let fast = compile_module(m, true)
+  let base = compile_module(m, false)
+  assert fast.len() < base.len()
+  assert count_stack_ops(fast) < count_stack_ops(base)
+}
+
+fn mk_binary(k: i64, op_kind: i64, const_left: bool) -> ir.IrFunc {
+  let a = if const_left { 1 } else { 0 }
+  let b_op = if const_left { 0 } else { 1 }
+  var insts: [ir.IrInst] = []
+  insts.push(mk_inst(0, .Load(0)))
+  insts.push(mk_inst(1, .ConstI64(k)))
+  if op_kind == 0 {
+    insts.push(mk_inst(2, .Add(a, b_op)))
+  } else if op_kind == 1 {
+    insts.push(mk_inst(2, .Sub(a, b_op)))
+  } else {
+    insts.push(mk_inst(2, .Mul(a, b_op)))
+  }
+  insts.push(mk_inst(-1, .Ret(2)))
+  var blocks: [ir.IrBlock] = []
+  blocks.push(mk_block(0, take insts))
+  let no_params: [ir.IrParam] = []
+  return mk_func(1, no_params, take blocks)
+}
+
+fn func_code(f: ir.IrFunc, use_regs: bool) -> [u8] {
+  var out: [u8] = []
+  var cp: [CallPatch] = []
+  var sl: [str] = []
+  var sp: [StrPatch] = []
+  var gp: [GlobPatch] = []
+  compile_func(f, mut out, mut cp, mut sl, mut sp, mut gp, use_regs)
+  return out
+}
+
+fn has_bytes(code: [u8], want: [u8]) -> bool {
+  var i = 0
+  while i + want.len() <= code.len() {
+    if bytes_eq(code, i, want) {
+      return true
+    }
+    i += 1
+  }
+  return false
+}
+
+fn has_shl_by(code: [u8], shift: i64) -> bool {
+  var i = 0
+  while i + 4 <= code.len() {
+    if (code[i] & 0xFE) == 0x48 and code[i + 1] == 0xC1 and (code[i + 2] & 0xF8) == 0xE0 and (i64.from(code[i + 3]) ?? -1) == shift {
+      return true
+    }
+    i += 1
+  }
+  return false
+}
+
+fn has_alu_rr(code: [u8], opcode: u8) -> bool {
+  var i = 0
+  while i + 3 <= code.len() {
+    if (code[i] & 0xF8) == 0x48 and code[i + 1] == opcode and (code[i + 2] & 0xC0) == 0xC0 {
+      return true
+    }
+    i += 1
+  }
+  return false
+}
+
+fn has_imul(code: [u8]) -> bool {
+  var i = 0
+  while i + 4 <= code.len() {
+    if (code[i] & 0xF8) == 0x48 and code[i + 1] == 0x0F and code[i + 2] == 0xAF {
+      return true
+    }
+    i += 1
+  }
+  return false
+}
+
+test "x86_64 shl immediate encoding and exact power of two detection" {
+  assert bytes_eq(enc_shl_ri8(RAX, 4), 0, [0x48, 0xC1, 0xE0, 4])
+  assert bytes_eq(enc_shl_ri8(R10, 62), 0, [0x49, 0xC1, 0xE2, 62])
+  assert bytes_eq(enc_shl_ri8(RBX, 1), 0, [0x48, 0xC1, 0xE3, 1])
+  assert log2_exact(2) == 1
+  assert log2_exact(4) == 2
+  assert log2_exact(16) == 4
+  assert log2_exact(1 << 62) == 62
+  for k in [0, 1, 3, 6, 100, -2, -8, 1 << 63] {
+    assert log2_exact(k) == 0
+  }
+}
+
+test "x86_64 peephole elides self moves" {
+  var same: [u8] = []
+  emit_mov(mut same, RBX, RBX)
+  emit_mov(mut same, R12, R12)
+  assert same.is_empty()
+  var other: [u8] = []
+  emit_mov(mut other, RBX, RSI)
+  assert bytes_eq(other, 0, enc_mov_rr(RBX, RSI)) and other.len() == 3
+}
+
+test "x86_64 peephole elides add and sub of zero" {
+  let right = func_code(mk_binary(0, 0, false), true)
+  let left = func_code(mk_binary(0, 0, true), true)
+  let minus = func_code(mk_binary(0, 1, false), true)
+  assert not has_alu_rr(right, 0x01)
+  assert not has_alu_rr(left, 0x01)
+  assert not has_alu_rr(minus, 0x29)
+  assert right.len() < func_code(mk_binary(5, 0, false), true).len()
+  assert has_alu_rr(func_code(mk_binary(0, 1, true), true), 0x29)
+  assert has_alu_rr(func_code(mk_binary(5, 0, false), true), 0x01)
+  assert has_alu_rr(func_code(mk_binary(5, 1, false), true), 0x29)
+  assert has_alu_rr(func_code(mk_binary(0, 0, false), false), 0x01)
+}
+
+test "x86_64 multiply by power of two becomes a shift" {
+  for n in [1, 2, 3, 4, 10, 30, 31, 40, 62] {
+    for const_left in [false, true] {
+      let code = func_code(mk_binary(1 << n, 2, const_left), true)
+      assert has_shl_by(code, n)
+      assert not has_imul(code)
+    }
+  }
+  assert has_imul(func_code(mk_binary(8, 2, false), false))
+}
+
+test "x86_64 peephole keeps imul for other multipliers" {
+  for k in [0, 1, 3, 6, 100, -2, -8, 1 << 63] {
+    assert has_imul(func_code(mk_binary(k, 2, false), true))
+    assert has_imul(func_code(mk_binary(k, 2, true), true))
+  }
+}
+
+test "x86_64 peephole keeps a folded constant that is still used elsewhere" {
+  var insts: [ir.IrInst] = []
+  insts.push(mk_inst(0, .Load(0)))
+  insts.push(mk_inst(1, .ConstI64(16)))
+  insts.push(mk_inst(2, .Mul(0, 1)))
+  insts.push(mk_inst(3, .Add(2, 1)))
+  insts.push(mk_inst(-1, .Ret(3)))
+  var blocks: [ir.IrBlock] = []
+  blocks.push(mk_block(0, take insts))
+  let no_params: [ir.IrParam] = []
+  let code = func_code(mk_func(1, no_params, take blocks), true)
+  assert has_shl_by(code, 4)
+  var found = false
+  for r in 0..16 {
+    if has_bytes(code, enc_mov_ri32_zx(r, 16)) {
+      found = true
+    }
+  }
+  assert found
+}
+
+test "x86_64 peephole ignores values defined more than once" {
+  var insts: [ir.IrInst] = []
+  insts.push(mk_inst(0, .Load(0)))
+  insts.push(mk_inst(1, .ConstI64(8)))
+  insts.push(mk_inst(1, .Load(0)))
+  insts.push(mk_inst(2, .Mul(0, 1)))
+  insts.push(mk_inst(-1, .Ret(2)))
+  var blocks: [ir.IrBlock] = []
+  blocks.push(mk_block(0, take insts))
+  let no_params: [ir.IrParam] = []
+  assert has_imul(func_code(mk_func(1, no_params, take blocks), true))
+}

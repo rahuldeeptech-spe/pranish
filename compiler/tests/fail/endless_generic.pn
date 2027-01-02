@@ -1,0 +1,7 @@
+fn deeper<T>(x: T, n: i64) {
+  if n > 0 { deeper([x.clone()], n - 1) }
+}
+
+fn main() {
+  deeper(1, 3)
+}

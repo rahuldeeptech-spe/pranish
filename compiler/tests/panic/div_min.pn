@@ -1,0 +1,5 @@
+fn main() {
+  let a = i32.min_value()
+  let b: i32 = -1
+  print(a / b)
+}

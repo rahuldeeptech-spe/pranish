@@ -1,0 +1,77 @@
+import std.db
+
+enum ShopError { LowStock(i64), UnknownItem(str) }
+
+fn create_table(conn: db.Db) fails IoError {
+  conn.exec(sql"CREATE TABLE IF NOT EXISTS items (name TEXT PRIMARY KEY, quantity INTEGER)")?
+}
+
+fn add_item(conn: db.Db, name: str, quantity: i64) fails IoError {
+  conn.exec(sql"INSERT INTO items VALUES (${name}, ${quantity})")?
+}
+
+fn sell_item(conn: db.Db, name: str, quantity: i64) fails ShopError | IoError {
+  var found = false
+  var current = 0
+  for row in conn.query(sql"SELECT quantity FROM items WHERE name = ${name}")? {
+    found = true
+    current = row.int("quantity")
+  }
+  if not found {
+    fail .UnknownItem(name)
+  }
+  if current < quantity {
+    fail .LowStock(current)
+  }
+  conn.exec(sql"UPDATE items SET quantity = quantity - ${quantity} WHERE name = ${name}")?
+}
+
+fn list_items(conn: db.Db) fails IoError {
+  for row in conn.query(sql"SELECT name, quantity FROM items")? {
+    print(row.text("name"), "=>", row.int("quantity"))
+  }
+}
+
+fn main() fails {
+  let conn = db.open(":memory:")?
+
+  create_table(conn)?
+  add_item(conn, "chai", 10)?
+  add_item(conn, "doodh", 20)?
+
+  print("Stock:")
+  list_items(conn)?
+
+  sell_item(conn, "chai", 5)?
+
+  print("Stock after selling chai 5:")
+  list_items(conn)?
+
+  conn.close()
+}
+
+test "inventory memory test" {
+  let conn = db.open(":memory:")?
+  create_table(conn)?
+  add_item(conn, "test", 5)?
+
+  var count = 0
+  for row in conn.query(sql"SELECT name, quantity FROM items")? {
+    if row.text("name") == "test" {
+      count += 1
+    }
+  }
+  assert count == 1
+}
+
+test "sell error test" {
+  let conn = db.open(":memory:")?
+  create_table(conn)?
+  add_item(conn, "apple", 3)?
+
+  assert sell_item(conn, "apple", 5) fails .LowStock(3)
+
+  add_item(conn, "mango", 10)?
+
+  assert sell_item(conn, "nonexistent", 1) fails .UnknownItem("nonexistent")
+}

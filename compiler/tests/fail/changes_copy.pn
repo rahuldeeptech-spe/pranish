@@ -1,0 +1,8 @@
+fn main() {
+  var n = 0
+  let f = fn(x: i64) {
+    n += x
+  }
+  f(1)
+  print(n)
+}

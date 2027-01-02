@@ -1,0 +1,9 @@
+fn both(mut a: i64, mut b: i64) {
+  a += b
+  b += a
+}
+
+fn main() {
+  var a = 1
+  both(mut a, mut a)
+}

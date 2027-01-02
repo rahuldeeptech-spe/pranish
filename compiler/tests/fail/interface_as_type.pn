@@ -1,0 +1,5 @@
+interface Show { fn show(self) -> str }
+
+fn f(x: Show) {}
+
+fn main() {}

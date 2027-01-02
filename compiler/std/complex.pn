@@ -1,0 +1,101 @@
+import std.math
+
+pub struct Complex {
+  pub re: f64
+  pub im: f64
+}
+
+fn clean_zero(x: f64) -> f64 {
+  if x == 0.0 { return 0.0 }
+  return x
+}
+
+impl Complex {
+  pub fn new(re: f64, im: f64) -> Complex {
+    return Complex { re: re, im: im }
+  }
+
+  pub fn add(self, o: Complex) -> Complex {
+    return Complex { re: self.re + o.re, im: self.im + o.im }
+  }
+
+  pub fn sub(self, o: Complex) -> Complex {
+    return Complex { re: self.re - o.re, im: self.im - o.im }
+  }
+
+  pub fn mul(self, o: Complex) -> Complex {
+    return Complex {
+      re: self.re * o.re - self.im * o.im,
+      im: self.re * o.im + self.im * o.re,
+    }
+  }
+
+  pub fn div(self, o: Complex) -> Complex {
+    if o.re == 0.0 and o.im == 0.0 {
+      return Complex { re: 0.0, im: 0.0 }
+    }
+    if math.abs(o.re) >= math.abs(o.im) {
+      if o.re == 0.0 {
+        let den = o.re * o.re + o.im * o.im
+        return Complex { re: self.re / den, im: self.im / den }
+      }
+      let r = o.im / o.re
+      let den = o.re + o.im * r
+      return Complex {
+        re: (self.re + self.im * r) / den,
+        im: (self.im - self.re * r) / den,
+      }
+    }
+    let r = o.re / o.im
+    let den = o.im + o.re * r
+    return Complex {
+      re: (self.re * r + self.im) / den,
+      im: (self.im * r - self.re) / den,
+    }
+  }
+
+  pub fn abs(self) -> f64 {
+    return math.hypot(self.re, self.im)
+  }
+
+  pub fn arg(self) -> f64 {
+    return math.atan2(self.im, self.re)
+  }
+
+  pub fn conjugate(self) -> Complex {
+    return Complex { re: self.re, im: 0.0 - self.im }
+  }
+
+  pub fn exp(self) -> Complex {
+    if self.im == 0.0 {
+      return Complex { re: math.exp(self.re), im: 0.0 }
+    }
+    let m = math.exp(self.re)
+    return Complex { re: m * math.cos(self.im), im: m * math.sin(self.im) }
+  }
+
+  pub fn sqrt(self) -> Complex {
+    if self.re == 0.0 and self.im == 0.0 {
+      return Complex { re: 0.0, im: 0.0 }
+    }
+    let r = math.hypot(self.re, self.im)
+    if self.re >= 0.0 {
+      let u = math.sqrt((r + self.re) / 2.0)
+      let v = self.im / (2.0 * u)
+      return Complex { re: u, im: v }
+    }
+    let v_abs = math.sqrt((r - self.re) / 2.0)
+    let v = if self.im >= 0.0 { v_abs } else { 0.0 - v_abs }
+    let u = self.im / (2.0 * v)
+    return Complex { re: u, im: v }
+  }
+
+  pub fn to_text(self) -> str {
+    let r = clean_zero(self.re)
+    let i = clean_zero(self.im)
+    if i < 0.0 {
+      return "${r} - ${0.0 - i}i"
+    }
+    return "${r} + ${i}i"
+  }
+}

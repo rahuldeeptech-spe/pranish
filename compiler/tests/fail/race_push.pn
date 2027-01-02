@@ -1,0 +1,9 @@
+fn main() {
+  var xs = [1]
+  scope {
+    spawn {
+      xs.push(2)
+    }
+  }
+  print(xs)
+}

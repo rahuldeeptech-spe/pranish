@@ -1,0 +1,244 @@
+import std.fs
+import std.pranishdb.PranishDb
+import std.pranishdb.PdbError
+import std.pranishdb.QueryResult
+
+fn fail_msg(e: PdbError) -> str {
+  match e {
+    .Io(m) => return "Io: ${m}"
+    .Corrupt(m) => return "Corrupt: ${m}"
+    .Tx(m) => return "Tx: ${m}"
+    .Sql(m) => return "Sql: ${m}"
+    .NotFound(m) => return "NotFound: ${m}"
+  }
+}
+
+fn show_opt(v: str?) -> str {
+  return v ?? "none"
+}
+
+fn print_qr(qr: QueryResult) {
+  var r = 0
+  while r < qr.rows.len() {
+    var line = ""
+    var c = 0
+    while c < qr.rows[r].len() {
+      if c > 0 {
+        line = "${line}|"
+      }
+      let cell = qr.rows[r][c]
+      line = "${line}${cell}"
+      c += 1
+    }
+    print(line)
+    r += 1
+  }
+}
+
+fn run_tests() fails PdbError {
+  var mem = PranishDb.in_memory()
+
+  var i = 0
+  while i < 60 {
+    mem.put("k:${i}", "v${i}")
+    i += 1
+  }
+  print("kv_put_done")
+  print("kv_count=${mem.count()}")
+  print("kv_get_0=${show_opt(mem.get("k:0"))}")
+  print("kv_get_59=${show_opt(mem.get("k:59"))}")
+  let d0 = mem.delete("k:0")
+  let dmiss = mem.delete("k:999")
+  print("kv_del_0=${d0}")
+  print("kv_del_missing=${dmiss}")
+  print("kv_count_after_del=${mem.count()}")
+  print("kv_get_0_after=${show_opt(mem.get("k:0"))}")
+
+  var j = 0
+  while j < 20 {
+    mem.put("u:${j}", "role${j}")
+    j += 1
+  }
+  print_pairs(mem.scan_prefix("u:"))
+  print_pairs(mem.scan_range("k:1", "k:3"))
+
+  mem.begin()
+  mem.put("tx:inside", "yes")
+  mem.put("k:1", "changed")
+  let _ = mem.delete("k:2")
+  print("tx_count=${mem.count()}")
+  print("tx_get=${show_opt(mem.get("tx:inside"))}")
+  mem.rollback()
+  print("rb_count=${mem.count()}")
+  print("rb_tx=${show_opt(mem.get("tx:inside"))}")
+  print("rb_k1=${show_opt(mem.get("k:1"))}")
+  print("rb_k2=${show_opt(mem.get("k:2"))}")
+
+  mem.begin()
+  mem.put("tx:commit", "yes")
+  mem.commit()
+  print("commit_tx=${show_opt(mem.get("tx:commit"))}")
+
+  let _ = mem.exec("CREATE TABLE t (id, name, score)")?
+  var r = 1
+  while r <= 60 {
+    let score = (r * 7) % 100
+    let _ = mem.exec("INSERT INTO t VALUES (${r}, 'name${r}', ${score})")?
+    r += 1
+  }
+  let all_rows = mem.exec("SELECT * FROM t")?
+  print("sql_rows=${all_rows.row_count()}")
+  let sum_score = sum_score(all_rows)
+  let min_score = min_score(all_rows)
+  let max_score = max_score(all_rows)
+  print("sql_sum=${sum_score}")
+  print("sql_min=${min_score}")
+  print("sql_max=${max_score}")
+
+  let filtered = mem.exec("SELECT id, name, score FROM t WHERE score > 50 ORDER BY score DESC LIMIT 5")?
+  print("filtered_count=${filtered.row_count()}")
+  print_qr(filtered)
+
+  let ordered = mem.exec("SELECT name FROM t ORDER BY id ASC LIMIT 3")?
+  print("ordered_first3:")
+  print_qr(ordered)
+
+  mem.begin()
+  let _ = mem.exec("INSERT INTO t VALUES (999, 'ghost', 1)")?
+  let _ = mem.exec("DELETE FROM t WHERE id = 1")?
+  mem.rollback()
+  let after_rb = mem.exec("SELECT * FROM t")?
+  print("after_rb_rows=${after_rb.row_count()}")
+  let has_ghost = has_id(after_rb, 999)
+  print("ghost_present=${has_ghost}")
+  let has_one = has_id(after_rb, 1)
+  print("id1_present=${has_one}")
+
+  mem.begin()
+  let _ = mem.exec("UPDATE t SET score = 100 WHERE id = 2")?
+  mem.commit()
+  let upd_row = mem.exec("SELECT score FROM t WHERE id = 2")?
+  print("updated_score:")
+  print_qr(upd_row)
+
+  mem.create_index("t", "name")
+  let hi = mem.has_index("t", "name")
+  print("has_index=${hi}")
+  let by_name = mem.exec("SELECT id FROM t WHERE name = 'name5' ORDER BY id ASC")?
+  print("by_name_count=${by_name.row_count()}")
+  print_qr(by_name)
+
+  let db_path = "/tmp/pranishdb_acid_stress.db"
+  let wal_path = "${db_path}.wal"
+  fs.write_text(db_path, "") catch _ {
+    fail PdbError.Io("reset db failed")
+  }
+  fs.write_text(wal_path, "") catch _ {
+    fail PdbError.Io("reset wal failed")
+  }
+
+  var db = PranishDb.open(db_path)?
+  db.put("cfg:mode", "acid")
+  var k = 0
+  while k < 55 {
+    db.put("p:${k}", "val${k}")
+    k += 1
+  }
+  let _ = db.exec("CREATE TABLE p (id, v)")?
+  var m = 1
+  while m <= 55 {
+    let _ = db.exec("INSERT INTO p VALUES (${m}, 'row${m}')")?
+    m += 1
+  }
+  db.create_index("p", "v")
+  db.checkpoint()
+  db.close()
+
+  var db2 = PranishDb.open(db_path)?
+  print("reopen_kv_count=${db2.count()}")
+  print("reopen_cfg=${show_opt(db2.get("cfg:mode"))}")
+  let prow = db2.exec("SELECT * FROM p")?
+  print("reopen_p_rows=${prow.row_count()}")
+  let pi = db2.has_index("p", "v")
+  print("reopen_idx=${pi}")
+  let pfiltered = db2.exec("SELECT v FROM p WHERE v = 'row7' ORDER BY v ASC")?
+  print("reopen_filter:")
+  print_qr(pfiltered)
+  db2.close()
+
+  fs.write_text(db_path, "") catch _ {
+    fail PdbError.Io("cleanup db failed")
+  }
+  fs.write_text(wal_path, "") catch _ {
+    fail PdbError.Io("cleanup wal failed")
+  }
+  print("done")
+}
+
+fn print_pairs(xs: [(str, str)]) {
+  var out = ""
+  var i = 0
+  while i < xs.len() {
+    if i > 0 {
+      out = "${out}, "
+    }
+    out = "${out}${xs[i].0}=${xs[i].1}"
+    i += 1
+  }
+  print("[${out}]")
+}
+
+fn sum_score(qr: QueryResult) -> i64 {
+  var total: i64 = 0
+  var r = 0
+  while r < qr.rows.len() {
+    let v = i64.parse(qr.rows[r][2]) ?? 0
+    total += v
+    r += 1
+  }
+  return total
+}
+
+fn min_score(qr: QueryResult) -> i64 {
+  var mn: i64 = 1000
+  var r = 0
+  while r < qr.rows.len() {
+    let v = i64.parse(qr.rows[r][2]) ?? 0
+    if v < mn {
+      mn = v
+    }
+    r += 1
+  }
+  return mn
+}
+
+fn max_score(qr: QueryResult) -> i64 {
+  var mx: i64 = -1
+  var r = 0
+  while r < qr.rows.len() {
+    let v = i64.parse(qr.rows[r][2]) ?? 0
+    if v > mx {
+      mx = v
+    }
+    r += 1
+  }
+  return mx
+}
+
+fn has_id(qr: QueryResult, target: i64) -> bool {
+  var r = 0
+  while r < qr.rows.len() {
+    let v = i64.parse(qr.rows[r][0]) ?? -1
+    if v == target {
+      return true
+    }
+    r += 1
+  }
+  return false
+}
+
+fn main() {
+  run_tests() catch e {
+    print("FAIL: ${fail_msg(e)}")
+  }
+}

@@ -1,0 +1,121 @@
+import std.device
+import std.hw
+import std.math
+import std.simd
+import std.tensor
+
+fn main() {
+  let d = device.info()
+  let os_ok = not d.os.is_empty()
+  let arch_ok = not d.arch.is_empty()
+  let cores_ok = d.cpu_cores > 0 and os_ok and arch_ok
+  let mem_ok = hw.ram_mb() > 0
+  let isa_str = simd.isa()
+  let isa_ok = not isa_str.is_empty()
+  let gpu_str = tensor.gpu_backend()
+  let gpu_ok = not gpu_str.is_empty()
+
+  var simd_ok = true
+
+  var a: [f64] = []
+  var b: [f64] = []
+  var i: i64 = 0
+  while i < 8 {
+    a.push((f64.from(i) ?? 0.0) + 1.0)
+    b.push((f64.from(i * 2 + 1) ?? 0.0) * 0.5)
+    i = i + 1
+  }
+  let dot = simd.dot_f64(a, b)
+  var ref_dot: f64 = 0.0
+  i = 0
+  while i < 8 {
+    ref_dot = ref_dot + a[i] * b[i]
+    i = i + 1
+  }
+  let diff = if dot > ref_dot { dot - ref_dot } else { ref_dot - dot }
+  if diff >= 0.000001 { simd_ok = false }
+
+  let add_res = simd.add_f64(a, b)
+  let mul_res = simd.mul_f64(a, b)
+  let axpy_res = simd.axpy_f64(2.5, a, b)
+  i = 0
+  while i < 8 {
+    let e_add = a[i] + b[i]
+    let d_add = if add_res[i] > e_add { add_res[i] - e_add } else { e_add - add_res[i] }
+    if d_add >= 0.000001 { simd_ok = false }
+    let e_mul = a[i] * b[i]
+    let d_mul = if mul_res[i] > e_mul { mul_res[i] - e_mul } else { e_mul - mul_res[i] }
+    if d_mul >= 0.000001 { simd_ok = false }
+    let e_axpy = 2.5 * a[i] + b[i]
+    let d_axpy = if axpy_res[i] > e_axpy { axpy_res[i] - e_axpy } else { e_axpy - axpy_res[i] }
+    if d_axpy >= 0.000001 { simd_ok = false }
+    i = i + 1
+  }
+
+  var x: [u8] = []
+  var y: [u8] = []
+  i = 0
+  while i < 17 {
+    x.push(u8.from(i % 251) ?? 0)
+    y.push(u8.from((i * 7 + 13) % 256) ?? 0)
+    i = i + 1
+  }
+  let z = simd.xor_bytes(x, y)
+  let back = simd.xor_bytes(z, y)
+  if z.len() != 17 { simd_ok = false }
+  i = 0
+  while i < 17 {
+    if back[i] != x[i] { simd_ok = false }
+    i = i + 1
+  }
+
+  var matmul_ok = false
+  var ma: [[f64]] = []
+  var mb: [[f64]] = []
+  var r: i64 = 0
+  while r < 4 {
+    var ra: [f64] = []
+    var rb: [f64] = []
+    var c: i64 = 0
+    while c < 4 {
+      ra.push(f64.from(r * 4 + c + 1) ?? 0.0)
+      rb.push(f64.from((r + 1) * (c + 2)) ?? 0.0)
+      c = c + 1
+    }
+    ma.push(take ra)
+    mb.push(take rb)
+    r = r + 1
+  }
+  let mc_opt = tensor.matmul_gpu(ma, mb)
+  match mc_opt {
+    .Some(mc) => {
+      var all_ok = true
+      r = 0
+      while r < 4 {
+        var c2: i64 = 0
+        while c2 < 4 {
+          var expected: f64 = 0.0
+          var k: i64 = 0
+          while k < 4 {
+            expected = expected + ma[r][k] * mb[k][c2]
+            k = k + 1
+          }
+          let got = mc[r][c2]
+          let dd = if got > expected { got - expected } else { expected - got }
+          if dd >= 0.000001 { all_ok = false }
+          c2 = c2 + 1
+        }
+        r = r + 1
+      }
+      matmul_ok = all_ok
+    }
+    .None => {}
+  }
+
+  print("cores_ok:${cores_ok}")
+  print("mem_ok:${mem_ok}")
+  print("isa_ok:${isa_ok}")
+  print("gpu_ok:${gpu_ok}")
+  print("simd_ok:${simd_ok}")
+  print("matmul_ok:${matmul_ok}")
+}

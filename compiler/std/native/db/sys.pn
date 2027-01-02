@@ -1,0 +1,146 @@
+fn low32(v: i64) -> i64 {
+  return v & 4294967295
+}
+
+fn db_text(p: i64, n: i64) -> str {
+  let buf = __alloc_dyn(n + 16)
+  let _ = __mem_set0(buf, n)
+  let dst = buf + 8
+  var i = 0
+  while i < n {
+    let _ = __byte_set(dst, i, __byte_get(p, i))
+    i += 1
+  }
+  let _ = __byte_set(dst, n, 0)
+  return dst
+}
+
+fn db_cstr(p: i64) -> str {
+  if p == 0 { return "" }
+  return db_text(p, __c_strlen(p))
+}
+
+fn db_first(h: i64, text: str) -> i64 {
+  let cell = __alloc_dyn(8)
+  let _ = __mem_set0(cell, 0)
+  var rc = low32(__c_sqlite3_prepare_v2(h, text, 0 - 1, cell, 0))
+  if rc != 0 { return rc }
+  let st = __mem_get0(cell)
+  rc = low32(__c_sqlite3_step(st))
+  let _ = __c_sqlite3_finalize(st)
+  if rc == 100 or rc == 101 { return 0 }
+  return rc
+}
+
+pub fn db_open(path: str) -> i64 fails IoError {
+  let cell = __alloc_dyn(8)
+  let _ = __mem_set0(cell, 0)
+  var rc = low32(__c_sqlite3_open(path, cell))
+  let h = __mem_get0(cell)
+  if rc == 0 {
+    let _ = __c_sqlite3_busy_timeout(h, 5000)
+    rc = db_first(h, "PRAGMA foreign_keys = ON")
+  }
+  if rc == 0 and db_first(h, "PRAGMA journal_mode = WAL") == 26 { rc = 26 }
+  if rc != 0 {
+    var why = "cannot open the database"
+    if h != 0 {
+      why = db_cstr(__c_sqlite3_errmsg(h))
+      let _ = __c_sqlite3_close(h)
+    }
+    fail IoError.Other(why)
+  }
+  let held = __alloc_dyn(8)
+  let _ = __mem_set0(held, h)
+  return held
+}
+
+pub fn db_close(id: i64) {
+  if id == 0 { return }
+  let h = __mem_get0(id)
+  if h == 0 { return }
+  let _ = __c_sqlite3_close(h)
+  let _ = __mem_set0(id, 0)
+}
+
+fn db_bind(st: i64, kinds: str, values: [str]) -> bool {
+  if low32(__c_sqlite3_bind_parameter_count(st)) != values.len() { return false }
+  if kinds.byte_len() != values.len() { return false }
+  for i in 0..values.len() {
+    let value = values[i]
+    let kind = kinds.byte_at(i) as i64
+    let at = i + 1
+    var rc = 0
+    if kind == 105 {
+      rc = __c_sqlite3_bind_int64(st, at, i64.parse(value) ?? 0)
+    } else if kind == 102 {
+      let real: f64 = f64.parse(value) ?? 0.0
+      rc = __x_bind_double(st, at, real)
+    } else if kind == 116 {
+      rc = __c_sqlite3_bind_text(st, at, value, value.byte_len(), 0 - 1)
+    } else {
+      rc = __c_sqlite3_bind_null(st, at)
+    }
+    if low32(rc) != 0 { return false }
+  }
+  return true
+}
+
+fn db_cell(st: i64, column: i64) -> str {
+  let kind = low32(__c_sqlite3_column_type(st, column))
+  if kind == 2 {
+    let buf = __alloc_dyn(48)
+    let n = low32(__x_format_double(buf, 40, "%.17g", __x_column_double(st, column)))
+    return db_text(buf, n)
+  }
+  if kind == 5 { return "" }
+  let p = __c_sqlite3_column_text(st, column)
+  if p == 0 { return "" }
+  return db_text(p, low32(__c_sqlite3_column_bytes(st, column)))
+}
+
+pub fn db_run(id: i64, text: str, kinds: str, values: [str]) -> [str] fails IoError {
+  var h = 0
+  if id != 0 { h = __mem_get0(id) }
+  if h == 0 { fail IoError.Other("this database is closed") }
+  let cell = __alloc_dyn(8)
+  let _ = __mem_set0(cell, 0)
+  if low32(__c_sqlite3_prepare_v2(h, text, text.byte_len(), cell, 0)) != 0 {
+    fail IoError.Other(db_cstr(__c_sqlite3_errmsg(h)))
+  }
+  let st = __mem_get0(cell)
+  if st == 0 { fail IoError.Other("the sql text holds no statement") }
+  var why = ""
+  if not db_bind(st, kinds, values) { why = "the sql text and its values do not match" }
+  var out: [str] = []
+  var wide = 0
+  if why == "" { wide = low32(__c_sqlite3_column_count(st)) }
+  if wide > 0 {
+    out.push("${wide}")
+    for i in 0..wide { out.push(db_cstr(__c_sqlite3_column_name(st, i))) }
+  }
+  var rc = 101
+  var rows = 0
+  while why == "" {
+    rc = low32(__c_sqlite3_step(st))
+    if rc != 100 { break }
+    if rows >= 1000000 {
+      why = "the answer has too many rows; use LIMIT"
+      break
+    }
+    var marks: [str] = []
+    for i in 0..wide {
+      let kind = low32(__c_sqlite3_column_type(st, i))
+      if kind == 4 { why = "a blob column cannot be read yet" }
+      marks.push(if kind == 5 { "n" } else { "v" })
+    }
+    if why != "" { break }
+    out.push(marks.join(""))
+    for i in 0..wide { out.push(db_cell(st, i)) }
+    rows += 1
+  }
+  if why == "" and rc != 101 { why = db_cstr(__c_sqlite3_errmsg(h)) }
+  let _ = __c_sqlite3_finalize(st)
+  if why != "" { fail IoError.Other(why) }
+  return out
+}

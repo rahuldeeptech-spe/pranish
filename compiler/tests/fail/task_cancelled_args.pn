@@ -1,0 +1,5 @@
+import std.task
+
+fn main() {
+  print(task.cancelled(1))
+}

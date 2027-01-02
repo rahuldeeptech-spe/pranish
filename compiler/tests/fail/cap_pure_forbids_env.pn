@@ -1,0 +1,9 @@
+import std.env
+
+fn pure_env() -> str needs Pure {
+  return env.get("HOME") ?? ""
+}
+
+fn main() {
+  let _ = pure_env()
+}

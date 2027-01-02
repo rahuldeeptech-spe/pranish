@@ -1,0 +1,18 @@
+fn main() {
+  let s = "नमस्ते दुनिया"
+  print(s.len(), s.byte_len(), s.chars().len())
+  print("  a b ".trim(), "Abc".upper(), "Abc".lower())
+  print("a,b,,c".split(","), "a\nb\n".lines(), "".split(","))
+  print("x-y-z".replace("-", "+"), "ab".repeat(3), "abc".contains("bc"))
+  print("abc".starts_with("ab"), "abc".ends_with("ab"), "a" < "b", "a" == "a")
+  print("\"q\" \\ \$ \t|", ["quote \" and \n"])
+  var out = ""
+  for i in 0..5 {
+    out = "${out}${i}"
+  }
+  let first = out
+  out = "${out}x"
+  let other = "${first}y"
+  print(first, out, other)
+  print(["b", "a", "c"].join("/"))
+}

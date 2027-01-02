@@ -1,0 +1,39 @@
+import std.sys
+
+pub fn name() -> str fails IoError {
+  return sys.gpu_name()?
+}
+
+pub fn run(source: str, kernel: str, inputs: [[f32]], count: i64) -> [f32] fails IoError {
+  var data: [f32] = []
+  var sizes: [i64] = []
+  for input in inputs {
+    sizes.push(input.len())
+    for x in input { data.push(x) }
+  }
+  return sys.gpu_run(source, kernel, data, sizes, count)?
+}
+
+fn pairs(sign: str, a: [f32], b: [f32]) -> [f32] fails IoError {
+  if a.len() != b.len() { panic("the two lists have different lengths") }
+  if a.is_empty() { return [] }
+  let source = "__kernel void each(__global const float *a, __global const float *b, __global float *out) { size_t i = get_global_id(0); out[i] = a[i] ${sign} b[i]; }"
+  return run(source, "each", [a.clone(), b.clone()], a.len())?
+}
+
+pub fn add(a: [f32], b: [f32]) -> [f32] fails IoError {
+  return pairs("+", a, b)?
+}
+
+pub fn multiply(a: [f32], b: [f32]) -> [f32] fails IoError {
+  return pairs("*", a, b)?
+}
+
+pub fn matmul(a: [f32], b: [f32], rows: i64, inner: i64, cols: i64) -> [f32] fails IoError | RangeError {
+  if rows < 1 or inner < 1 or cols < 1 or a.len() != rows * inner or b.len() != inner * cols {
+    panic("the sizes of the matrices do not match")
+  }
+  let source = "__kernel void matmul(__global const float *a, __global const float *b, __global const float *size, __global float *out) { int n = (int)size[0], m = (int)size[1]; int i = (int)get_global_id(0), r = i / m, c = i % m; float t = 0; for (int k = 0; k < n; k++) t += a[r * n + k] * b[k * m + c]; out[i] = t; }"
+  let size: [f32] = [f32.from(inner)?, f32.from(cols)?]
+  return run(source, "matmul", [a.clone(), b.clone(), size], rows * cols)?
+}

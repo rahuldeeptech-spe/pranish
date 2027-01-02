@@ -1,0 +1,17 @@
+struct Counter { n: i64 }
+
+impl Counter {
+  fn up(mut self) {
+    self.n += 1
+  }
+}
+
+fn main() {
+  var c = Counter { n: 0 }
+  scope {
+    spawn {
+      c.up()
+    }
+  }
+  print(c.n)
+}

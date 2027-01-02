@@ -1,0 +1,13 @@
+fn main() {
+  let a: i32 = 2_000_000_000
+  print(a +% a, a +| a, -a -| a, a -% -a)
+  let b: u8 = 250
+  print(b +% 10, b +| 10, b -| 251, b *% 3)
+  print(7 / 2, -7 / 2, 7 % 3, -7 % 3, 7.5 / 2)
+  print(1 << 10, 0xFF & 0x0F, 1 | 6, 5 ^ 1, ~0, 0b101)
+  print(2 + 3 * 4 - 1, (2 + 3) * 4, 10 - 3 - 2)
+  let small: i8 = -128
+  print(small, small % -1, small >> 1)
+  print(i64.max_value(), i64.min_value(), u64.max_value(), i8.min_value())
+  print(1.0, 0.1 + 0.2)
+}

@@ -1,0 +1,571 @@
+import std.math
+import std.vector
+
+pub struct Style {
+  pub width: i64
+  pub height: i64
+  pub title: str
+  pub x_label: str
+  pub y_label: str
+  pub color: str
+}
+
+pub struct View3d {
+  pub rx: f64
+  pub ry: f64
+  pub rz: f64
+  pub distance: f64
+  pub fov: f64
+}
+
+struct Frame {
+  w: i64
+  h: i64
+  left: f64
+  top: f64
+  pw: f64
+  ph: f64
+  color: str
+}
+
+struct Pt2 {
+  x: f64
+  y: f64
+}
+
+struct Range {
+  lo: f64
+  hi: f64
+}
+
+struct Dot3d {
+  x: f64
+  y: f64
+  depth: f64
+}
+
+struct Quad3d {
+  points: str
+  depth: f64
+  fill: str
+}
+
+impl Style {
+  pub fn default() -> Style {
+    return Style {
+      width: 640,
+      height: 400,
+      title: "",
+      x_label: "",
+      y_label: "",
+      color: "#2563eb",
+    }
+  }
+}
+
+impl View3d {
+  pub fn default() -> View3d {
+    return View3d {
+      rx: 0.45,
+      ry: -0.65,
+      rz: 0.0,
+      distance: 4.0,
+      fov: 0.9,
+    }
+  }
+}
+
+fn strip_ctrl(text: str) -> str {
+  var has_ctrl = false
+  let n = text.byte_len()
+  for i in 0..n {
+    let b = text.byte_at(i)
+    if b < 32 and b != 9 and b != 10 and b != 13 {
+      has_ctrl = true
+      break
+    }
+  }
+  if not has_ctrl { return text }
+  var out = ""
+  for c in text.chars() {
+    if c.byte_len() == 1 {
+      let b = c.byte_at(0)
+      if b < 32 and b != 9 and b != 10 and b != 13 { continue }
+    }
+    out = "${out}${c}"
+  }
+  return out
+}
+
+pub fn escape(text: str) -> str {
+  let clean = strip_ctrl(text)
+  return clean.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+fn f2(x: f64) -> str {
+  if not math.is_finite(x) { return "0.00" }
+  if math.abs(x) < 0.000001 { return "0.00" }
+  return x.fixed(2)
+}
+
+fn fmt_tick(x: f64) -> str {
+  if not math.is_finite(x) { return "0" }
+  if math.abs(x) < 0.000000001 { return "0" }
+  let ax = math.abs(x)
+  if ax >= 1000000.0 or ax < 0.01 { return "${x}" }
+  let r = math.round(x)
+  if math.abs(x - r) < 0.000001 {
+    let n = i64.from(r) catch _e { return "${x}" }
+    return "${n}"
+  }
+  return x.fixed(2)
+}
+
+fn make_frame(style: Style) -> Frame {
+  let w = if style.width <= 0 { 640 } else if style.width < 200 { 200 } else { style.width }
+  let h = if style.height <= 0 { 400 } else if style.height < 160 { 160 } else { style.height }
+  let c = if style.color.trim().is_empty() { "#2563eb" } else { escape(style.color.trim()) }
+  let left = 64.0
+  let top = 44.0
+  let pw = (w - 88).to_f64()
+  let ph = (h - 92).to_f64()
+  return Frame { w: w, h: h, left: left, top: top, pw: pw, ph: ph, color: c }
+}
+
+fn svg_open(f: Frame, style: Style) -> [str] {
+  var parts: [str] = []
+  parts.push("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${f.w}\" height=\"${f.h}\" viewBox=\"0 0 ${f.w} ${f.h}\" style=\"font-family:sans-serif;background:#ffffff\">")
+  if not style.title.is_empty() {
+    let tx = f2(f.w.to_f64() / 2.0)
+    let title = escape(style.title)
+    parts.push("<text x=\"${tx}\" y=\"26\" text-anchor=\"middle\" font-size=\"16\" font-weight=\"bold\" fill=\"#0f172a\">${title}</text>")
+  }
+  if not style.x_label.is_empty() {
+    let lx = f2(f.left + f.pw / 2.0)
+    let ly = f.h - 10
+    let label = escape(style.x_label)
+    parts.push("<text x=\"${lx}\" y=\"${ly}\" text-anchor=\"middle\" font-size=\"12\" fill=\"#334155\">${label}</text>")
+  }
+  if not style.y_label.is_empty() {
+    let ly = f2(f.top + f.ph / 2.0)
+    let label = escape(style.y_label)
+    parts.push("<text x=\"18\" y=\"${ly}\" text-anchor=\"middle\" font-size=\"12\" fill=\"#334155\" transform=\"rotate(-90 18 ${ly})\">${label}</text>")
+  }
+  return parts
+}
+
+fn empty_svg(f: Frame, style: Style) -> str {
+  var parts = svg_open(f, style)
+  let cx = f2(f.left + f.pw / 2.0)
+  let cy = f2(f.top + f.ph / 2.0)
+  parts.push("<rect x=\"${f2(f.left)}\" y=\"${f2(f.top)}\" width=\"${f2(f.pw)}\" height=\"${f2(f.ph)}\" fill=\"none\" stroke=\"#cbd5e1\"/>")
+  parts.push("<text x=\"${cx}\" y=\"${cy}\" text-anchor=\"middle\" font-size=\"13\" fill=\"#64748b\">No data</text>")
+  parts.push("</svg>")
+  return parts.join("")
+}
+
+fn range_of(vals: [f64]) -> Range {
+  if vals.is_empty() { return Range { lo: 0.0, hi: 1.0 } }
+  var lo = vals[0]
+  var hi = vals[0]
+  for v in vals {
+    if v < lo { lo = v }
+    if v > hi { hi = v }
+  }
+  if lo == hi {
+    lo -= 1.0
+    hi += 1.0
+  }
+  return Range { lo: lo, hi: hi }
+}
+
+fn norm(v: f64, lo: f64, hi: f64) -> f64 {
+  let span = hi - lo
+  if span == 0.0 or not math.is_finite(span) { return 0.5 }
+  let u = (v - lo) / span
+  if not math.is_finite(u) { return 0.5 }
+  return u
+}
+
+fn draw_axes(mut parts: [str], f: Frame, xr: Range, yr: Range, x_ticks: bool) {
+  let x0 = f2(f.left)
+  let x1 = f2(f.left + f.pw)
+  let y0 = f2(f.top)
+  let y1 = f2(f.top + f.ph)
+  parts.push("<line x1=\"${x0}\" y1=\"${y1}\" x2=\"${x1}\" y2=\"${y1}\" stroke=\"#475569\" stroke-width=\"1\"/>")
+  parts.push("<line x1=\"${x0}\" y1=\"${y0}\" x2=\"${x0}\" y2=\"${y1}\" stroke=\"#475569\" stroke-width=\"1\"/>")
+  for i in 0..5 {
+    let t = i.to_f64() / 4.0
+    let py = f2(f.top + f.ph - t * f.ph)
+    let val = yr.lo + t * (yr.hi - yr.lo)
+    let lbl = escape(fmt_tick(val))
+    parts.push("<line x1=\"${x0}\" y1=\"${py}\" x2=\"${x1}\" y2=\"${py}\" stroke=\"#e2e8f0\" stroke-width=\"1\"/>")
+    parts.push("<text x=\"${f2(f.left - 6.0)}\" y=\"${py}\" text-anchor=\"end\" dominant-baseline=\"middle\" font-size=\"11\" fill=\"#475569\">${lbl}</text>")
+  }
+  if x_ticks {
+    for i in 0..5 {
+      let t = i.to_f64() / 4.0
+      let px = f2(f.left + t * f.pw)
+      let val = xr.lo + t * (xr.hi - xr.lo)
+      let lbl = escape(fmt_tick(val))
+      parts.push("<text x=\"${px}\" y=\"${f2(f.top + f.ph + 16.0)}\" text-anchor=\"middle\" font-size=\"11\" fill=\"#475569\">${lbl}</text>")
+    }
+  }
+}
+
+pub fn line(xs: [f64], ys: [f64], style: Style) -> str {
+  let f = make_frame(style)
+  let n = math.min(xs.len(), ys.len())
+  var fx: [f64] = []
+  var fy: [f64] = []
+  for i in 0..n {
+    if math.is_finite(xs[i]) and math.is_finite(ys[i]) {
+      fx.push(xs[i])
+      fy.push(ys[i])
+    }
+  }
+  if fx.is_empty() { return empty_svg(f, style) }
+  let xr = range_of(fx)
+  let yr = range_of(fy)
+  var parts = svg_open(f, style)
+  draw_axes(mut parts, f, xr, yr, true)
+  var seg: [str] = []
+  var seg_pts: [Pt2] = []
+  for i in 0..n {
+    if math.is_finite(xs[i]) and math.is_finite(ys[i]) {
+      let px = f.left + norm(xs[i], xr.lo, xr.hi) * f.pw
+      let py = f.top + f.ph - norm(ys[i], yr.lo, yr.hi) * f.ph
+      seg.push("${f2(px)},${f2(py)}")
+      seg_pts.push(Pt2 { x: px, y: py })
+    } else if not seg.is_empty() {
+      if seg_pts.len() == 1 {
+        parts.push("<circle cx=\"${f2(seg_pts[0].x)}\" cy=\"${f2(seg_pts[0].y)}\" r=\"3.5\" fill=\"${f.color}\"/>")
+      } else {
+        let pts_str = seg.join(" ")
+        parts.push("<polyline fill=\"none\" stroke=\"${f.color}\" stroke-width=\"2\" points=\"${pts_str}\"/>")
+      }
+      seg.clear()
+      seg_pts.clear()
+    }
+  }
+  if not seg.is_empty() {
+    if seg_pts.len() == 1 {
+      parts.push("<circle cx=\"${f2(seg_pts[0].x)}\" cy=\"${f2(seg_pts[0].y)}\" r=\"3.5\" fill=\"${f.color}\"/>")
+    } else {
+      let pts_str = seg.join(" ")
+      parts.push("<polyline fill=\"none\" stroke=\"${f.color}\" stroke-width=\"2\" points=\"${pts_str}\"/>")
+    }
+  }
+  parts.push("</svg>")
+  return parts.join("")
+}
+
+pub fn scatter(xs: [f64], ys: [f64], style: Style) -> str {
+  let f = make_frame(style)
+  let n = math.min(xs.len(), ys.len())
+  var fx: [f64] = []
+  var fy: [f64] = []
+  for i in 0..n {
+    if math.is_finite(xs[i]) and math.is_finite(ys[i]) {
+      fx.push(xs[i])
+      fy.push(ys[i])
+    }
+  }
+  if fx.is_empty() { return empty_svg(f, style) }
+  let xr = range_of(fx)
+  let yr = range_of(fy)
+  var parts = svg_open(f, style)
+  draw_axes(mut parts, f, xr, yr, true)
+  for i in 0..fx.len() {
+    let px = f.left + norm(fx[i], xr.lo, xr.hi) * f.pw
+    let py = f.top + f.ph - norm(fy[i], yr.lo, yr.hi) * f.ph
+    parts.push("<circle cx=\"${f2(px)}\" cy=\"${f2(py)}\" r=\"4\" fill=\"${f.color}\" fill-opacity=\"0.85\"/>")
+  }
+  parts.push("</svg>")
+  return parts.join("")
+}
+
+pub fn bar(labels: [str], values: [f64], style: Style) -> str {
+  let f = make_frame(style)
+  var keep_lbl: [str] = []
+  var keep_val: [f64] = []
+  for i, v in values {
+    if math.is_finite(v) {
+      let lbl = if i < labels.len() { labels[i] } else { "${i}" }
+      keep_lbl.push(lbl)
+      keep_val.push(v)
+    }
+  }
+  if keep_val.is_empty() { return empty_svg(f, style) }
+  var with_zero = keep_val.clone()
+  with_zero.push(0.0)
+  let yr = range_of(with_zero)
+  let xr = Range { lo: 0.0, hi: 1.0 }
+  var parts = svg_open(f, style)
+  draw_axes(mut parts, f, xr, yr, false)
+  let count = keep_val.len().to_f64()
+  let slot = f.pw / count
+  let bar_w = math.max(2.0, slot * 0.7)
+  let base_y = f.top + f.ph - norm(0.0, yr.lo, yr.hi) * f.ph
+  for i, v in keep_val {
+    let val_y = f.top + f.ph - norm(v, yr.lo, yr.hi) * f.ph
+    let top_y = math.min(base_y, val_y)
+    let bh = math.max(0.0, math.abs(base_y - val_y))
+    let bx = f.left + i.to_f64() * slot + (slot - bar_w) / 2.0
+    let cx = bx + bar_w / 2.0
+    let lbl = escape(keep_lbl[i])
+    parts.push("<rect x=\"${f2(bx)}\" y=\"${f2(top_y)}\" width=\"${f2(bar_w)}\" height=\"${f2(bh)}\" fill=\"${f.color}\"/>")
+    parts.push("<text x=\"${f2(cx)}\" y=\"${f2(f.top + f.ph + 16.0)}\" text-anchor=\"middle\" font-size=\"11\" fill=\"#475569\">${lbl}</text>")
+  }
+  parts.push("</svg>")
+  return parts.join("")
+}
+
+pub fn pie(labels: [str], values: [f64], style: Style) -> str {
+  let f = make_frame(style)
+  var keep_lbl: [str] = []
+  var keep_val: [f64] = []
+  var total = 0.0
+  for i, v in values {
+    if math.is_finite(v) and v > 0.0 {
+      let lbl = if i < labels.len() { labels[i] } else { "${i}" }
+      keep_lbl.push(lbl)
+      keep_val.push(v)
+      total += v
+    }
+  }
+  if keep_val.is_empty() or total <= 0.0 or not math.is_finite(total) {
+    return empty_svg(f, style)
+  }
+  let palette = ["#2563eb", "#dc2626", "#16a34a", "#d97706", "#7c3aed", "#0891b2", "#db2777", "#4f46e5"]
+  var parts = svg_open(f, style)
+  let cx = f.left + f.pw * 0.36
+  let cy = f.top + f.ph * 0.5
+  let r = math.max(20.0, math.min(f.pw * 0.32, f.ph * 0.44))
+  if keep_val.len() == 1 {
+    let col = palette[0]
+    let lbl = escape(keep_lbl[0])
+    parts.push("<circle cx=\"${f2(cx)}\" cy=\"${f2(cy)}\" r=\"${f2(r)}\" fill=\"${col}\"/>")
+    let lx = f2(cx + r + 24.0)
+    let ly = f2(f.top + 20.0)
+    parts.push("<rect x=\"${lx}\" y=\"${ly}\" width=\"12\" height=\"12\" fill=\"${col}\"/>")
+    parts.push("<text x=\"${f2(cx + r + 42.0)}\" y=\"${f2(f.top + 30.0)}\" font-size=\"12\" fill=\"#334155\">${lbl}</text>")
+    parts.push("</svg>")
+    return parts.join("")
+  }
+  var angle = 0.0 - math.pi() / 2.0
+  for i, v in keep_val {
+    let sweep = 2.0 * math.pi() * (v / total)
+    let next = angle + sweep
+    let x1 = cx + r * math.cos(angle)
+    let y1 = cy + r * math.sin(angle)
+    let x2 = cx + r * math.cos(next)
+    let y2 = cy + r * math.sin(next)
+    let large = if sweep > math.pi() { 1 } else { 0 }
+    let col = palette[i % palette.len()]
+    let lbl = escape(keep_lbl[i])
+    parts.push("<path d=\"M ${f2(cx)} ${f2(cy)} L ${f2(x1)} ${f2(y1)} A ${f2(r)} ${f2(r)} 0 ${large} 1 ${f2(x2)} ${f2(y2)} Z\" fill=\"${col}\" stroke=\"#ffffff\" stroke-width=\"1\"/>")
+    let ly = f.top + 20.0 + i.to_f64() * 20.0
+    if ly < f.top + f.ph {
+      parts.push("<rect x=\"${f2(cx + r + 24.0)}\" y=\"${f2(ly)}\" width=\"12\" height=\"12\" fill=\"${col}\"/>")
+      parts.push("<text x=\"${f2(cx + r + 42.0)}\" y=\"${f2(ly + 10.0)}\" font-size=\"12\" fill=\"#334155\">${lbl}</text>")
+    }
+    angle = next
+  }
+  parts.push("</svg>")
+  return parts.join("")
+}
+
+fn view_matrix(view: View3d) -> vector.Mat4 {
+  let rx = if math.is_finite(view.rx) { view.rx } else { 0.0 }
+  let ry = if math.is_finite(view.ry) { view.ry } else { 0.0 }
+  let rz = if math.is_finite(view.rz) { view.rz } else { 0.0 }
+  let dist = if math.is_finite(view.distance) and view.distance >= 1.5 { view.distance } else { 4.0 }
+  let rot = vector.Mat4.rotate_z(rz).mul(vector.Mat4.rotate_y(ry)).mul(vector.Mat4.rotate_x(rx))
+  return vector.Mat4.translate(0.0, 0.0, 0.0 - dist).mul(rot)
+}
+
+fn proj_matrix(view: View3d, aspect: f64) -> vector.Mat4 {
+  let fov = if math.is_finite(view.fov) and view.fov > 0.1 and view.fov < math.pi() - 0.1 { view.fov } else { 0.9 }
+  return vector.Mat4.perspective(fov, aspect, 0.1, 100.0)
+}
+
+fn project_pt(p: vector.Vec3, vm: vector.Mat4, pm: vector.Mat4, f: Frame) -> Dot3d? {
+  let cam = vm.mul_vec4(p.to_vec4(1.0))
+  let clip = pm.mul_vec4(cam)
+  if not math.is_finite(clip.w) or clip.w <= 0.0001 { return .None }
+  let nx = clip.x / clip.w
+  let ny = clip.y / clip.w
+  if not math.is_finite(nx) or not math.is_finite(ny) { return .None }
+  let sx = f.left + (nx + 1.0) * 0.5 * f.pw
+  let sy = f.top + (1.0 - ny) * 0.5 * f.ph
+  if not math.is_finite(sx) or not math.is_finite(sy) { return .None }
+  return Dot3d { x: sx, y: sy, depth: cam.z }
+}
+
+fn sort_dots(mut items: [Dot3d]) {
+  let n = items.len()
+  if n <= 1 { return }
+  var tmp = items.clone()
+  var width = 1
+  while width < n {
+    var start = 0
+    while start < n {
+      var mid = start + width
+      if mid > n { mid = n }
+      var end = mid + width
+      if end > n { end = n }
+      var left = start
+      var right = mid
+      var k = start
+      while k < end {
+        if left < mid and (right >= end or not (items[right].depth < items[left].depth)) {
+          tmp[k] = items[left].clone()
+          left += 1
+        } else {
+          tmp[k] = items[right].clone()
+          right += 1
+        }
+        k += 1
+      }
+      start += width * 2
+    }
+    for i in 0..n { items[i] = tmp[i].clone() }
+    width *= 2
+  }
+}
+
+fn sort_quads(mut items: [Quad3d]) {
+  let n = items.len()
+  if n <= 1 { return }
+  var tmp = items.clone()
+  var width = 1
+  while width < n {
+    var start = 0
+    while start < n {
+      var mid = start + width
+      if mid > n { mid = n }
+      var end = mid + width
+      if end > n { end = n }
+      var left = start
+      var right = mid
+      var k = start
+      while k < end {
+        if left < mid and (right >= end or not (items[right].depth < items[left].depth)) {
+          tmp[k] = items[left].clone()
+          left += 1
+        } else {
+          tmp[k] = items[right].clone()
+          right += 1
+        }
+        k += 1
+      }
+      start += width * 2
+    }
+    for i in 0..n { items[i] = tmp[i].clone() }
+    width *= 2
+  }
+}
+
+fn shade(t: f64) -> str {
+  let clamped = math.max(0.0, math.min(1.0, t))
+  let r = i64.from(math.round(37.0 + clamped * 190.0)) ?? 100
+  let g = i64.from(math.round(99.0 + clamped * 40.0)) ?? 120
+  let b = i64.from(math.round(235.0 - clamped * 180.0)) ?? 150
+  return "rgb(${r},${g},${b})"
+}
+
+pub fn scatter_3d(points: [vector.Vec3], view: View3d, style: Style) -> str {
+  let f = make_frame(style)
+  var xs: [f64] = []
+  var ys: [f64] = []
+  var zs: [f64] = []
+  var clean: [vector.Vec3] = []
+  for p in points {
+    if math.is_finite(p.x) and math.is_finite(p.y) and math.is_finite(p.z) {
+      xs.push(p.x)
+      ys.push(p.y)
+      zs.push(p.z)
+      clean.push(p.clone())
+    }
+  }
+  if clean.is_empty() { return empty_svg(f, style) }
+  let xr = range_of(xs)
+  let yr = range_of(ys)
+  let zr = range_of(zs)
+  let vm = view_matrix(view)
+  let pm = proj_matrix(view, f.pw / f.ph)
+  var dots: [Dot3d] = []
+  for p in clean {
+    let np = vector.Vec3.new(
+      norm(p.x, xr.lo, xr.hi) * 2.0 - 1.0,
+      norm(p.y, yr.lo, yr.hi) * 2.0 - 1.0,
+      norm(p.z, zr.lo, zr.hi) * 2.0 - 1.0,
+    )
+    match project_pt(np, vm, pm, f) {
+      .Some(d) => dots.push(take d)
+      .None => {}
+    }
+  }
+  if dots.is_empty() { return empty_svg(f, style) }
+  sort_dots(mut dots)
+  var parts = svg_open(f, style)
+  for d in dots {
+    parts.push("<circle cx=\"${f2(d.x)}\" cy=\"${f2(d.y)}\" r=\"4\" fill=\"${f.color}\" fill-opacity=\"0.85\"/>")
+  }
+  parts.push("</svg>")
+  return parts.join("")
+}
+
+pub fn surface_3d(grid: [[f64]], view: View3d, style: Style) -> str {
+  let f = make_frame(style)
+  let rows = grid.len()
+  if rows < 2 { return empty_svg(f, style) }
+  var cols = 0
+  var zs: [f64] = []
+  for row in grid {
+    if row.len() > cols { cols = row.len() }
+    for v in row {
+      if math.is_finite(v) { zs.push(v) }
+    }
+  }
+  if cols < 2 or zs.is_empty() { return empty_svg(f, style) }
+  let zr = range_of(zs)
+  let vm = view_matrix(view)
+  let pm = proj_matrix(view, f.pw / f.ph)
+  var quads: [Quad3d] = []
+  for r in 0..rows - 1 {
+    for c in 0..cols - 1 {
+      if c + 1 >= grid[r].len() or c + 1 >= grid[r + 1].len() { continue }
+      let z00 = grid[r][c]
+      let z01 = grid[r][c + 1]
+      let z11 = grid[r + 1][c + 1]
+      let z10 = grid[r + 1][c]
+      if not (math.is_finite(z00) and math.is_finite(z01) and math.is_finite(z11) and math.is_finite(z10)) { continue }
+      let x0 = c.to_f64() / (cols - 1).to_f64() * 2.0 - 1.0
+      let x1 = (c + 1).to_f64() / (cols - 1).to_f64() * 2.0 - 1.0
+      let z0 = r.to_f64() / (rows - 1).to_f64() * 2.0 - 1.0
+      let z1 = (r + 1).to_f64() / (rows - 1).to_f64() * 2.0 - 1.0
+      let h00 = norm(z00, zr.lo, zr.hi)
+      let h01 = norm(z01, zr.lo, zr.hi)
+      let h11 = norm(z11, zr.lo, zr.hi)
+      let h10 = norm(z10, zr.lo, zr.hi)
+      let p00 = project_pt(vector.Vec3.new(x0, h00 * 2.0 - 1.0, z0), vm, pm, f) else { continue }
+      let p01 = project_pt(vector.Vec3.new(x1, h01 * 2.0 - 1.0, z0), vm, pm, f) else { continue }
+      let p11 = project_pt(vector.Vec3.new(x1, h11 * 2.0 - 1.0, z1), vm, pm, f) else { continue }
+      let p10 = project_pt(vector.Vec3.new(x0, h10 * 2.0 - 1.0, z1), vm, pm, f) else { continue }
+      let depth = (p00.depth + p01.depth + p11.depth + p10.depth) / 4.0
+      let fill = shade((h00 + h01 + h11 + h10) / 4.0)
+      let pts = "${f2(p00.x)},${f2(p00.y)} ${f2(p01.x)},${f2(p01.y)} ${f2(p11.x)},${f2(p11.y)} ${f2(p10.x)},${f2(p10.y)}"
+      quads.push(Quad3d { points: pts, depth: depth, fill: fill })
+    }
+  }
+  if quads.is_empty() { return empty_svg(f, style) }
+  sort_quads(mut quads)
+  var parts = svg_open(f, style)
+  for q in quads {
+    parts.push("<polygon points=\"${q.points}\" fill=\"${q.fill}\" stroke=\"#1e293b\" stroke-width=\"0.6\" fill-opacity=\"0.88\"/>")
+  }
+  parts.push("</svg>")
+  return parts.join("")
+}

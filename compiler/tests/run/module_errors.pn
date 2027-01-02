@@ -1,0 +1,27 @@
+import std.json
+
+enum LoadError { Empty }
+
+fn load(t: str) -> i64 fails LoadError | json.JsonError {
+  if t.is_empty() { fail .Empty }
+  return json.parse(t)?.items().len()
+}
+
+fn main() {
+  for t in ["", "[1,2]", "[1"] {
+    let n = load(t) catch e {
+      let text = match e {
+        LoadError.Empty => "nothing"
+        json.JsonError.Invalid(why, at) => "${why} at ${at}"
+        _ => "something else"
+      }
+      print(text)
+      continue
+    }
+    print(n)
+  }
+}
+
+test "typed" {
+  assert load("[") fails json.JsonError.Invalid(_, _)
+}

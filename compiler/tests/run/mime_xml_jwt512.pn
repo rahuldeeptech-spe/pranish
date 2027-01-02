@@ -1,0 +1,30 @@
+import std.mime
+import std.xml
+import std.jwt
+
+fn main() {
+  let mp = mime.build_multipart("BND42", [
+    mime.MimePart { name: "author", filename: "", content_type: "text/plain", body: "Rahul" },
+    mime.MimePart { name: "doc", filename: "note.txt", content_type: "text/plain", body: "Pranish Rocks" }
+  ])
+  let parsed = mime.parse_multipart("BND42", mp)
+  print("${parsed.len()}:${parsed[0].name}=${parsed[0].body}:${parsed[1].filename}=${parsed[1].body}")
+  let em = mime.build_email(mime.EmailMsg { from: "a@pranish.dev", to: "b@pranish.dev", subject: "Hello", date: "Thu, 31 Dec 2026 07:00:00 +0530", body: "Jai Hind" })
+  let has_em = em.contains("MIME-Version: 1.0") and em.contains("Subject: Hello")
+  print("${has_em}")
+
+  let xdec = xml.parse("<config env=\"prod\"><port>8080</port><tls ver=\"1.3\"/></config>") catch _e { return }
+  let env = xml.attr(xdec, "env") ?? ""
+  let port_txt = xml.text_content(xdec.children[0])
+  let tls_ver = xml.attr(xdec.children[1], "ver") ?? ""
+  print("${xdec.tag}:${env}:${xdec.children.len()}:${port_txt}:${tls_ver}")
+
+  var cl = jwt.empty_claims()
+  cl.iss = "pranish"
+  cl.sub = "user-1"
+  cl.exp = 2000000000
+  let tok512 = jwt.sign_hs512(cl, "super-secret-key")
+  let v512 = jwt.verify_hs512(tok512, "super-secret-key", 1700000000, "pranish", "")
+  let bad512 = jwt.verify_hs512(tok512, "wrong-key", 1700000000, "pranish", "")
+  print("hs512:${v512.ok}:${v512.claims.sub}:${bad512.ok}")
+}

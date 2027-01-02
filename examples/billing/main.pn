@@ -1,0 +1,200 @@
+import std.env
+import std.http
+import std.json
+import bill
+import money
+import records
+
+fn bill_rows(lines: [bill.Line]) -> str {
+  if lines.is_empty() {
+    return "<tr><td colspan=4>No items yet.</td></tr>"
+  }
+  var rows = ""
+  for l in lines {
+    let rate = money.show(l.price)
+    let amt = money.show(l.qty * l.price)
+    rows = "${rows}<tr><td>${http.escape(l.item)}</td><td>${l.qty}</td><td>${rate}</td><td>${amt}</td></tr>"
+  }
+  return rows
+}
+
+fn saved_rows(bills: [bill.Bill]) -> str {
+  if bills.is_empty() {
+    return "<li>No saved bills yet.</li>"
+  }
+  var rows = ""
+  for b in bills {
+    let total = money.show(b.total())
+    rows = "${rows}<li><b>#${b.id} ${http.escape(b.customer)}</b> - ${b.lines.len()} item(s), total ${total}</li>"
+  }
+  return rows
+}
+
+fn page(draft: bill.Bill, saved: [bill.Bill], note: str) -> str {
+  var msg = ""
+  if not note.is_empty() {
+    msg = "<p class=err>${http.escape(note)}</p>"
+  }
+  let style = "body{font:17px system-ui;max-width:44rem;margin:2rem auto;padding:0 1rem}table{width:100%;border-collapse:collapse;margin:1rem 0}th,td{border-bottom:1px solid #ddd;padding:.4rem;text-align:left}input,button{font:inherit;padding:.45rem;margin:.2rem 0}.row{display:flex;gap:.5rem}.row input{flex:1}.err{background:#fee;border:1px solid #c66;padding:.5rem}"
+  let add_form = "<form method=post action=/add><div class=row><input name=item placeholder='Item name' required><input name=qty placeholder=Qty value=1 required><input name=price placeholder='Price (Rs)' required><button>Add</button></div></form>"
+  let save_form = "<form method=post action=/save><div class=row><input name=customer placeholder='Customer name'><button>Save bill</button></div></form>"
+  let clear_form = "<form method=post action=/clear><button>Clear draft</button></form>"
+  let sub = money.show(draft.subtotal())
+  let tax = money.show(draft.tax())
+  let tot = money.show(draft.total())
+  let items = bill_rows(draft.lines)
+  let history = saved_rows(saved)
+  return "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Shop Billing</title><style>${style}</style><h1>Shop Billing (Bill #${draft.id})</h1>${msg}${add_form}<table><tr><th>Item</th><th>Qty</th><th>Rate</th><th>Amount</th></tr>${items}</table><p>Subtotal: ${sub} | Tax (${money.TAX_PERCENT}%): ${tax} | <b>Total: ${tot}</b></p>${save_form}${clear_form}<h2>Saved Bills</h2><p><a href=/bills.json>View JSON</a></p><ul>${history}</ul></html>"
+}
+
+fn next_bill_id(bills: [bill.Bill]) -> i64 {
+  var max_id = 0
+  for b in bills {
+    if b.id > max_id { max_id = b.id }
+  }
+  return max_id + 1
+}
+
+fn add_error_text(e: bill.BillError) -> str {
+  return match e {
+    .EmptyItem => "Item name cannot be empty."
+    .BadQty(q) => "Invalid quantity: ${q}"
+    .BadPrice(p) => "Invalid price in paise: ${p}"
+  }
+}
+
+fn main() fails {
+  let args = env.args()
+  let port = i64.parse(args.get(0) ?? "8080")?
+  let path = args.get(1) ?? "bills.db"
+  let conn = records.open(path)?
+  var saved = records.load(conn)?
+  var next_id = next_bill_id(saved)
+  var draft = bill.new(next_id, "Walk-in")
+
+  let server = http.listen_free("127.0.0.1", port)?
+  print("Open http://127.0.0.1:${server.port} in a browser. Ctrl+C stops the server.")
+  while true {
+    let r = server.next()?
+    match r.path {
+      "/" => r.html(200, page(draft, saved, ""))
+      "/bills.json" => r.json(200, bill.to_json_text(saved))
+      "/add" if r.method == "POST" => {
+        let form = r.form()
+        let item = (form.get("item") ?? "").trim()
+        let qty = i64.parse((form.get("qty") ?? "").trim()) catch _e {
+          r.html(400, page(draft, saved, "Quantity must be a whole number."))
+          continue
+        }
+        let price = money.parse_paise((form.get("price") ?? "").trim()) catch _e {
+          r.html(400, page(draft, saved, "Price must look like 45 or 45.50."))
+          continue
+        }
+        let _ok = draft.add(item, qty, price) catch e {
+          r.html(400, page(draft, saved, add_error_text(e)))
+          continue
+        }
+        r.redirect("/")
+      }
+      "/save" if r.method == "POST" => {
+        if draft.lines.is_empty() {
+          r.html(400, page(draft, saved, "Add at least one item before saving."))
+          continue
+        }
+        let form = r.form()
+        var customer = (form.get("customer") ?? "").trim()
+        if customer.is_empty() { customer = "Walk-in" }
+        let done = bill.Bill { id: draft.id, customer: customer, lines: draft.lines.clone() }
+        records.save(conn, done) catch e {
+          r.text(500, "Could not save the bill: ${e}")
+          continue
+        }
+        saved.push(done)
+        next_id += 1
+        draft = bill.new(next_id, "Walk-in")
+        r.redirect("/")
+      }
+      "/clear" if r.method == "POST" => {
+        draft = bill.new(next_id, "Walk-in")
+        r.redirect("/")
+      }
+      _ => r.text(404, "Page not found")
+    }
+  }
+}
+
+test "tax rounds to the nearest paisa" {
+  assert money.tax(0) == 0
+  assert money.tax(100) == 18
+  assert money.tax(1002) == 180
+  assert money.tax(1003) == 181
+  assert money.tax(-1003) == -181
+}
+
+test "paise formatting and parsing" {
+  assert money.show(0) == "Rs 0.00"
+  assert money.show(5) == "Rs 0.05"
+  assert money.show(118055) == "Rs 1180.55"
+  assert money.show(-50) == "-Rs 0.50"
+  assert money.parse_paise("45")? == 4500
+  assert money.parse_paise("45.5")? == 4550
+  assert money.parse_paise("45.05")? == 4505
+  assert money.parse_paise(".50")? == 50
+  assert money.parse_paise("") fails ParseError.Invalid(_)
+  assert money.parse_paise("1.234") fails ParseError.Invalid(_)
+  assert money.parse_paise("-5") fails ParseError.Invalid(_)
+  assert money.parse_paise("1.+2") fails ParseError.Invalid(_)
+}
+
+test "bill subtotal, tax and total" {
+  var b = bill.new(1, "Asha")
+  assert b.add("Notebook", 2, 4500)?
+  assert b.add("Pen", 5, 1000)?
+  assert b.subtotal() == 14000
+  assert b.tax() == 2520
+  assert b.total() == 16520
+  assert b.receipt().contains("Total     Rs 165.20")
+  assert b.add("  ", 1, 100) fails bill.BillError.EmptyItem
+  assert b.add("Pen", 0, 100) fails bill.BillError.BadQty(0)
+  assert b.add("Pen", 1, -1) fails bill.BillError.BadPrice(-1)
+}
+
+test "bills round trip through json" {
+  var b1 = bill.new(1, "Asha")
+  assert b1.add("Tea", 2, 1550)?
+  var b2 = bill.new(2, "Ravi")
+  assert b2.add("Pen", 3, 1000)?
+  let text = bill.to_json_text([b1, b2])
+  let loaded = bill.from_json_text(text)?
+  assert loaded.len() == 2
+  assert loaded[0].customer == "Asha"
+  assert loaded[0].total() == 3658
+  assert loaded[1].lines[0].item == "Pen"
+  assert loaded[1].total() == 3540
+  assert bill.from_json_text("[") fails json.JsonError.Invalid(_, _)
+}
+
+test "bills stay in the database" {
+  let conn = records.open(":memory:")?
+  var b = bill.new(1, "Asha'); DROP TABLE bills; --")
+  assert b.add("Chai", 2, 1550)?
+  records.save(conn, b)?
+  var again = bill.new(1, "Ravi")
+  assert again.add("Pen", 1, 100)?
+  assert records.save(conn, again) fails IoError.Other(_)
+  let loaded = records.load(conn)?
+  assert loaded.len() == 1
+  assert loaded[0].customer == "Asha'); DROP TABLE bills; --"
+  assert loaded[0].lines.len() == 1
+  assert loaded[0].total() == 3658
+}
+
+test "html page escapes user text" {
+  var b = bill.new(1, "Ravi")
+  assert b.add("<script>", 1, 100)?
+  let html = page(b, [], "<b>err</b>")
+  assert not html.contains("<script>")
+  assert not html.contains("<b>err</b>")
+  assert html.contains("&lt;script&gt;")
+  assert html.contains("&lt;b&gt;err&lt;/b&gt;")
+}

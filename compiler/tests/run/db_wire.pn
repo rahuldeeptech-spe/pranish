@@ -1,0 +1,222 @@
+import std.crypto
+import std.mysql
+import std.pg
+
+struct Account {
+  id: i64
+  name: str
+  balance: f64
+  active: bool
+  note: str?
+}
+
+struct Item {
+  id: i64
+  title: str
+  qty: i64
+  active: bool
+}
+
+fn str_bytes(s: str) -> [u8] {
+  var out: [u8] = []
+  for i in 0..s.byte_len() {
+    out.push(s.byte_at(i))
+  }
+  return out
+}
+
+fn to_hex(bytes: [u8]) -> str {
+  let digits = "0123456789abcdef"
+  var out: [str] = []
+  for b in bytes {
+    let n = b as i64
+    let hi = (n >> 4) & 15
+    let lo = n & 15
+    out.push(digits.slice(hi, hi + 1))
+    out.push(digits.slice(lo, lo + 1))
+  }
+  return out.join("")
+}
+
+fn push_u32_be(mut buf: [u8], v: i64) {
+  buf.push(u8.from((v >> 24) & 0xFF) ?? 0)
+  buf.push(u8.from((v >> 16) & 0xFF) ?? 0)
+  buf.push(u8.from((v >> 8) & 0xFF) ?? 0)
+  buf.push(u8.from(v & 0xFF) ?? 0)
+}
+
+fn push_i16_be(mut buf: [u8], v: i64) {
+  buf.push(u8.from((v >> 8) & 0xFF) ?? 0)
+  buf.push(u8.from(v & 0xFF) ?? 0)
+}
+
+fn main() fails {
+  print(crypto.md5_hex(str_bytes("")))
+  print(crypto.md5_hex(str_bytes("abc")))
+  print(crypto.md5_hex(str_bytes("message digest")))
+  print(to_hex(crypto.sha256_bytes(str_bytes("abc"))))
+  print(to_hex(crypto.hmac_sha256_bytes(str_bytes("Jefe"), str_bytes("what do ya want for nothing?"))))
+
+  let salt = crypto.from_base64_bytes("W22ZaJ0SNY7soEsUEjb6gQ==")?
+  let pbkdf = crypto.pbkdf2_hmac_sha256(str_bytes("pencil"), salt, 4096)
+  print(pbkdf.len(), crypto.base64_bytes(pbkdf).byte_len())
+
+  let c_first_bare = pg.scram_client_first_bare("user", "rOprNGfwEbeRWgbNEkqO")
+  let s_first = "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF\$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096"
+  let scram = pg.scram_compute_proof("pencil", c_first_bare, s_first, "rOprNGfwEbeRWgbNEkqO")?
+  print(c_first_bare)
+  print(scram.client_final)
+  print(scram.expected_server_sig)
+
+  let md5_tok = pg.md5_auth_token("pranish", "pranish_pass", [1, 2, 3, 4])
+  print(md5_tok)
+
+  let startup = pg.encode_startup("pranish", "pranish_test")
+  let q_pkt = pg.encode_query("SELECT 1")
+  let p_pkt = pg.encode_parse("", "SELECT \$1")
+  let b_pkt = pg.encode_bind("", "", ["alpha", .None, "42"])
+  let d_pkt = pg.encode_describe(80, "")
+  let e_pkt = pg.encode_execute("", 0)
+  let s_pkt = pg.encode_sync()
+  let x_pkt = pg.encode_terminate()
+  print(startup.len() > 8, q_pkt[0] == 81, p_pkt[0] == 80, b_pkt[0] == 66, d_pkt[0] == 68, e_pkt[0] == 69, s_pkt.len() == 5, x_pkt.len() == 5)
+
+  var rd: [u8] = []
+  push_i16_be(mut rd, 5)
+  for cname in ["id", "name", "balance", "active", "note"] {
+    for i in 0..cname.byte_len() {
+      rd.push(cname.byte_at(i))
+    }
+    rd.push(0)
+    push_u32_be(mut rd, 0)
+    push_i16_be(mut rd, 0)
+    push_u32_be(mut rd, 25)
+    push_i16_be(mut rd, 65535)
+    push_u32_be(mut rd, 0)
+    push_i16_be(mut rd, 0)
+  }
+  let fields = pg.decode_row_description(rd)?
+  var cols: [str] = []
+  for f in fields {
+    cols.push(f.name.clone())
+  }
+  print(cols)
+
+  var dr1: [u8] = []
+  push_i16_be(mut dr1, 5)
+  for val in ["7", "आशा", "12.5", "t"] {
+    push_u32_be(mut dr1, val.byte_len())
+    for i in 0..val.byte_len() {
+      dr1.push(val.byte_at(i))
+    }
+  }
+  push_u32_be(mut dr1, 4294967295)
+  let row1 = pg.decode_data_row(dr1, cols)?
+
+  var dr2: [u8] = []
+  push_i16_be(mut dr2, 5)
+  for val in ["9", "Ravi", "99.25", "f", "vip"] {
+    push_u32_be(mut dr2, val.byte_len())
+    for i in 0..val.byte_len() {
+      dr2.push(val.byte_at(i))
+    }
+  }
+  let row2 = pg.decode_data_row(dr2, cols)?
+
+  let pg_res = pg.PgResult {
+    columns: cols
+    fields: fields
+    rows: [row1, row2]
+    command_tag: "SELECT 2"
+    rows_affected: 2
+  }
+  let accounts = pg.map_rows(pg_res, fn(r) => Account {
+    id: r.get_i64("id") ?? 0
+    name: r.get_by_name("name") ?? ""
+    balance: r.get_f64("balance") ?? 0.0
+    active: r.get_bool("active") ?? false
+    note: r.get("note".byte_len()) ?? r.get_by_name("note")
+  })
+  print(accounts.len(), accounts[0].id, accounts[0].name, accounts[0].balance, accounts[0].active, accounts[0].note ?? "null")
+  print(accounts[1].id, accounts[1].name, accounts[1].balance, accounts[1].active, accounts[1].note ?? "null")
+  print(pg_res.rows[0].get(1) ?? "-", pg_res.rows[0].to_map()["name"])
+
+  var scram20: [u8] = []
+  for i in 1..21 {
+    scram20.push(u8.from(i) ?? 0)
+  }
+  print(to_hex(mysql.native_password_auth("secret", scram20)))
+  print(to_hex(mysql.caching_sha2_auth("secret", scram20)))
+
+  let pkt = mysql.encode_packet(3, [1, 2, 3, 4])
+  let (plen, pseq) = mysql.decode_packet_header(pkt)?
+  print(pkt.len(), plen, pseq)
+
+  var hs_raw: [u8] = [10]
+  for b in str_bytes("11.8.0-MariaDB") {
+    hs_raw.push(b)
+  }
+  hs_raw.push(0)
+  hs_raw.push(42)
+  hs_raw.push(0)
+  hs_raw.push(0)
+  hs_raw.push(0)
+  for i in 0..8 {
+    hs_raw.push(scram20[i])
+  }
+  hs_raw.push(0)
+  hs_raw.push(0xFF)
+  hs_raw.push(0xF7)
+  hs_raw.push(45)
+  hs_raw.push(2)
+  hs_raw.push(0)
+  hs_raw.push(0xFF)
+  hs_raw.push(0x81)
+  hs_raw.push(21)
+  for _i in 0..10 {
+    hs_raw.push(0)
+  }
+  for i in 8..20 {
+    hs_raw.push(scram20[i])
+  }
+  hs_raw.push(0)
+  for b in str_bytes("mysql_native_password") {
+    hs_raw.push(b)
+  }
+  hs_raw.push(0)
+  let hs = mysql.parse_handshake_v10(hs_raw)?
+  print(hs.protocol_version, hs.server_version, hs.connection_id, hs.scramble.len(), hs.auth_plugin)
+
+  let m_cfg = mysql.MysqlConfig {
+    host: "127.0.0.1"
+    port: 3306
+    user: "pranish"
+    password: "secret"
+    database: "pranish_test"
+  }
+  let hs_resp = mysql.encode_handshake_response41(m_cfg, hs.capabilities, hs.scramble, hs.auth_plugin)
+  print(hs_resp.len() > 36)
+
+  let m_cols = ["id", "title", "qty", "active"]
+  let m_row = mysql.MysqlRow {
+    columns: m_cols.clone()
+    values: ["11", "चाय", "5", "1"]
+  }
+  let m_res = mysql.MysqlResult {
+    columns: m_cols
+    fields: []
+    rows: [m_row]
+    affected_rows: 1
+    last_insert_id: 11
+    status_flags: 2
+    warnings: 0
+    info: ""
+  }
+  let items = mysql.map_rows(m_res, fn(r) => Item {
+    id: r.get_i64("id") ?? 0
+    title: r.get_by_name("title") ?? ""
+    qty: r.get_i64("qty") ?? 0
+    active: r.get_bool("active") ?? false
+  })
+  print(items[0].id, items[0].title, items[0].qty, items[0].active, m_res.rows[0].get(0) ?? "-", m_res.rows[0].to_map()["title"])
+}

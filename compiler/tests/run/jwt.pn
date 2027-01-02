@@ -1,0 +1,33 @@
+import std.jwt
+
+fn main() {
+  let key = "pranish-test-hmac-signing-val-2026"
+  let c = jwt.JwtClaims {
+    iss: "pranish.auth",
+    sub: "user-42",
+    aud: "api.v1",
+    exp: 2000000000,
+    nbf: 1700000000,
+    iat: 1700000000,
+    jti: "tok-99",
+    role: "admin"
+  }
+  let tok = jwt.sign_hs256(c, key)
+  print(tok.split(".").len() == 3)
+  let ok_res = jwt.verify_hs256(tok, key, 1750000000, "pranish.auth", "api.v1")
+  print(ok_res.ok)
+  print(ok_res.claims.sub == "user-42")
+  print(ok_res.claims.role == "admin")
+  let bad_sig = jwt.verify_hs256(tok, "wrong-key", 1750000000, "pranish.auth", "api.v1")
+  print(not bad_sig.ok and bad_sig.error == "invalid signature")
+  let exp_res = jwt.verify_hs256(tok, key, 2000000001, "pranish.auth", "api.v1")
+  print(not exp_res.ok and exp_res.error == "token expired")
+  let nbf_res = jwt.verify_hs256(tok, key, 1600000000, "pranish.auth", "api.v1")
+  print(not nbf_res.ok and nbf_res.error == "token not yet valid")
+  let iss_res = jwt.verify_hs256(tok, key, 1750000000, "other.iss", "api.v1")
+  print(not iss_res.ok and iss_res.error == "issuer mismatch")
+  let none_hdr = jwt.base64url_encode([123, 34, 97, 108, 103, 34, 58, 34, 110, 111, 110, 101, 34, 125])
+  let forged = "${none_hdr}.${tok.split(".")[1]}."
+  let none_res = jwt.verify_hs256(forged, key, 1750000000, "", "")
+  print(not none_res.ok and none_res.error == "unsupported alg")
+}

@@ -1,0 +1,32 @@
+import std.math
+
+struct Item { name: str, price: i64 }
+
+fn main() {
+  var stock: Map<str, i64> = Map.new()
+  stock["chai"] = 3
+  stock["doodh"] = 5
+  stock["cheeni"] = 1
+  let _gone = stock.remove("doodh")
+  var total = 0
+  for name, n in stock {
+    print(name, n)
+    total += n
+  }
+  print(total)
+  let items = [Item { name: "a", price: 10 }, Item { name: "b", price: 20 }]
+  for i, item in items { print(i, item.name, item.price) }
+  for i, word in "x y".split(" ") {
+    if i == 0 { continue }
+    print(word)
+  }
+  var groups: Map<i64, [str]> = Map.new()
+  groups[1] = ["p", "q"]
+  for id, names in groups { print(id, names.join("+")) }
+  let n = 7
+  print(n.to_f64() / 2.0)
+  print(math.min(3, 9), math.max(3, 9), math.abs(-5))
+  print(math.min(2.5, 1.5), math.max(2.5, 1.5), math.abs(-2.5))
+  let small: u8 = 200
+  print(math.max(small, 7), math.min(small, 7))
+}

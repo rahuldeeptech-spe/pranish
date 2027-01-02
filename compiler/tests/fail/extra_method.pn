@@ -1,0 +1,10 @@
+interface Show { fn show(self) -> str }
+
+struct User { name: str }
+
+impl Show for User {
+  fn show(self) -> str { return self.name.clone() }
+  fn more(self) {}
+}
+
+fn main() {}

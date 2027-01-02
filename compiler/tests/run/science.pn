@@ -1,0 +1,40 @@
+import std.math
+import std.stats
+import std.linear
+
+fn main() {
+  let mu = 398600.4418
+  let radius = 6778.0
+  let speed = math.sqrt(mu / radius)
+  print("speed km/s", speed.fixed(3))
+  print("period min", (2.0 * math.pi() * radius / speed / 60.0).fixed(1))
+
+  print(math.log(math.e()).fixed(6), math.log10(1000.0).fixed(6), math.log2(8.0).fixed(6), math.exp(0.0).fixed(1))
+  print(math.atan2(1.0, 1.0).fixed(6), math.hypot(3.0, 4.0).fixed(1), math.cbrt(27.0).fixed(1))
+  print(math.round(2.5).fixed(1), math.trunc(-2.7).fixed(1), math.tan(0.0).fixed(2))
+  print(math.is_nan(math.sqrt(-1.0)), math.is_finite(1.0 / 0.0), math.is_finite(2.0))
+
+  let data = [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]
+  print((stats.mean(data) ?? 0.0).fixed(3), (stats.median(data) ?? 0.0).fixed(3))
+  print((stats.variance(data) ?? 0.0).fixed(3), (stats.deviation(data) ?? 0.0).fixed(3))
+  print((stats.sample_variance(data) ?? 0.0).fixed(3))
+  print(stats.sum([10000000000000000.0, 1.0, -10000000000000000.0]).fixed(1))
+  print(stats.mean([]) ?? -1.0, stats.sample_variance([1.0]) ?? -1.0)
+
+  let a = [[2.0, 1.0, -1.0], [-3.0, -1.0, 2.0], [-2.0, 1.0, 2.0]]
+  if not show_answer(a, [8.0, -11.0, -3.0]) { print("no answer") }
+  print((linear.determinant(a) ?? 0.0).fixed(3))
+  print(linear.solve([[1.0, 2.0], [2.0, 4.0]], [3.0, 6.0]) ?? [])
+  print(linear.dot([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]) ?? 0.0, linear.norm([3.0, 4.0]))
+  print(linear.cross([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]) ?? [])
+  print(linear.multiply([[1.0, 2.0], [3.0, 4.0]], [[5.0, 6.0], [7.0, 8.0]]) ?? [])
+  print(linear.transpose([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]) ?? [])
+  print(linear.multiply([[1.0, 2.0]], [[1.0, 2.0]]) ?? [])
+}
+
+fn show_answer(a: [[f64]], b: [f64]) -> bool {
+  let x = linear.solve(a, b) ?? []
+  if x.is_empty() { return false }
+  for i, v in x { print("x", i, v.fixed(3)) }
+  return true
+}

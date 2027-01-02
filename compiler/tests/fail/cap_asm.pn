@@ -1,0 +1,5 @@
+fn tidy() needs Pure {
+  unsafe { asm("nop") }
+}
+
+fn main() { tidy() }

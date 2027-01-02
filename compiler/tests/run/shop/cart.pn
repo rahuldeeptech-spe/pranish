@@ -1,0 +1,28 @@
+import shop.prices
+
+struct Note { count: i64 }
+
+pub struct Item { pub name: str, pub price: i64 }
+pub enum Size { Small, Big(i64) }
+pub struct Cart { items: [Item], note: Note }
+
+pub fn new() -> Cart { return Cart { items: [], note: Note { count: 0 } } }
+pub fn size(s: Size) -> i64 {
+  return match s {
+    .Small => 1
+    .Big(n) => n * 10
+  }
+}
+
+impl Cart {
+  pub fn add(mut self, take i: Item) {
+    self.items.push(i)
+    self.note.count += 1
+  }
+  pub fn total(self) -> i64 {
+    var t = 0
+    for i in self.items { t += i.price }
+    return t + prices.TAX * 0
+  }
+  pub fn first(self) -> str { return self.items[0].name }
+}

@@ -1,0 +1,6 @@
+3 hello problem
+a; b $HOME `id`
+300000
+NotFound("/no/such/program")
+None
+true

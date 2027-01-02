@@ -1,0 +1,9 @@
+fn eat(take xs: [i64]) {
+  print("${xs.len()}")
+}
+
+fn main() {
+  var xs = [1]
+  defer print("${xs.len()}")
+  eat(xs)
+}

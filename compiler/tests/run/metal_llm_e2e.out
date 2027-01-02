@@ -1,0 +1,4 @@
+bpe_roundtrip:true
+metal_qkv_lm_ok:true
+gguf_reload_exact:true
+backend_nonempty:true

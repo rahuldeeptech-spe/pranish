@@ -1,0 +1,205 @@
+import std.crypto
+import std.sys
+
+fn to_u8(v: i64) -> u8 {
+  return u8.from(v % 256) ?? 0
+}
+
+fn hex_byte(b: u8) -> str {
+  let hx = "0123456789abcdef"
+  let v = b as i64
+  let hi = hx.byte_at(v / 16)
+  let lo = hx.byte_at(v % 16)
+  return sys.bytes_to_str([hi, lo]) ?? "00"
+}
+
+pub fn format_uuid(b: [u8]) -> str {
+  if b.len() < 16 { return "" }
+  var out = ""
+  var i: i64 = 0
+  while i < 16 {
+    if i == 4 or i == 6 or i == 8 or i == 10 {
+      out = "${out}-"
+    }
+    let h = hex_byte(b[i])
+    out = "${out}${h}"
+    i = i + 1
+  }
+  return out
+}
+
+pub fn ns_dns() -> [u8] {
+  return [107, 167, 184, 16, 157, 173, 17, 209, 128, 180, 0, 192, 79, 212, 48, 200]
+}
+
+pub fn ns_url() -> [u8] {
+  return [107, 167, 184, 17, 157, 173, 17, 209, 128, 180, 0, 192, 79, 212, 48, 200]
+}
+
+pub fn v5(namespace: [u8], name: str) -> str {
+  var buf: [u8] = []
+  for b in namespace { buf.push(b) }
+  var i: i64 = 0
+  while i < name.byte_len() {
+    buf.push(name.byte_at(i))
+    i = i + 1
+  }
+  let h = crypto.sha1_bytes(buf)
+  var u: [u8] = []
+  var k: i64 = 0
+  while k < 16 {
+    u.push(h[k])
+    k = k + 1
+  }
+  u[6] = to_u8(((u[6] as i64) % 16) + 80)
+  u[8] = to_u8(((u[8] as i64) % 64) + 128)
+  return format_uuid(u)
+}
+
+pub fn v4_from_bytes(rand16: [u8]) -> str {
+  var u: [u8] = []
+  var k: i64 = 0
+  while k < 16 {
+    u.push(if k < rand16.len() { rand16[k] } else { 0 })
+    k = k + 1
+  }
+  u[6] = to_u8(((u[6] as i64) % 16) + 64)
+  u[8] = to_u8(((u[8] as i64) % 64) + 128)
+  return format_uuid(u)
+}
+
+pub fn v7(unix_ms: i64, rand10: [u8]) -> str {
+  var u: [u8] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  var t = unix_ms
+  var i: i64 = 5
+  while i >= 0 {
+    u[i] = to_u8(t % 256)
+    t = t / 256
+    i = i - 1
+  }
+  var k: i64 = 0
+  while k < 10 {
+    u[6 + k] = if k < rand10.len() { rand10[k] } else { 0 }
+    k = k + 1
+  }
+  u[6] = to_u8(((u[6] as i64) % 16) + 112)
+  u[8] = to_u8(((u[8] as i64) % 64) + 128)
+  return format_uuid(u)
+}
+
+pub fn ulid(unix_ms: i64, rand10: [u8]) -> str {
+  let alpha = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+  var ts_chars: [u8] = [48, 48, 48, 48, 48, 48, 48, 48, 48, 48]
+  var t = unix_ms
+  var i: i64 = 9
+  while i >= 0 {
+    ts_chars[i] = alpha.byte_at(t % 32)
+    t = t / 32
+    i = i - 1
+  }
+  var r_chars: [u8] = []
+  var buf: i64 = 0
+  var bits: i64 = 0
+  var k: i64 = 0
+  while k < 10 {
+    let b = if k < rand10.len() { rand10[k] as i64 } else { 0 }
+    buf = buf * 256 + b
+    bits = bits + 8
+    while bits >= 5 {
+      bits = bits - 5
+      var div: i64 = 1
+      var j: i64 = 0
+      while j < bits {
+        div = div * 2
+        j = j + 1
+      }
+      r_chars.push(alpha.byte_at((buf / div) % 32))
+      buf = buf % div
+    }
+    k = k + 1
+  }
+  var all: [u8] = []
+  for c in ts_chars { all.push(c) }
+  for c in r_chars { all.push(c) }
+  return sys.bytes_to_str(all) ?? ""
+}
+
+fn hex_val(b: i64) -> i64 {
+  if b >= 48 and b <= 57 { return b - 48 }
+  if b >= 65 and b <= 70 { return b - 55 }
+  if b >= 97 and b <= 102 { return b - 87 }
+  return -1
+}
+
+pub fn parse_uuid(s: str) -> [u8]? {
+  if s.byte_len() != 36 { return .None }
+  if s.byte_at(8) != 45 { return .None }
+  if s.byte_at(13) != 45 { return .None }
+  if s.byte_at(18) != 45 { return .None }
+  if s.byte_at(23) != 45 { return .None }
+  var hex_chars: [i64] = []
+  var pos: i64 = 0
+  while pos < 36 {
+    if pos == 8 or pos == 13 or pos == 18 or pos == 23 {
+      pos = pos + 1
+    } else {
+      let hv = hex_val(s.byte_at(pos) as i64)
+      if hv < 0 { return .None }
+      hex_chars.push(hv)
+      pos = pos + 1
+    }
+  }
+  if hex_chars.len() != 32 { return .None }
+  var out: [u8] = []
+  var k: i64 = 0
+  while k < 16 {
+    out.push(to_u8(hex_chars[k * 2] * 16 + hex_chars[k * 2 + 1]))
+    k = k + 1
+  }
+  return out
+}
+
+pub fn is_valid_uuid(s: str) -> bool {
+  return parse_uuid(s) != .None
+}
+
+pub fn uuid_version(s: str) -> i64 {
+  let b = parse_uuid(s) else { return 0 }
+  return (b[6] as i64) / 16
+}
+
+pub fn uuid_variant(s: str) -> i64 {
+  let b = parse_uuid(s) else { return 0 }
+  let x = b[8] as i64
+  if x < 128 { return 0 }
+  if x < 192 { return 2 }
+  if x < 224 { return 6 }
+  return 7
+}
+
+pub fn to_bytes(s: str) -> [u8]? {
+  return parse_uuid(s)
+}
+
+pub fn normalize_uuid(s: str) -> str? {
+  let b = parse_uuid(s) else { return .None }
+  return format_uuid(b)
+}
+
+pub fn nil_uuid() -> str {
+  return "00000000-0000-0000-0000-000000000000"
+}
+
+pub fn max_uuid() -> str {
+  return "ffffffff-ffff-ffff-ffff-ffffffffffff"
+}
+
+pub fn is_nil(s: str) -> bool {
+  let b = parse_uuid(s) else { return false }
+  var i: i64 = 0
+  while i < 16 {
+    if b[i] != 0 { return false }
+    i = i + 1
+  }
+  return true
+}

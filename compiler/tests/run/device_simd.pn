@@ -1,0 +1,70 @@
+import std.device
+import std.simd
+
+fn main() {
+  var slot: u64 = 111
+  unsafe {
+    let p = ptr_of<u64>(slot)
+    ptr_write_volatile<u64>(p, 9876543210)
+    let r1 = ptr_read_volatile<u64>(p)
+    ptr_write_volatile<u64>(p, 42)
+    let r2 = ptr_read_volatile<u64>(p)
+    print("volatile=${r1},${r2},${slot}")
+  }
+
+  let s32 = simd.F32x4.splat(2.0)
+  let buf_in: [f32] = [4.0, -9.0, 16.0, -25.0]
+  let v32 = simd.F32x4.load(buf_in, 0)
+  let a32 = v32.add(s32)
+  let b32 = v32.sub(s32)
+  let c32 = v32.mul(s32)
+  let d32 = v32.div(s32)
+  let f32v = v32.fma(s32, s32)
+  let mn32 = v32.min(s32)
+  let mx32 = v32.max(s32)
+  let ab32 = v32.abs()
+  let sq32 = ab32.sqrt()
+  print("f32_add=${a32.a},${a32.b},${a32.c},${a32.d}")
+  print("f32_sub=${b32.a},${b32.b},${b32.c},${b32.d}")
+  print("f32_mul=${c32.a},${c32.b},${c32.c},${c32.d}")
+  print("f32_div=${d32.a},${d32.b},${d32.c},${d32.d}")
+  print("f32_fma=${f32v.a},${f32v.b},${f32v.c},${f32v.d}")
+  print("f32_minmax=${mn32.b},${mx32.c}")
+  print("f32_dotsum=${v32.dot(s32)},${v32.sum()}")
+  print("f32_sqrt=${sq32.a},${sq32.b},${sq32.c},${sq32.d}")
+
+  var buf_out: [f32] = [0.0, 0.0, 0.0, 0.0]
+  sq32.store(mut buf_out, 0)
+  print("f32_store=${buf_out[0]},${buf_out[1]},${buf_out[2]},${buf_out[3]}")
+
+  let x64 = simd.F64x2 { a: 9.0, b: -16.0 }
+  let y64 = simd.F64x2.splat(2.0)
+  let f64_fma = x64.fma(y64, simd.F64x2 { a: 1.0, b: 3.0 })
+  let f64_sq = x64.abs().sqrt()
+  print("f64_ops=${x64.add(y64).sum()},${x64.sub(y64).a},${x64.mul(y64).b},${x64.div(y64).a}")
+  print("f64_fma=${f64_fma.a},${f64_fma.b}")
+  print("f64_minmax=${x64.min(y64).b},${x64.max(y64).a}")
+  print("f64_dotsum=${x64.dot(y64)},${f64_sq.a},${f64_sq.b}")
+
+  let ix = simd.I64x2 { a: 12, b: 5 }
+  let iy = simd.I64x2.splat(3)
+  print("i64_arith=${ix.add(iy).sum()},${ix.sub(iy).a},${ix.mul(iy).b}")
+  print("i64_bits=${ix.bit_and(iy).a},${ix.bit_or(iy).b},${ix.bit_xor(iy).a}")
+  print("i64_minmax=${ix.min(iy).a},${ix.max(iy).b}")
+
+  let sf = simd.sum_f64([1.0, 2.0, 3.0, 4.0, 5.0])
+  let df = simd.dot_f64([1.0, 2.0, 3.0], [4.0, 5.0, 6.0])
+  let sx = simd.saxpy_f64(2.0, [1.0, 2.0, 3.0], [10.0, 20.0, 30.0])
+  print("slice=${sf},${df},${sx[0]},${sx[1]},${sx[2]}")
+
+  let d = device.info()
+  let os_ok = device.is_macos() or device.is_linux()
+  let os_excl = not (device.is_macos() and device.is_linux())
+  let arch_ok = device.is_arm64() or device.is_x86_64()
+  let arch_excl = not (device.is_arm64() and device.is_x86_64())
+  let neon_ok = not device.is_arm64() or device.has_neon()
+  let avx2_ok = device.has_avx2() or not device.has_avx2()
+  let info_ok = d.cpu_cores >= 1 and d.page_size >= 4096 and not d.hostname.is_empty() and not d.simd_level.is_empty() and not device.summary().is_empty()
+  print("device=${device.endian()},${device.pointer_bits()},${d.endian},${d.pointer_bits}")
+  print("flags=${os_ok},${os_excl},${arch_ok},${arch_excl},${neon_ok},${avx2_ok},${info_ok}")
+}

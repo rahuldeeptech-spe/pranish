@@ -1,0 +1,57 @@
+struct Grid {
+  name: str
+  cells: [[i64; 2]; 2]
+}
+
+fn sum4(a: [i64; 4]) -> i64 {
+  var total = 0
+  for x in a {
+    total += x
+  }
+  return total
+}
+
+fn bump(mut a: [i64; 3], by: i64) {
+  for i, x in a.clone() {
+    a[i] = x + by
+  }
+}
+
+fn pair_words() -> [str; 2] {
+  return ["chai", "pani"]
+}
+
+fn first_of<T>(a: [T; 3]) -> T {
+  return a[0].clone()
+}
+
+fn main() {
+  let a: [i64; 4] = [1, 2, 3, 4]
+  var b = [0; 4]
+  b[0] = 10
+  b[3] += 5
+  let idx = 1
+  b[idx] = 20
+  print(a, a.len(), sum4(a), b, b[idx])
+
+  let c = a.clone()
+  print(a == c, [1, 2, 3, 4] == a, a == b, a != b)
+
+  var m: [i64; 3] = [10, 20, 30]
+  bump(mut m, 5)
+  print(m)
+
+  let words = pair_words()
+  let ss: [str; 3] = ["x", "y", "z"]
+  print(words, first_of(ss), first_of(["k"; 3]))
+
+  let g = Grid { name: "g", cells: [[1, 2], [3, 4]] }
+  print(g, g.cells[1][0])
+
+  let rep = [[1, 2]; 2]
+  print(rep)
+
+  let tiny: [i64; 1] = [42]
+  let big = [7; 4096]
+  print(tiny[0], tiny.len(), big.len(), big[0], big[4095])
+}

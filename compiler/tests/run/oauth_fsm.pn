@@ -1,0 +1,27 @@
+import std.oauth
+import std.fsm
+
+fn main() {
+  let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+  let ch = oauth.pkce_s256_challenge(verifier)
+  print(ch)
+  let ok_v = oauth.pkce_verify(verifier, "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+  print("pkce_ok:${ok_v}")
+  let u = oauth.authorize_url("https://auth.pranish.dev/authorize", "cli-1", "http://127.0.0.1:8080/cb", "read write", "st99", ch)
+  let uok = u.contains("code_challenge_method=S256") and u.contains("scope=read%20write")
+  print("url_ok:${uok}")
+  print(oauth.basic_header("admin", "secret"))
+
+  var m = fsm.new_machine("idle")
+  fsm.add_rule(mut m, "idle", "start", "running")
+  fsm.add_rule(mut m, "running", "pause", "paused")
+  fsm.add_rule(mut m, "paused", "resume", "running")
+  fsm.add_rule(mut m, "running", "finish", "done")
+  let t1 = fsm.trigger(mut m, "start")
+  let t2 = fsm.trigger(mut m, "finish")
+  let t3 = fsm.trigger(mut m, "start")
+  print("fsm:${m.state}:${t1}:${t2}:${t3}:${m.history.len()}")
+  let dot = fsm.to_dot(m)
+  let dok = dot.contains("digraph FSM") and dot.contains("running")
+  print("dot_ok:${dok}")
+}

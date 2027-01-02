@@ -1,0 +1,116 @@
+import std.fs
+
+struct Note { tag: str, text: str }
+
+enum DeleteError { NoSuch(i64) }
+
+fn add_note(mut notes: [Note], tag: str, text: str) {
+  notes.push(Note { tag: tag, text: text })
+}
+
+fn find_notes(notes: [Note], word: str) -> [Note] {
+  var out: [Note] = []
+  for note in notes {
+    if note.text.contains(word) or note.tag.contains(word) {
+      out.push(note.clone())
+    }
+  }
+  return out
+}
+
+fn delete_note(mut notes: [Note], number: i64) fails DeleteError {
+  if number < 1 or number > notes.len() {
+    fail .NoSuch(number)
+  }
+  notes.remove(number - 1)
+}
+
+fn serialize(notes: [Note]) -> str {
+  var lines: [str] = []
+  for note in notes {
+    lines.push("${note.tag}|${note.text}")
+  }
+  return lines.join("\n")
+}
+
+fn parse_notes(text: str) -> [Note] {
+  var notes: [Note] = []
+  for line in text.lines() {
+    if not line.is_empty() {
+      let parts = line.split("|")
+      if parts.len() >= 2 {
+        notes.push(Note { tag: parts[0], text: parts[1] })
+      }
+    }
+  }
+  return notes
+}
+
+fn load_notes(path: str) -> [Note] fails IoError {
+  if fs.exists(path) {
+    return parse_notes(fs.read_text(path)?)
+  }
+  return []
+}
+
+fn save_notes(path: str, notes: [Note]) fails IoError {
+  fs.write_text(path, serialize(notes))?
+}
+
+fn list_notes(notes: [Note]) {
+  if notes.is_empty() {
+    print("No notes")
+    return
+  }
+  for i, note in notes {
+    print(i + 1, note.tag, note.text)
+  }
+}
+
+fn main() fails {
+  var notes = load_notes("notes.txt")?
+  add_note(mut notes, "home", "Buy milk")
+  add_note(mut notes, "work", "Send the milk report")
+  save_notes("notes.txt", notes)?
+  print("All notes")
+  list_notes(notes)
+  print("Notes matching milk")
+  list_notes(find_notes(notes, "milk"))
+  delete_note(mut notes, 1)?
+  save_notes("notes.txt", notes)?
+  print("After deleting number 1")
+  list_notes(notes)
+  delete_note(mut notes, 99) catch e {
+    let why = match e {
+      .NoSuch(n) => "No note number ${n}"
+    }
+    print(why)
+  }
+}
+
+test "add find and delete notes" {
+  var notes: [Note] = []
+  add_note(mut notes, "home", "Buy milk")
+  add_note(mut notes, "work", "Send report")
+  assert notes.len() == 2
+  assert notes[0].tag == "home"
+  assert find_notes(notes, "milk").len() == 1
+  assert find_notes(notes, "milk")[0].text == "Buy milk"
+  delete_note(mut notes, 1)?
+  assert notes.len() == 1
+  assert notes[0].text == "Send report"
+  assert delete_note(mut notes, 5) fails DeleteError.NoSuch(5)
+}
+
+test "notes text round trip" {
+  var notes: [Note] = []
+  add_note(mut notes, "home", "Buy milk")
+  add_note(mut notes, "work", "Send report")
+  let text = serialize(notes)
+  assert text == "home|Buy milk\nwork|Send report"
+  let loaded = parse_notes(text)
+  assert loaded.len() == 2
+  assert loaded[0].tag == "home"
+  assert loaded[1].text == "Send report"
+  assert serialize(loaded) == text
+}

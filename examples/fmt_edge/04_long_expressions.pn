@@ -1,0 +1,22 @@
+fn add3(a: i64, b: i64, c: i64) -> i64 {
+  return a + b + c
+}
+
+fn choose(flag: bool, a: i64, b: i64) -> i64 {
+  return if flag {
+    add3(a, b, a - b) * 2
+  } else {
+    add3(b, a, b - a) + 1
+  }
+}
+
+fn main() {
+  let value = add3(add3(1, 2, add3(3, 4, 5)), choose(true, 6, 7), add3(8, add3(9, 10, 11), 12))
+  print(value)
+}
+
+test "nested calls and blocks" {
+  let value = add3(add3(1, 2, add3(3, 4, 5)), choose(true, 6, 7), add3(8, add3(9, 10, 11), 12))
+  assert value == 89
+  assert choose(false, 1, 2) == 5
+}

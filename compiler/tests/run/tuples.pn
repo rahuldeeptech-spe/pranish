@@ -1,0 +1,99 @@
+struct Boxed {
+  pair: (i64, str)
+}
+
+enum Entry {
+  Pair((i64, str))
+  Triple(i64, (str, bool))
+}
+
+fn make_pair() -> (str, [i64]) {
+  return ("tea", [1, 2])
+}
+
+fn maybe_pair(ok: bool) -> (i64, str)? {
+  if ok { return (7, "seven") }
+  return .None
+}
+
+fn sum_pair(p: (i64, i64)) -> i64 {
+  return p.0 + p.1
+}
+
+fn bump(mut p: (i64, [i64])) {
+  p.0 += 10
+  p.1.push(99)
+}
+
+fn swap<A, B>(take p: (A, B)) -> (B, A) {
+  let (a, b) = p
+  return (b, a)
+}
+
+fn main() {
+  let bracket = (2 + 3) * 4
+  let pair: (i64, str) = (1, "chai")
+  let triple = (true, 2.5, "ok")
+  print(bracket, pair, pair.0, pair.1)
+  print(triple, triple.0, triple.1, triple.2)
+
+  let nested = ((10, 20), 30)
+  print(nested, nested.0.1)
+
+  let (a, b) = pair.clone()
+  var (c, d, e) = triple.clone()
+  c = false
+  d += 1.0
+  e = "done"
+  print(a, b, c, d, e)
+
+  let owned = ("hi", [10, 20])
+  let (s, xs) = owned
+  print(s, xs)
+
+  let (label, nums) = make_pair()
+  print(label, nums)
+
+  let (num, word) = maybe_pair(true) else { return }
+  print(num, word, maybe_pair(false) == .None)
+
+  print(sum_pair((3, 4)))
+  var mp = (5, [1])
+  bump(mut mp)
+  print(mp)
+
+  var list: [(i64, str)] = [(1, "a"), (2, "b")]
+  list.push((3, "c"))
+  print(list, list[1].1)
+
+  var m: Map<str, (i64, [str])> = Map.new()
+  m["k"] = (1, ["x"])
+  m["k"].1.push("y")
+  print(m["k"])
+
+  let boxed = Boxed { pair: (9, "nine") }
+  let e1 = Entry.Pair((4, "four"))
+  let e2 = Entry.Triple(5, ("five", true))
+  print(boxed, boxed.pair.0)
+  match e1 {
+    .Pair(p) => print(p.0, p.1)
+    .Triple(n, t) => print(n, t)
+  }
+  match e2 {
+    .Pair(p) => print(p)
+    .Triple(n, t) => print(n, t.0, t.1)
+  }
+
+  let p1 = (1, ["a", "b"])
+  var p2 = p1.clone()
+  p2.1.push("c")
+  print(p1 == (1, ["a", "b"]), p1 == p2, p1 != p2, p1, p2)
+
+  let swapped = swap(take p1)
+  print(swapped)
+
+  for i in 0..3 {
+    let (_, tmp) = ("drop${i}", [i, i + 1])
+    if i == 2 { print(tmp, ("rval", [8, 9]).1) }
+  }
+}

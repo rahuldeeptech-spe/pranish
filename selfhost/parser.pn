@@ -1,0 +1,2623 @@
+import words
+import lexer
+import ast
+
+enum Stop {
+  Stop
+}
+
+const MAX_DEPTH: i64 = 120
+const MAX_LOOPS: i64 = 10
+const MAX_CHAIN: i64 = 500
+
+pub struct Parser {
+  toks: [lexer.Token]
+  i: i64
+  next_id: i64
+  pub ds: [lexer.Diag]
+  depth: i64
+  loops: i64
+  tscope: [str]
+  aliases: [ast.Ident]
+  alias_tys: [i64]
+  wm: words.WordMap
+  pub ast: ast.Ast
+}
+
+fn show_tok(t: lexer.Tok) -> str {
+  match t {
+    .Name(s) => return "`${s}`"
+    .Type(s) => return "`${s}`"
+    .Const(s) => return "`${s}`"
+    .Int(n) => return "`${n}`"
+    .Float(n) => return "`${n}`"
+    .Str(_, _, _) => return "a text value"
+    .MStr(_, _) => return "a text value"
+    .Kw(k) => return "`${k}`"
+    .Punct(k) => return "`${k}`"
+    .Nl => return "end of line"
+    .Eof => return "end of file"
+  }
+}
+
+fn tok_is(t: lexer.Tok, p: str) -> bool {
+  match t {
+    .Punct(q) => return q == p
+    .Kw(q) => return q == p
+    _ => return false
+  }
+}
+
+fn tok_is_nl(t: lexer.Tok) -> bool {
+  match t {
+    .Nl => return true
+    _ => return false
+  }
+}
+
+fn tok_is_eof(t: lexer.Tok) -> bool {
+  match t {
+    .Eof => return true
+    _ => return false
+  }
+}
+
+fn tok_is_name(t: lexer.Tok) -> bool {
+  match t {
+    .Name(_) => return true
+    _ => return false
+  }
+}
+
+fn tok_is_type(t: lexer.Tok) -> bool {
+  match t {
+    .Type(_) => return true
+    _ => return false
+  }
+}
+
+fn is_lit_tok(t: lexer.Tok) -> bool {
+  match t {
+    .Int(_) => return true
+    .Float(_) => return true
+    .Str(_, _, _) => return true
+    .MStr(_, _) => return true
+    .Kw(k) => return k == "true" or k == "false"
+    _ => return false
+  }
+}
+
+fn is_upper_ascii(b: u8) -> bool {
+  return b >= 65 and b <= 90
+}
+
+fn to_camel(n: str) -> str {
+  var parts: [str] = []
+  for w in n.split("_") {
+    if w.is_empty() { continue }
+    let clen = words.utf8_len(w, 0)
+    let first = w.slice(0, clen).upper()
+    let rest = w.slice(clen, w.byte_len())
+    parts.push("${first}${rest}")
+  }
+  return parts.join("")
+}
+
+fn scope_has(tscope: [str], n: str) -> bool {
+  for s in tscope {
+    if s == n { return true }
+  }
+  return false
+}
+
+fn has_diag_code(ds: [lexer.Diag], code: str) -> bool {
+  for d in ds {
+    if d.code == code { return true }
+  }
+  return false
+}
+
+impl Parser {
+  fn t(self) -> lexer.Tok {
+    return self.toks[self.i].t.clone()
+  }
+
+  fn at(self, n: i64) -> lexer.Tok {
+    var idx = self.i + n
+    if idx >= self.toks.len() { idx = self.toks.len() - 1 }
+    return self.toks[idx].t.clone()
+  }
+
+  fn lo(self) -> i64 {
+    return self.toks[self.i].lo
+  }
+
+  fn hi(self) -> i64 {
+    return self.toks[self.i].hi
+  }
+
+  fn prev_lo(self) -> i64 {
+    let idx = if self.i > 0 { self.i - 1 } else { 0 }
+    return self.toks[idx].lo
+  }
+
+  fn prev_hi(self) -> i64 {
+    let idx = if self.i > 0 { self.i - 1 } else { 0 }
+    return self.toks[idx].hi
+  }
+
+  fn bump(mut self) -> lexer.Token {
+    let tok = self.toks[self.i].clone()
+    if self.i + 1 < self.toks.len() {
+      self.i += 1
+    }
+    return tok
+  }
+
+  fn id(mut self) -> i64 {
+    let cur = self.next_id
+    self.next_id += 1
+    return cur
+  }
+
+  fn is_tok(self, p: str) -> bool {
+    return tok_is(self.t(), p)
+  }
+
+  fn is_name_eq(self, w: str) -> bool {
+    match self.t() {
+      .Name(n) => return n == w
+      _ => return false
+    }
+  }
+
+  fn eat(mut self, p: str) -> bool {
+    if self.is_tok(p) {
+      self.bump()
+      return true
+    }
+    return false
+  }
+
+  fn unexpected(mut self, en: str) fails Stop {
+    let a = show_tok(self.t())
+    self.ds.push(lexer.Diag { code: "E0010", lo: self.lo(), hi: self.hi(), msg: "expected ${en}, found ${a}" })
+    fail .Stop
+  }
+
+  fn expect(mut self, p: str) -> (i64, i64) fails Stop {
+    if self.is_tok(p) {
+      let tk = self.bump()
+      return (tk.lo, tk.hi)
+    }
+    self.unexpected("`${p}`")?
+    return (0, 0)
+  }
+
+  fn mk(mut self, lo: i64, hi: i64, take kind: ast.ExprKind) -> i64 {
+    let eid = self.id()
+    return ast.add_expr(mut self.ast, eid, lo, hi, take kind)
+  }
+
+  fn too_deep(mut self) fails Stop {
+    if not has_diag_code(self.ds, "E0008") {
+      self.ds.push(lexer.Diag { code: "E0008", lo: self.lo(), hi: self.hi(), msg: "this code is nested too deeply" })
+    }
+    fail .Stop
+  }
+
+  fn deeper(mut self) fails Stop {
+    self.depth += 1
+    if self.depth > MAX_DEPTH {
+      self.too_deep()?
+    }
+  }
+
+  fn body(mut self) -> i64 fails Stop {
+    self.loops += 1
+    if self.loops > MAX_LOOPS {
+      self.loops -= 1
+      self.too_deep()?
+    }
+    let b = self.block() catch e {
+      self.loops -= 1
+      fail e
+    }
+    self.loops -= 1
+    return b
+  }
+
+  fn chain(mut self, mut n: i64) -> i64 fails Stop {
+    n += 1
+    if n > MAX_CHAIN {
+      self.too_deep()?
+    }
+    return n
+  }
+
+  fn later(mut self, lo: i64, hi: i64, what: str, ver: str) {
+    self.ds.push(lexer.Diag { code: "E0900", lo: lo, hi: hi, msg: "${what} is part of the design but arrives in ${ver}" })
+  }
+
+  fn const_type(mut self, n: str, lo: i64, hi: i64) {
+    if not has_diag_code(self.ds, "E0020") {
+      self.ds.push(lexer.Diag { code: "E0020", lo: lo, hi: hi, msg: "`${n}` looks like a constant, not a type" })
+    }
+  }
+
+  fn name(mut self) -> ast.Ident fails Stop {
+    match self.t() {
+      .Name(n) => {
+        let tk = self.bump()
+        return ast.Ident { name: n, lo: tk.lo, hi: tk.hi, id: self.id() }
+      }
+      .Kw(k) => {
+        self.ds.push(lexer.Diag { code: "E0007", lo: self.lo(), hi: self.hi(), msg: "`${k}` is a reserved word and cannot be a name" })
+        fail .Stop
+      }
+      _ => {
+        self.unexpected("a lower_case name")?
+        return ast.Ident { name: "", lo: 0, hi: 0, id: 0 }
+      }
+    }
+  }
+
+  fn type_name(mut self) -> ast.Ident fails Stop {
+    match self.t() {
+      .Type(n) => {
+        let tk = self.bump()
+        return ast.Ident { name: n, lo: tk.lo, hi: tk.hi, id: self.id() }
+      }
+      .Name(n) => {
+        let tk = self.bump()
+        let camel = to_camel(n)
+        if camel != n {
+          self.ds.push(lexer.Diag { code: "E0006", lo: tk.lo, hi: tk.hi, msg: "type names start with a capital letter: `${n}`" })
+        }
+        return ast.Ident { name: camel, lo: tk.lo, hi: tk.hi, id: self.id() }
+      }
+      .Const(n) => {
+        let tk = self.bump()
+        self.const_type(n, tk.lo, tk.hi)
+        return ast.Ident { name: n, lo: tk.lo, hi: tk.hi, id: self.id() }
+      }
+      _ => {
+        self.unexpected("a type name such as `User`")?
+        return ast.Ident { name: "", lo: 0, hi: 0, id: 0 }
+      }
+    }
+  }
+
+  fn module(mut self) {
+    while true {
+      while tok_is_nl(self.t()) {
+        self.bump()
+      }
+      if tok_is_eof(self.t()) { return }
+      self.depth = 0
+      self.tscope = []
+      let start = self.i
+      var ok = true
+      self.item() catch _e {
+        ok = false
+      }
+      if ok {
+        if not tok_is_nl(self.t()) and not tok_is_eof(self.t()) {
+          self.unexpected("a new line after the declaration") catch _e {}
+          self.skip_item(start)
+        }
+      } else {
+        self.skip_item(start)
+      }
+    }
+  }
+
+  fn alias_at(self, name: str) -> i64 {
+    for i in 0..self.aliases.len() {
+      if self.aliases[i].name == name { return i }
+    }
+    return -1
+  }
+
+  fn reaches(self, ty: i64, want: str, steps: i64) -> bool {
+    if steps > 64 { return true }
+    match self.ast.tys[ty].kind.clone() {
+      .Name(n) => {
+        if n == want { return true }
+        let at = self.alias_at(n)
+        return at >= 0 and self.reaches(self.alias_tys[at], want, steps + 1)
+      }
+      .List(e) => return self.reaches(e, want, steps + 1)
+      .Array(e, _, _) => return self.reaches(e, want, steps + 1)
+      .Map(k, v) => return self.reaches(k, want, steps + 1) or self.reaches(v, want, steps + 1)
+      .Opt(e) => return self.reaches(e, want, steps + 1)
+      .Of(_, args) => {
+        for a in args {
+          if self.reaches(a, want, steps + 1) { return true }
+        }
+        return false
+      }
+      .Tuple(args) => {
+        for a in args {
+          if self.reaches(a, want, steps + 1) { return true }
+        }
+        return false
+      }
+      .Fn(args, out) => {
+        for a in args {
+          if self.reaches(a, want, steps + 1) { return true }
+        }
+        return out >= 0 and self.reaches(out, want, steps + 1)
+      }
+    }
+  }
+
+  fn open_aliases(mut self) {
+    if self.aliases.is_empty() { return }
+    for i in 0..self.aliases.len() {
+      let name = self.aliases[i].clone()
+      if self.reaches(self.alias_tys[i], name.name, 0) {
+        self.ds.push(lexer.Diag { code: "E0104", lo: name.lo, hi: name.hi, msg: "the type `${name.name}` is made from itself" })
+        return
+      }
+    }
+    for id in 0..self.ast.tys.len() {
+      var steps = 0
+      while steps <= self.aliases.len() {
+        var at = -1
+        match self.ast.tys[id].kind.clone() {
+          .Name(n) => {
+            at = self.alias_at(n)
+          }
+          _ => {}
+        }
+        if at < 0 { break }
+        self.ast.tys[id].kind = self.ast.tys[self.alias_tys[at]].kind.clone()
+        steps += 1
+      }
+    }
+  }
+
+  fn skip_item(mut self, start: i64) {
+    if self.i == start {
+      self.bump()
+    }
+    while true {
+      if tok_is_eof(self.t()) { return }
+      if tok_is_nl(self.t()) {
+        let nx = self.at(1)
+        if tok_is(nx, "fn") or tok_is(nx, "struct") or tok_is(nx, "enum") or tok_is(nx, "const") or tok_is(nx, "test") or tok_is(nx, "import") or tok_is(nx, "impl") or tok_is(nx, "pub") or tok_is(nx, "interface") or tok_is(nx, "extern") or tok_is(nx, "@") {
+          return
+        }
+      }
+      self.bump()
+    }
+  }
+
+  fn text_lit(mut self) -> (str, i64, i64) fails Stop {
+    match self.t() {
+      .Str(_, s, _) => {
+        let tk = self.bump()
+        return (s, tk.lo, tk.hi)
+      }
+      _ => {
+        self.ds.push(lexer.Diag { code: "E0010", lo: self.lo(), hi: self.hi(), msg: "expected text in double quotes here" })
+        fail .Stop
+      }
+    }
+  }
+
+  fn external(mut self) fails Stop {
+    self.bump()
+    let (lang, l_lo, l_hi) = self.text_lit()?
+    if lang != "C" {
+      self.ds.push(lexer.Diag { code: "E0010", lo: l_lo, hi: l_hi, msg: "only `extern \"C\"` is supported" })
+      fail .Stop
+    }
+    self.expect("{")?
+    var uses: [ast.ExternUse] = []
+    while true {
+      while tok_is_nl(self.t()) {
+        self.bump()
+      }
+      if self.is_tok("}") { break }
+      var kind = ""
+      match self.t() {
+        .Name(n) => {
+          if n == "header" or n == "library" or n == "source" {
+            kind = n
+          }
+        }
+        _ => {}
+      }
+      if kind.is_empty() {
+        var f = self.signature()?
+        f.c = true
+        self.ast.items.push(.Fn(f))
+      } else {
+        self.bump()
+        let (txt, t_lo, t_hi) = self.text_lit()?
+        uses.push(ast.ExternUse { kind: kind, text: txt, lo: t_lo, hi: t_hi })
+      }
+    }
+    self.expect("}")?
+    self.ast.items.push(.Extern(uses))
+  }
+
+  fn attrs(mut self) -> [ast.Attr] fails Stop {
+    var out: [ast.Attr] = []
+    while self.is_tok("@") {
+      out.push(self.attr()?)
+      while tok_is_nl(self.t()) {
+        self.bump()
+      }
+    }
+    return out
+  }
+
+  fn attr(mut self) -> ast.Attr fails Stop {
+    let lo = self.expect("@")?.0
+    let aname = self.name()?
+    var kind = ast.AttrKind.Packed
+    if aname.name == "packed" {
+      if self.is_tok("(") {
+        self.ds.push(lexer.Diag { code: "E0164", lo: self.lo(), hi: self.hi(), msg: "`@packed` takes no arguments" })
+        fail .Stop
+      }
+      kind = .Packed
+    } else if aname.name == "bitfield" {
+      if self.is_tok("(") {
+        self.ds.push(lexer.Diag { code: "E0164", lo: self.lo(), hi: self.hi(), msg: "`@bitfield` takes no arguments" })
+        fail .Stop
+      }
+      kind = .Bitfield
+    } else if aname.name == "interrupt" {
+      if self.is_tok("(") {
+        self.ds.push(lexer.Diag { code: "E0164", lo: self.lo(), hi: self.hi(), msg: "`@interrupt` takes no arguments" })
+        fail .Stop
+      }
+      kind = .Interrupt
+    } else if aname.name == "no_mangle" {
+      if self.is_tok("(") {
+        self.ds.push(lexer.Diag { code: "E0164", lo: self.lo(), hi: self.hi(), msg: "`@no_mangle` takes no arguments" })
+        fail .Stop
+      }
+      kind = .NoMangle
+    } else if aname.name == "align" {
+      self.expect("(")?
+      let n_lo = self.lo()
+      let n_hi = self.hi()
+      var n_val: u64 = 0
+      match self.t() {
+        .Int(v) => {
+          n_val = v
+          self.bump()
+        }
+        _ => {
+          self.unexpected("a power-of-two positive integer")?
+        }
+      }
+      self.expect(")")?
+      if n_val == 0 or (n_val & (n_val - 1)) != 0 {
+        self.ds.push(lexer.Diag { code: "E0164", lo: n_lo, hi: n_hi, msg: "`@align` requires a positive power of 2, not `${n_val}`" })
+      }
+      kind = .Align(n_val)
+    } else if aname.name == "section" {
+      self.expect("(")?
+      let (s, s_lo, s_hi) = self.text_lit()?
+      self.expect(")")?
+      var bad_sec = s.is_empty() or s.contains("\"") or s.contains("\\") or s.contains("\${")
+      if not bad_sec {
+        for idx in 0..s.byte_len() {
+          if s.byte_at(idx) >= 128 {
+            bad_sec = true
+            break
+          }
+        }
+      }
+      if bad_sec {
+        self.ds.push(lexer.Diag { code: "E0164", lo: s_lo, hi: s_hi, msg: "`@section` needs a non-empty ASCII section name" })
+      }
+      kind = .Section(s)
+    } else {
+      self.ds.push(lexer.Diag { code: "E0164", lo: aname.lo, hi: aname.hi, msg: "unknown attribute `@${aname.name}`" })
+      if self.is_tok("(") {
+        let _ = self.args() ?? []
+      }
+      fail .Stop
+    }
+    return ast.Attr { kind: kind, lo: lo, hi: self.prev_hi() }
+  }
+
+  fn item(mut self) fails Stop {
+    var attrs = self.attrs()?
+    let vis = self.eat("pub")
+    for a in self.attrs()? {
+      attrs.push(a)
+    }
+    let from = self.ast.items.len()
+    self.decl(take attrs)?
+    if vis {
+      for idx in from..self.ast.items.len() {
+        let it = self.ast.items[idx].clone()
+        match it {
+          .Const(n, _, _, _) => self.ast.public.set(n.id, true)
+          .Struct(n, _, _, _) => self.ast.public.set(n.id, true)
+          .Enum(n, _, _) => self.ast.public.set(n.id, true)
+          .Interface(n, _, _) => self.ast.public.set(n.id, true)
+          .Fn(f) => {
+            if f.owner == .None {
+              self.ast.public.set(f.name.id, true)
+            }
+          }
+          _ => {}
+        }
+      }
+    }
+  }
+
+  fn decl(mut self, take attrs: [ast.Attr]) fails Stop {
+    if not attrs.is_empty() and not (self.is_tok("const") or self.is_tok("struct") or self.is_tok("fn")) {
+      self.ds.push(lexer.Diag { code: "E0164", lo: attrs[0].lo, hi: attrs[0].hi, msg: "attributes are only valid on `struct`, `fn` and `const`" })
+    }
+    if self.is_name_eq("type") and tok_is_type(self.at(1)) {
+      self.bump()
+      let name = self.type_name()?
+      self.expect("=")?
+      let target = self.ty()?
+      if self.alias_at(name.name) >= 0 {
+        self.ds.push(lexer.Diag { code: "E0106", lo: name.lo, hi: name.hi, msg: "the type `${name.name}` is defined twice" })
+        return
+      }
+      self.aliases.push(name)
+      self.alias_tys.push(target)
+      return
+    }
+    match self.t() {
+      .Kw(k) => {
+        if k == "import" {
+          let s_lo = self.bump().lo
+          var parts = [self.name()?.name]
+          while self.eat(".") {
+            match self.t() {
+              .Type(tn) => {
+                self.bump()
+                parts.push(tn)
+                break
+              }
+              _ => parts.push(self.name()?.name)
+            }
+          }
+          let path = parts.join(".")
+          let s_hi = self.prev_hi()
+          var alias: ast.Ident? = .None
+          if self.eat("as") {
+            alias = self.name()?
+          }
+          self.ast.items.push(.Import(path, alias, s_lo, s_hi))
+          return
+        }
+        if k == "const" {
+          self.bump()
+          if self.is_tok("fn") {
+            var f = self.func(.None, [])?
+            f.is_const = true
+            f.attrs = attrs
+            self.tscope = []
+            self.ast.items.push(.Fn(f))
+            return
+          }
+          var cname = ast.Ident { name: "", lo: 0, hi: 0, id: 0 }
+          match self.t() {
+            .Const(n) => {
+              let tk = self.bump()
+              cname = ast.Ident { name: n, lo: tk.lo, hi: tk.hi, id: self.id() }
+            }
+            .Name(n) => {
+              let tk = self.bump()
+              let u = n.upper()
+              self.ds.push(lexer.Diag { code: "E0006", lo: tk.lo, hi: tk.hi, msg: "constants use UPPER_CASE: `${n}`" })
+              cname = ast.Ident { name: u, lo: tk.lo, hi: tk.hi, id: self.id() }
+            }
+            .Type(n) => {
+              let tk = self.bump()
+              let u = n.upper()
+              self.ds.push(lexer.Diag { code: "E0006", lo: tk.lo, hi: tk.hi, msg: "constants use UPPER_CASE: `${n}`" })
+              cname = ast.Ident { name: u, lo: tk.lo, hi: tk.hi, id: self.id() }
+            }
+            _ => {
+              self.unexpected("an UPPER_CASE name")?
+            }
+          }
+          self.expect(":")?
+          let ty = self.ty()?
+          self.expect("=")?
+          let e = self.expr()?
+          self.ast.items.push(.Const(cname, ty, e, attrs))
+          return
+        }
+        if k == "struct" {
+          self.bump()
+          let sname = self.type_name()?
+          let gs = self.generics()?
+          self.expect("{")?
+          var fs: [ast.FieldDef] = []
+          while not self.is_tok("}") {
+            let vis = self.eat("pub")
+            let fname = self.name()?
+            if vis { self.ast.public.set(fname.id, true) }
+            self.expect(":")?
+            let fty = self.ty()?
+            fs.push(ast.FieldDef { name: fname, ty: fty })
+            if not self.sep() { break }
+          }
+          self.expect("}")?
+          self.ast.items.push(.Struct(sname, gs, fs, attrs))
+          return
+        }
+        if k == "enum" {
+          self.bump()
+          let ename = self.type_name()?
+          let gs = self.generics()?
+          self.expect("{")?
+          var vs: [ast.EnumVar] = []
+          while not self.is_tok("}") {
+            let vname = self.type_name()?
+            var ts: [i64] = []
+            if self.eat("(") {
+              ts.push(self.ty()?)
+              while self.eat(",") {
+                ts.push(self.ty()?)
+              }
+              self.expect(")")?
+            }
+            vs.push(ast.EnumVar { name: vname, tys: ts })
+            if not self.sep() { break }
+          }
+          self.expect("}")?
+          self.ast.items.push(.Enum(ename, gs, vs))
+          return
+        }
+        if k == "impl" {
+          self.bump()
+          let q_opt = self.qualified()
+          var owner = ast.Ident { name: "", lo: 0, hi: 0, id: 0 }
+          if q_opt != .None {
+            let tk = self.bump()
+            owner = ast.Ident { name: q_opt ?? "", lo: tk.lo, hi: tk.hi, id: self.id() }
+          } else {
+            owner = self.type_name()?
+          }
+          var iface: ast.Ident? = .None
+          if self.eat("for") {
+            iface = owner
+            owner = self.type_name()?
+          }
+          let gs = self.generics()?
+          var args: [ast.Ident] = []
+          for g in gs {
+            args.push(g.name.clone())
+          }
+          self.expect("{")?
+          var names: [ast.Ident] = []
+          var assocs: [ast.AssocBind] = []
+          while not self.is_tok("}") {
+            while tok_is_nl(self.t()) { self.bump() }
+            if self.is_tok("}") { break }
+            if self.is_name_eq("type") {
+              self.bump()
+              let aname = self.type_name()?
+              self.expect("=")?
+              let aty = self.ty()?
+              assocs.push(ast.AssocBind { name: aname, ty: aty })
+              if tok_is_nl(self.t()) { self.bump() }
+              continue
+            }
+            var fattrs = self.attrs()?
+            let vis = self.eat("pub")
+            for a in self.attrs()? {
+              fattrs.push(a)
+            }
+            let is_c = self.is_tok("const")
+            if is_c { self.bump() }
+            var f = self.func(owner, args.clone())?
+            f.is_const = is_c
+            f.attrs = fattrs
+            if vis or iface != .None {
+              self.ast.public.set(f.name.id, true)
+            }
+            names.push(f.name.clone())
+            self.ast.items.push(.Fn(f))
+            if tok_is_nl(self.t()) {
+              self.bump()
+            }
+          }
+          self.expect("}")?
+          self.tscope = []
+          if iface != .None {
+            let iface_id = iface ?? ast.Ident { name: "", lo: 0, hi: 0, id: 0 }
+            self.ast.items.push(.Impl(iface_id, owner, names, assocs))
+          }
+          return
+        }
+        if k == "fn" {
+          var f = self.func(.None, [])?
+          f.attrs = attrs
+          self.tscope = []
+          self.ast.items.push(.Fn(f))
+          return
+        }
+        if k == "test" {
+          self.bump()
+          var tname = ""
+          match self.t() {
+            .Str(_, s, _) => {
+              tname = s
+              self.bump()
+            }
+            _ => {
+              self.unexpected("the name of the test in quotes")?
+            }
+          }
+          let b = self.block()?
+          self.ast.items.push(.Test(tname, b))
+          return
+        }
+        if k == "interface" {
+          self.bump()
+          let iname = self.type_name()?
+          self.no_generics()?
+          self.expect("{")?
+          var assocs: [ast.Ident] = []
+          var fs: [ast.Func] = []
+          while true {
+            while tok_is_nl(self.t()) {
+              self.bump()
+            }
+            if self.is_tok("}") { break }
+            if self.is_name_eq("type") {
+              self.bump()
+              let aname = self.type_name()?
+              assocs.push(aname)
+              continue
+            }
+            var f = self.signature()?
+            f.owner = iname.clone()
+            fs.push(f)
+          }
+          self.expect("}")?
+          self.ast.items.push(.Interface(iname, assocs, fs))
+          return
+        }
+        if k == "extern" {
+          self.external()?
+          return
+        }
+        self.unexpected("a declaration such as `fn` or `struct`")?
+      }
+      .Name(n) => {
+        self.ds.push(lexer.Diag { code: "E0011", lo: self.lo(), hi: self.hi(), msg: "`${n}` cannot start a declaration" })
+        fail .Stop
+      }
+      _ => {
+        self.unexpected("a declaration such as `fn` or `struct`")?
+      }
+    }
+  }
+
+  fn sep(mut self) -> bool {
+    if tok_is_nl(self.t()) or self.is_tok(",") {
+      self.bump()
+      return true
+    }
+    return false
+  }
+
+  fn no_generics(mut self) fails Stop {
+    if self.is_tok("<") {
+      self.later(self.lo(), self.hi(), "a generic type parameter", "v0.3")
+      fail .Stop
+    }
+  }
+
+  fn generics(mut self) -> [ast.Generic] fails Stop {
+    var out: [ast.Generic] = []
+    if not self.eat("<") { return out }
+    while true {
+      var gname = ast.Ident { name: "", lo: 0, hi: 0, id: 0 }
+      match self.t() {
+        .Name(n) => {
+          if words.native(n) {
+            let tk = self.bump()
+            gname = ast.Ident { name: n, lo: tk.lo, hi: tk.hi, id: self.id() }
+          } else {
+            self.unexpected("a type parameter such as `T`")?
+          }
+        }
+        .Const(n) => {
+          let tk = self.bump()
+          gname = ast.Ident { name: n, lo: tk.lo, hi: tk.hi, id: self.id() }
+        }
+        .Type(n) => {
+          let tk = self.bump()
+          gname = ast.Ident { name: n, lo: tk.lo, hi: tk.hi, id: self.id() }
+        }
+        _ => {
+          self.unexpected("a type parameter such as `T`")?
+        }
+      }
+      self.tscope.push(gname.name)
+      var bounds: [ast.Ident] = []
+      if self.eat(":") {
+        while true {
+          let q_opt = self.qualified()
+          if q_opt != .None {
+            let tk = self.bump()
+            bounds.push(ast.Ident { name: q_opt ?? "", lo: tk.lo, hi: tk.hi, id: self.id() })
+          } else {
+            bounds.push(self.type_name()?)
+          }
+          if not self.eat("+") { break }
+        }
+      }
+      out.push(ast.Generic { name: gname, bounds: bounds })
+      if not self.eat(",") { break }
+    }
+    self.close_angle()?
+    return out
+  }
+
+  fn close_angle(mut self) fails Stop {
+    if self.is_tok(">>") {
+      self.toks[self.i].t = .Punct(">")
+      self.toks[self.i].lo += 1
+    } else {
+      self.expect(">")?
+    }
+  }
+
+  fn func(mut self, owner: ast.Ident?, owner_args: [ast.Ident]) -> ast.Func fails Stop {
+    var sc: [str] = []
+    for a in owner_args {
+      sc.push(a.name)
+    }
+    self.tscope = sc
+    var f = self.signature()?
+    f.owner = owner.clone()
+    f.owner_args = owner_args.clone()
+    f.body = self.block()?
+    return f
+  }
+
+  fn signature(mut self) -> ast.Func fails Stop {
+    self.expect("fn")?
+    let fname = self.name()?
+    let gs = self.generics()?
+    self.expect("(")?
+    var params: [ast.Param] = []
+    while not self.is_tok(")") {
+      let m = self.mode()
+      if self.is_tok("self") {
+        let tk = self.bump()
+        let sid = self.id()
+        params.push(ast.Param { mode: m, name: ast.Ident { name: "self", lo: tk.lo, hi: tk.hi, id: sid }, ty: -1 })
+      } else {
+        let pn = self.name()?
+        if not self.is_tok(":") {
+          self.ds.push(lexer.Diag { code: "E0012", lo: pn.lo, hi: pn.hi, msg: "parameter `${pn.name}` needs a type" })
+          fail .Stop
+        }
+        self.bump()
+        let pty = self.ty()?
+        params.push(ast.Param { mode: m, name: pn, ty: pty })
+      }
+      if not self.eat(",") { break }
+    }
+    self.expect(")")?
+    var ret = -1
+    if self.eat("->") {
+      ret = self.ty()?
+    } else if self.is_tok(":") or (not self.is_name_eq("needs") and (tok_is_name(self.t()) or tok_is_type(self.t()))) {
+      self.ds.push(lexer.Diag { code: "E0010", lo: self.lo(), hi: self.hi(), msg: "write the return type after `->`" })
+      self.eat(":")
+      ret = self.ty()?
+    }
+    var fspec = ast.Fails.No
+    if self.is_tok("fails") {
+      let ft = self.bump()
+      let t0 = self.t()
+      let t1 = self.at(1)
+      if tok_is_type(t0) or (tok_is_name(t0) and tok_is(t1, ".")) {
+        var v: [i64] = [self.ty()?]
+        while self.eat("|") {
+          v.push(self.ty()?)
+        }
+        fspec = ast.Fails.Set(v)
+      } else {
+        fspec = ast.Fails.Any(ft.lo, ft.hi)
+      }
+    }
+    var needs_caps: [str]? = .None
+    if self.is_name_eq("needs") {
+      self.bump()
+      var caps: [str] = []
+      while true {
+        var cname = ""
+        var clo: i64 = 0
+        var chi: i64 = 0
+        match self.t() {
+          .Type(n) => {
+            let tk = self.bump()
+            cname = n
+            clo = tk.lo
+            chi = tk.hi
+          }
+          .Name(n) => {
+            let tk = self.bump()
+            cname = n
+            clo = tk.lo
+            chi = tk.hi
+          }
+          _ => {
+            self.unexpected("a capability such as `Fs`, `Net`, `Env`, `Proc`, or `Pure`")?
+          }
+        }
+        if cname != "Fs" and cname != "Net" and cname != "Env" and cname != "Proc" and cname != "Ffi" and cname != "Pure" {
+          self.ds.push(lexer.Diag { code: "E0170", lo: clo, hi: chi, msg: "unknown capability `${cname}`" })
+        }
+        caps.push(cname)
+        if not self.eat(",") { break }
+      }
+      var has_pure = false
+      for c in caps {
+        if c == "Pure" { has_pure = true }
+      }
+      if has_pure and caps.len() > 1 {
+        self.ds.push(lexer.Diag { code: "E0170", lo: self.prev_lo(), hi: self.prev_hi(), msg: "`Pure` cannot be combined with other capabilities" })
+      }
+      needs_caps = .Some(caps)
+    }
+    let empty_b = ast.add_block(mut self.ast, take [], fname.lo, fname.hi)
+    return ast.Func {
+      name: fname,
+      owner: .None,
+      owner_args: [],
+      generics: gs,
+      params: params,
+      ret: ret,
+      err_spec: fspec,
+      needs: needs_caps,
+      body: empty_b,
+      c: false,
+      is_const: false, attrs: []
+    }
+  }
+
+  fn mode(mut self) -> ast.Mode {
+    if self.eat("mut") { return .Mut }
+    if self.eat("take") { return .Take }
+    return .Read
+  }
+
+  fn ty(mut self) -> i64 fails Stop {
+    self.deeper()?
+    var res_id = -1
+    match self.t() {
+      .Punct(p) => {
+        if p == "[" {
+          let lo = self.bump().lo
+          let sub = self.ty()?
+          if self.eat(";") {
+            let neg = self.eat("-")
+            var cnt: u64 = 0
+            match self.t() {
+              .Int(n) => {
+                cnt = n
+                self.bump()
+              }
+              _ => {
+                self.unexpected("a whole number from 1 to 4096")?
+              }
+            }
+            let hi = self.expect("]")?.1
+            res_id = ast.add_ty(mut self.ast, lo, hi, .Array(sub, neg, cnt))
+          } else {
+            let hi = self.expect("]")?.1
+            res_id = ast.add_ty(mut self.ast, lo, hi, .List(sub))
+          }
+        } else if p == "*" {
+          self.later(self.lo(), self.hi(), "the type form `*...`", "v0.3")
+          fail .Stop
+        } else if p == "(" {
+          let lo = self.bump().lo
+          var ts: [i64] = []
+          if not self.is_tok(")") {
+            ts.push(self.ty()?)
+            while self.eat(",") {
+              ts.push(self.ty()?)
+            }
+          }
+          let hi = self.expect(")")?.1
+          if ts.len() < 2 {
+            self.ds.push(lexer.Diag { code: "E0123", lo: lo, hi: hi, msg: "a tuple type needs at least two types, like `(i64, str)`" })
+          }
+          res_id = ast.add_ty(mut self.ast, lo, hi, .Tuple(ts))
+        } else {
+          self.unexpected("a type such as `i64` or `str`")?
+        }
+      }
+      .Name(n) => {
+        let tk = self.bump()
+        res_id = self.ty_named(n, tk.lo, tk.hi)?
+      }
+      .Type(n) => {
+        let tk = self.bump()
+        res_id = self.ty_named(n, tk.lo, tk.hi)?
+      }
+      .Const(n) => {
+        let tk = self.bump()
+        if not scope_has(self.tscope, n) {
+          self.const_type(n, tk.lo, tk.hi)
+        }
+        res_id = ast.add_ty(mut self.ast, tk.lo, tk.hi, .Name(n))
+      }
+      .Kw(k) => {
+        if k == "fn" {
+          let lo = self.bump().lo
+          self.expect("(")?
+          var ps: [i64] = []
+          while not self.is_tok(")") {
+            ps.push(self.ty()?)
+            if not self.eat(",") { break }
+          }
+          self.expect(")")?
+          var ret = -1
+          if self.eat("->") {
+            ret = self.ty()?
+          }
+          res_id = ast.add_ty(mut self.ast, lo, self.prev_hi(), .Fn(ps, ret))
+        } else {
+          self.unexpected("a type such as `i64` or `str`")?
+        }
+      }
+      _ => {
+        self.unexpected("a type such as `i64` or `str`")?
+      }
+    }
+    if self.eat("?") {
+      let lo = self.ast.tys[res_id].lo
+      res_id = ast.add_ty(mut self.ast, lo, self.prev_hi(), .Opt(res_id))
+    }
+    self.depth -= 1
+    return res_id
+  }
+
+  fn ty_named(mut self, n_in: str, lo: i64, hi_in: i64) -> i64 fails Stop {
+    var n = n_in
+    var hi = hi_in
+    if n == "Map" and self.eat("<") {
+      let k = self.ty()?
+      self.expect(",")?
+      let v = self.ty()?
+      self.close_angle()?
+      return ast.add_ty(mut self.ast, lo, self.prev_hi(), .Map(k, v))
+    }
+    if n != "Map" and self.eat("<") {
+      var args: [i64] = [self.ty()?]
+      while self.eat(",") {
+        args.push(self.ty()?)
+      }
+      self.close_angle()?
+      return ast.add_ty(mut self.ast, lo, self.prev_hi(), .Of(n, args))
+    }
+    if self.is_tok(".") {
+      match self.at(1) {
+        .Type(tn) => {
+          self.bump()
+          hi = self.bump().hi
+          n = "${n}.${tn}"
+        }
+        _ => {}
+      }
+    }
+    if self.eat("<") {
+      var args: [i64] = [self.ty()?]
+      while self.eat(",") {
+        args.push(self.ty()?)
+      }
+      self.close_angle()?
+      return ast.add_ty(mut self.ast, lo, self.prev_hi(), .Of(n, args))
+    }
+    return ast.add_ty(mut self.ast, lo, hi, .Name(n))
+  }
+
+  fn block(mut self) -> i64 fails Stop {
+    self.deeper()?
+    let lo = self.expect("{")?.0
+    var stmts: [i64] = []
+    while true {
+      while tok_is_nl(self.t()) {
+        self.bump()
+      }
+      if self.is_tok("}") {
+        break
+      }
+      if tok_is_eof(self.t()) {
+        self.ds.push(lexer.Diag { code: "E0009", lo: self.lo(), hi: self.hi(), msg: "a `}` is missing" })
+        fail .Stop
+      }
+      let start = self.i
+      let d = self.depth
+      let s_id = self.stmt() ?? -1
+      var bad = s_id < 0
+      if not bad {
+        stmts.push(s_id)
+        let ok = tok_is_nl(self.t()) or tok_is_eof(self.t()) or self.is_tok("}")
+        if not ok {
+          self.junk_after_stmt()
+          bad = true
+        }
+      }
+      if bad {
+        self.depth = d
+        self.skip_stmt(start)
+        if tok_is_eof(self.t()) {
+          fail .Stop
+        }
+      }
+    }
+    let hi = self.bump().hi
+    self.depth -= 1
+    return ast.add_block(mut self.ast, take stmts, lo, hi)
+  }
+
+  fn junk_after_stmt(mut self) {
+    if self.i > 0 {
+      let ps = self.toks[self.i - 1].clone()
+      match ps.t {
+        .Name(n) => {
+          if n == "elif" or n == "elsif" or n == "const" or n == "auto" or n == "int" or n == "string" or n == "function" or n == "def" or n == "throw" or n == "raise" {
+            self.ds.push(lexer.Diag { code: "E0011", lo: ps.lo, hi: ps.hi, msg: "`${n}` is not understood here" })
+            return
+          }
+        }
+        _ => {}
+      }
+    }
+    if self.is_tok("<") or self.is_tok("==") or self.is_tok("!=") or self.is_tok(">") or self.is_tok("<=") or self.is_tok(">=") {
+      self.ds.push(lexer.Diag { code: "E0013", lo: self.lo(), hi: self.hi(), msg: "comparisons cannot be chained" })
+      return
+    }
+    self.unexpected("a new line") catch _e {}
+  }
+
+  fn skip_stmt(mut self, start: i64) {
+    var d = 0
+    for k in start..self.i {
+      if tok_is(self.toks[k].t, "{") {
+        d += 1
+      } else if tok_is(self.toks[k].t, "}") {
+        d -= 1
+      }
+    }
+    while true {
+      if tok_is_eof(self.t()) { return }
+      if d <= 0 and (tok_is_nl(self.t()) or self.is_tok("}")) { return }
+      if self.is_tok("{") {
+        d += 1
+      } else if self.is_tok("}") {
+        d -= 1
+      }
+      self.bump()
+    }
+  }
+
+  fn stmt(mut self) -> i64 fails Stop {
+    let lo = self.lo()
+    match self.t() {
+      .Kw(k) => {
+        if k == "let" or k == "var" {
+          self.bump()
+          if self.is_tok("mut") {
+            self.ds.push(lexer.Diag { code: "E0011", lo: self.lo(), hi: self.hi(), msg: "use `var` for a variable that changes" })
+            self.bump()
+          }
+          let tgt = self.target()?
+          var ty = -1
+          if self.eat(":") { ty = self.ty()? }
+          if not self.is_tok("=") and tok_is_nl(self.t()) {
+            let tnode = self.ast.targets[tgt].clone()
+            let tname = match tnode.kind {
+              .One(idn) => idn.name
+              .Tuple(_) => "(a, b)"
+            }
+            self.ds.push(lexer.Diag { code: "E0014", lo: tnode.lo, hi: tnode.hi, msg: "`${tname}` needs a starting value" })
+            fail .Stop
+          }
+          self.expect("=")?
+          let val = self.expr()?
+          var handler = ast.Handler.None
+          if self.eat("catch") {
+            let hn = self.name()?
+            handler = ast.Handler.Catch(hn, self.block()?)
+          } else if self.eat("else") {
+            handler = ast.Handler.Else(self.block()?)
+          }
+          return ast.add_stmt(mut self.ast, lo, self.prev_hi(), .Let(k == "var", tgt, ty, val, handler))
+        }
+        if k == "return" {
+          self.bump()
+          var val = -1
+          if not tok_is_nl(self.t()) and not tok_is_eof(self.t()) and not self.is_tok("}") {
+            val = self.expr()?
+          }
+          return ast.add_stmt(mut self.ast, lo, self.prev_hi(), .Return(val))
+        }
+        if k == "fail" {
+          self.bump()
+          let e = self.expr()?
+          return ast.add_stmt(mut self.ast, lo, self.prev_hi(), .Fail(e))
+        }
+        if k == "break" {
+          self.bump()
+          return ast.add_stmt(mut self.ast, lo, self.prev_hi(), .Break)
+        }
+        if k == "continue" {
+          self.bump()
+          return ast.add_stmt(mut self.ast, lo, self.prev_hi(), .Continue)
+        }
+        if k == "if" {
+          return self.if_stmt()?
+        }
+        if k == "while" {
+          self.bump()
+          if self.is_tok("let") { return self.while_let(lo)? }
+          let c = self.expr()?
+          let b = self.body()?
+          return ast.add_stmt(mut self.ast, lo, self.prev_hi(), .While(c, b))
+        }
+        if k == "for" {
+          self.bump()
+          let v = self.name()?
+          var second: ast.Ident? = .None
+          if self.eat(",") {
+            second = self.name()?
+          }
+          self.expect("in")?
+          let it = self.expr()?
+          let b = self.body()?
+          return ast.add_stmt(mut self.ast, lo, self.prev_hi(), .For(v, second, it, b))
+        }
+        if k == "assert" {
+          self.bump()
+          let e = self.expr()?
+          var p = -1
+          if self.eat("fails") {
+            p = self.pat()?
+          }
+          return ast.add_stmt(mut self.ast, lo, self.prev_hi(), .Assert(e, p))
+        }
+        if k == "unsafe" {
+          self.bump()
+          let b = self.body()?
+          return ast.add_stmt(mut self.ast, lo, self.prev_hi(), .Unsafe(b))
+        }
+        if k == "scope" {
+          self.bump()
+          let b = self.body()?
+          return ast.add_stmt(mut self.ast, lo, self.prev_hi(), .Scope(b))
+        }
+        if k == "arena" {
+          self.bump()
+          let an = self.name()?
+          let b = self.body()?
+          return ast.add_stmt(mut self.ast, lo, self.prev_hi(), .Arena(an, b))
+        }
+        if k == "defer" {
+          self.bump()
+          let e = self.expr()?
+          return ast.add_stmt(mut self.ast, lo, self.prev_hi(), .Defer(e))
+        }
+      }
+      _ => {}
+    }
+
+    let e = self.expr()?
+    var op = ""
+    if self.is_tok("=") {
+      op = "="
+    } else if self.is_tok("+=") {
+      op = "+"
+    } else if self.is_tok("-=") {
+      op = "-"
+    } else if self.is_tok("*=") {
+      op = "*"
+    } else if self.is_tok("/=") {
+      op = "/"
+    }
+    if not op.is_empty() {
+      self.bump()
+      let r = self.expr()?
+      return ast.add_stmt(mut self.ast, lo, self.prev_hi(), .Assign(e, op, r))
+    }
+    if self.is_tok(":") and tok_is(self.at(1), "=") {
+      self.ds.push(lexer.Diag { code: "E0011", lo: self.lo(), hi: self.hi(), msg: "use `let name = value` to make a variable" })
+      fail .Stop
+    }
+    if self.eat("catch") {
+      let vn = self.name()?
+      let b = self.body()?
+      return ast.add_stmt(mut self.ast, lo, self.prev_hi(), .Try(e, vn, b))
+    }
+    return ast.add_stmt(mut self.ast, lo, self.prev_hi(), .Expr(e))
+  }
+
+  fn if_stmt(mut self) -> i64 fails Stop {
+    self.deeper()?
+    let lo = self.expect("if")?.0
+    if self.is_tok("let") { return self.if_let(lo)? }
+    var c = self.expr()?
+    if self.is_tok("=") {
+      self.ds.push(lexer.Diag { code: "E0016", lo: self.lo(), hi: self.hi(), msg: "`=` sets a value; use `==` to compare" })
+      self.bump()
+      let r = self.expr()?
+      let c_lo = self.ast.exprs[c].lo
+      let r_hi = self.ast.exprs[r].hi
+      c = self.mk(c_lo, r_hi, .Bin("==", c, r))
+    }
+    let b = self.block()?
+    if tok_is_nl(self.t()) and tok_is(self.at(1), "else") {
+      let e_tk = self.toks[self.i + 1].clone()
+      self.ds.push(lexer.Diag { code: "E0017", lo: e_tk.lo, hi: e_tk.hi, msg: "`else` must be on the same line as `}`" })
+      self.bump()
+    }
+    var else_id = -1
+    if self.eat("else") {
+      if self.is_tok("if") {
+        else_id = self.if_stmt()?
+      } else {
+        let eb = self.block()?
+        let eb_lo = self.ast.blocks[eb].lo
+        let eb_hi = self.ast.blocks[eb].hi
+        else_id = ast.add_stmt(mut self.ast, eb_lo, eb_hi, .Block(eb))
+      }
+    }
+    self.depth -= 1
+    return ast.add_stmt(mut self.ast, lo, self.prev_hi(), .If(c, b, else_id))
+  }
+
+  fn some_or(mut self, take name: ast.Ident, value: i64, some: i64, other: i64, lo: i64) -> i64 {
+    let at = name.lo
+    let to = name.hi
+    let bound = ast.add_pat(mut self.ast, at, to, .Bind(name))
+    let word = ast.Ident { name: "Some", lo: at, hi: to, id: self.id() }
+    let present = ast.add_pat(mut self.ast, at, to, .Variant(.None, word, [bound]))
+    let absent = ast.add_pat(mut self.ast, at, to, .Any)
+    let hi = self.prev_hi()
+    let arms = [ast.Arm { pats: [present], guard: -1, body: .Block(some), lo: lo, hi: hi }, ast.Arm { pats: [absent], guard: -1, body: .Block(other), lo: lo, hi: hi }]
+    let found = self.mk(self.ast.exprs[value].lo, hi, .Match(value, arms))
+    return ast.add_stmt(mut self.ast, lo, hi, .Expr(found))
+  }
+
+  fn let_some(mut self) -> (ast.Ident, i64) fails Stop {
+    self.expect("let")?
+    let name = self.name()?
+    self.expect("=")?
+    return (name, self.expr()?)
+  }
+
+  fn if_let(mut self, lo: i64) -> i64 fails Stop {
+    let (name, value) = self.let_some()?
+    let some = self.block()?
+    var other = -1
+    if not self.eat("else") {
+      other = ast.add_block(mut self.ast, [], self.prev_hi(), self.prev_hi())
+    } else if self.is_tok("if") {
+      let s = self.if_stmt()?
+      other = ast.add_block(mut self.ast, take [s], self.ast.stmts[s].lo, self.ast.stmts[s].hi)
+    } else {
+      other = self.block()?
+    }
+    self.depth -= 1
+    return self.some_or(take name, value, some, other, lo)
+  }
+
+  fn while_let(mut self, lo: i64) -> i64 fails Stop {
+    let (name, value) = self.let_some()?
+    let body = self.body()?
+    let stop = ast.add_stmt(mut self.ast, lo, self.prev_hi(), .Break)
+    let done = ast.add_block(mut self.ast, take [stop], lo, self.prev_hi())
+    let step = self.some_or(take name, value, body, done, lo)
+    let round = ast.add_block(mut self.ast, take [step], lo, self.prev_hi())
+    let always = self.mk(lo, self.prev_hi(), .Bool(true))
+    return ast.add_stmt(mut self.ast, lo, self.prev_hi(), .While(always, round))
+  }
+
+  fn if_value(mut self) -> ast.ExprKind fails Stop {
+    self.deeper()?
+    self.expect("if")?
+    let cond = self.expr()?
+    let yes = self.branch()?
+    if not self.eat("else") {
+      self.unexpected("`else`, because this `if` must give a value")?
+    }
+    var no = -1
+    if self.is_tok("if") {
+      let s_lo = self.lo()
+      let k = self.if_value()?
+      no = self.mk(s_lo, self.prev_hi(), take k)
+    } else {
+      no = self.branch()?
+    }
+    self.depth -= 1
+    let c_lo = self.ast.exprs[cond].lo
+    let c_hi = self.ast.exprs[cond].hi
+    let p_then = ast.add_pat(mut self.ast, c_lo, c_hi, .Then)
+    let p_any = ast.add_pat(mut self.ast, c_lo, c_hi, .Any)
+    let y_lo = self.ast.exprs[yes].lo
+    let y_hi = self.ast.exprs[yes].hi
+    let n_lo = self.ast.exprs[no].lo
+    let n_hi = self.ast.exprs[no].hi
+    let arm1 = ast.Arm { pats: [p_then], guard: -1, body: .Expr(yes), lo: y_lo, hi: y_hi }
+    let arm2 = ast.Arm { pats: [p_any], guard: -1, body: .Expr(no), lo: n_lo, hi: n_hi }
+    return ast.ExprKind.Match(cond, [arm1, arm2])
+  }
+
+  fn branch(mut self) -> i64 fails Stop {
+    self.expect("{")?
+    while tok_is_nl(self.t()) {
+      self.bump()
+    }
+    let val = self.expr()?
+    while tok_is_nl(self.t()) {
+      self.bump()
+    }
+    self.expect("}")?
+    return val
+  }
+
+  fn expr(mut self) -> i64 fails Stop {
+    self.deeper()?
+    var res = -1
+    if self.is_tok("spawn") {
+      let s_lo = self.bump().lo
+      var task = -1
+      if self.is_tok("{") {
+        let b = self.body()?
+        let b_hi = self.ast.blocks[b].hi
+        task = self.mk(s_lo, b_hi, .Lambda([], -1, .Block(b)))
+      } else {
+        task = self.or_expr()?
+      }
+      let t_hi = self.ast.exprs[task].hi
+      res = self.mk(s_lo, t_hi, .Spawn(task))
+    } else {
+      res = self.or_expr()?
+    }
+    self.depth -= 1
+    return res
+  }
+
+  fn or_expr(mut self) -> i64 fails Stop {
+    var l = self.and_expr()?
+    var n = 0
+    while self.eat("or") {
+      n = self.chain(mut n)?
+      let r = self.and_expr()?
+      let l_lo = self.ast.exprs[l].lo
+      let r_hi = self.ast.exprs[r].hi
+      l = self.mk(l_lo, r_hi, .Or(l, r))
+    }
+    return l
+  }
+
+  fn and_expr(mut self) -> i64 fails Stop {
+    var l = self.not_expr()?
+    var n = 0
+    while self.eat("and") {
+      n = self.chain(mut n)?
+      let r = self.not_expr()?
+      let l_lo = self.ast.exprs[l].lo
+      let r_hi = self.ast.exprs[r].hi
+      l = self.mk(l_lo, r_hi, .And(l, r))
+    }
+    return l
+  }
+
+  fn not_expr(mut self) -> i64 fails Stop {
+    if self.is_tok("not") {
+      self.deeper()?
+      let s_lo = self.bump().lo
+      let e = self.not_expr()?
+      self.depth -= 1
+      let e_hi = self.ast.exprs[e].hi
+      return self.mk(s_lo, e_hi, .Not(e))
+    }
+    let l = self.coalesce()?
+    var cmp = ""
+    match self.t() {
+      .Punct(p) => {
+        if p == "==" or p == "!=" or p == "<" or p == "<=" or p == ">" or p == ">=" {
+          cmp = p
+        }
+      }
+      _ => {}
+    }
+    if not cmp.is_empty() {
+      self.bump()
+      let r = self.coalesce()?
+      let l_lo = self.ast.exprs[l].lo
+      let r_hi = self.ast.exprs[r].hi
+      return self.mk(l_lo, r_hi, .Bin(cmp, l, r))
+    }
+    return l
+  }
+
+  fn coalesce(mut self) -> i64 fails Stop {
+    let l = self.range_expr()?
+    if self.eat("??") {
+      self.deeper()?
+      let r = self.coalesce()?
+      self.depth -= 1
+      let l_lo = self.ast.exprs[l].lo
+      let r_hi = self.ast.exprs[r].hi
+      return self.mk(l_lo, r_hi, .Coalesce(l, r))
+    }
+    return l
+  }
+
+  fn range_expr(mut self) -> i64 fails Stop {
+    let l = self.sum()?
+    if self.eat("..") {
+      let r = self.sum()?
+      let l_lo = self.ast.exprs[l].lo
+      let r_hi = self.ast.exprs[r].hi
+      return self.mk(l_lo, r_hi, .Range(l, r))
+    }
+    return l
+  }
+
+  fn sum(mut self) -> i64 fails Stop {
+    var l = self.product()?
+    var n = 0
+    while true {
+      var op = ""
+      match self.t() {
+        .Punct(p) => {
+          if p == "+" or p == "-" or p == "+%" or p == "-%" or p == "+|" or p == "-|" or p == "|" or p == "^" {
+            op = p
+          }
+        }
+        _ => {}
+      }
+      if op.is_empty() { break }
+      n = self.chain(mut n)?
+      let tk = self.bump()
+      if op == "+" and self.is_tok("+") {
+        self.ds.push(lexer.Diag { code: "E0011", lo: tk.lo, hi: tk.hi, msg: "Pranish has no `++`" })
+        fail .Stop
+      }
+      let r = self.product()?
+      let l_lo = self.ast.exprs[l].lo
+      let r_hi = self.ast.exprs[r].hi
+      l = self.mk(l_lo, r_hi, .Bin(op, l, r))
+    }
+    return l
+  }
+
+  fn product(mut self) -> i64 fails Stop {
+    var l = self.cast()?
+    var n = 0
+    while true {
+      var op = ""
+      match self.t() {
+        .Punct(p) => {
+          if p == "*" or p == "/" or p == "%" or p == "*%" or p == "&" or p == "<<" or p == ">>" {
+            op = p
+          }
+        }
+        _ => {}
+      }
+      if op.is_empty() { break }
+      n = self.chain(mut n)?
+      self.bump()
+      let r = self.cast()?
+      let l_lo = self.ast.exprs[l].lo
+      let r_hi = self.ast.exprs[r].hi
+      l = self.mk(l_lo, r_hi, .Bin(op, l, r))
+    }
+    return l
+  }
+
+  fn cast(mut self) -> i64 fails Stop {
+    var e = self.unary()?
+    var n = 0
+    while self.eat("as") {
+      n = self.chain(mut n)?
+      let tn = self.name()?
+      let e_lo = self.ast.exprs[e].lo
+      e = self.mk(e_lo, tn.hi, .Cast(e, tn.name))
+    }
+    return e
+  }
+
+  fn unary(mut self) -> i64 fails Stop {
+    if self.is_tok("-") or self.is_tok("~") {
+      self.deeper()?
+      let is_neg = self.is_tok("-")
+      let tk = self.bump()
+      let e = self.unary()?
+      self.depth -= 1
+      let e_hi = self.ast.exprs[e].hi
+      if is_neg {
+        return self.mk(tk.lo, e_hi, .Neg(e))
+      }
+      return self.mk(tk.lo, e_hi, .BitNot(e))
+    }
+    return self.postfix()?
+  }
+
+  fn args(mut self) -> [ast.Arg] fails Stop {
+    self.expect("(")?
+    var v: [ast.Arg] = []
+    while not self.is_tok(")") {
+      if tok_is_name(self.t()) and tok_is(self.at(1), ":") {
+        self.later(self.lo(), self.hi(), "a named argument", "v0.3")
+        fail .Stop
+      }
+      let m = self.mode()
+      let e = self.expr()?
+      v.push(ast.Arg { mode: m, expr: e })
+      if not self.eat(",") { break }
+    }
+    self.expect(")")?
+    return v
+  }
+
+  fn looks_like_ty_call(self) -> bool {
+    if not self.is_tok("<") { return false }
+    var depth = 1
+    var j = self.i + 1
+    while j < self.toks.len() {
+      let tk = self.toks[j].t.clone()
+      match tk {
+        .Punct(p) => {
+          if p == "<" {
+            depth += 1
+          } else if p == ">" {
+            depth -= 1
+            if depth == 0 {
+              return j + 1 < self.toks.len() and tok_is(self.toks[j + 1].t.clone(), "(")
+            }
+          } else if p == ">>" {
+            depth -= 2
+            if depth <= 0 {
+              return depth == 0 and j + 1 < self.toks.len() and tok_is(self.toks[j + 1].t.clone(), "(")
+            }
+          } else if p != "[" and p != "]" and p != "(" and p != ")" and p != "," and p != ":" and p != "+" and p != "." and p != "?" and p != ";" and p != "->" {
+            return false
+          }
+        }
+        .Name(_) => {}
+        .Type(_) => {}
+        .Const(_) => {}
+        .Int(_) => {}
+        .Kw(k) => {
+          if k != "fn" { return false }
+        }
+        _ => return false
+      }
+      j += 1
+    }
+    return false
+  }
+
+  fn asm_call(mut self, e: i64, e_lo: i64) -> i64 fails Stop {
+    self.bump()
+    if self.is_tok(")") {
+      let hi = self.bump().hi
+      return self.mk(e_lo, hi, .Call(e, []))
+    }
+    let m = self.mode()
+    let first = self.expr()?
+    if not self.eat(",") {
+      let hi = self.expect(")")?.1
+      return self.mk(e_lo, hi, .Call(e, [ast.Arg { mode: m, expr: first }]))
+    }
+    var ops: [ast.AsmOp] = []
+    while not self.is_tok(")") {
+      var kind = ast.AsmKind.In
+      var op_lo = self.lo()
+      match self.t() {
+        .Kw(k) => {
+          if k == "in" {
+            op_lo = self.bump().lo
+            kind = .In
+          } else {
+            self.unexpected("`in`, `out`, `inout`, or `clobber`")?
+          }
+        }
+        .Name(k) => {
+          if k == "out" {
+            op_lo = self.bump().lo
+            kind = .Out
+          } else if k == "inout" {
+            op_lo = self.bump().lo
+            kind = .InOut
+          } else if k == "clobber" {
+            op_lo = self.bump().lo
+            kind = .Clobber
+          } else {
+            self.unexpected("`in`, `out`, `inout`, or `clobber`")?
+          }
+        }
+        _ => self.unexpected("`in`, `out`, `inout`, or `clobber`")?
+      }
+      self.expect("(")?
+      let reg = self.expr()?
+      var val_e = -1
+      var is_clobber = false
+      match kind {
+        .Clobber => { is_clobber = true }
+        _ => {}
+      }
+      if not is_clobber {
+        self.expect(",")?
+        val_e = self.expr()?
+      }
+      let op_hi = self.expect(")")?.1
+      ops.push(ast.AsmOp { kind: kind, reg: reg, expr: val_e, lo: op_lo, hi: op_hi })
+      if not self.eat(",") { break }
+    }
+    let hi = self.expect(")")?.1
+    return self.mk(e_lo, hi, .Asm(first, ops))
+  }
+
+  fn postfix(mut self) -> i64 fails Stop {
+    var e = self.primary()?
+    var links = 0
+    while true {
+      links = self.chain(mut links)?
+      let ek_cur = self.ast.exprs[e].kind.clone()
+      var can_ty_call = false
+      match ek_cur {
+        .Name(_) => { can_ty_call = true }
+        .Field(_, _) => { can_ty_call = true }
+        .Static(_, _) => { can_ty_call = true }
+        _ => {}
+      }
+      if can_ty_call and self.is_tok("<") and self.looks_like_ty_call() {
+        self.bump()
+        var targs: [i64] = [self.ty()?]
+        while self.eat(",") {
+          targs.push(self.ty()?)
+        }
+        self.close_angle()?
+        let a = self.args()?
+        let e_lo = self.ast.exprs[e].lo
+        let hi = self.prev_hi()
+        e = self.mk(e_lo, hi, .TyCall(e, targs, a))
+      } else if self.is_tok("(") {
+        let e_lo = self.ast.exprs[e].lo
+        var handled = false
+        match ek_cur {
+          .Name(en) => {
+            if en == "asm" {
+              e = self.asm_call(e, e_lo)?
+              handled = true
+            } else if en == "offset_of" and not tok_is(self.at(1), ")") and not is_lit_tok(self.at(1)) {
+              self.bump()
+              let t = self.ty()?
+              self.expect(",")?
+              let f = self.expr()?
+              let hi = self.expect(")")?.1
+              e = self.mk(e_lo, hi, .TyCall(e, [t], [ast.Arg { mode: .Read, expr: f }]))
+              handled = true
+            } else if (en == "size_of" or en == "align_of") and not tok_is(self.at(1), ")") and not is_lit_tok(self.at(1)) {
+              self.bump()
+              let t = self.ty()?
+              let hi = self.expect(")")?.1
+              e = self.mk(e_lo, hi, .TyCall(e, [t], []))
+              handled = true
+            }
+          }
+          _ => {}
+        }
+        if handled { continue }
+        let a = self.args()?
+        let hi = self.prev_hi()
+        let ek = self.ast.exprs[e].kind.clone()
+        match ek {
+          .Variant(t, n, _, has_a) => {
+            if not has_a {
+              e = self.mk(e_lo, hi, .Variant(t.clone(), n.clone(), a, true))
+            } else {
+              e = self.mk(e_lo, hi, .Call(e, a))
+            }
+          }
+          _ => {
+            e = self.mk(e_lo, hi, .Call(e, a))
+          }
+        }
+      } else if self.is_tok("[") {
+        self.bump()
+        let idx = self.expr()?
+        let hi = self.expect("]")?.1
+        let e_lo = self.ast.exprs[e].lo
+        e = self.mk(e_lo, hi, .Index(e, idx))
+      } else if self.is_tok(".") {
+        self.bump()
+        var fnm = ast.Ident { name: "", lo: 0, hi: 0, id: 0 }
+        match self.t() {
+          .Kw(k) => {
+            let tk = self.bump()
+            fnm = ast.Ident { name: k, lo: tk.lo, hi: tk.hi, id: self.id() }
+          }
+          .Const(c) => {
+            let tk = self.bump()
+            fnm = ast.Ident { name: c, lo: tk.lo, hi: tk.hi, id: self.id() }
+          }
+          .Int(iv) => {
+            let tk = self.bump()
+            fnm = ast.Ident { name: "${iv}", lo: tk.lo, hi: tk.hi, id: self.id() }
+          }
+          _ => {
+            fnm = self.name()?
+          }
+        }
+        if fnm.name == "with" and self.is_tok("(") and tok_is(self.at(1), "fn") and tok_is(self.at(2), "(") and tok_is(self.at(3), "mut") {
+          for _ in 0..4 {
+            self.bump()
+          }
+          let val_id = self.name()?
+          self.expect(")")?
+          let wbody = if self.eat("=>") and not self.is_tok("{") {
+            ast.ArmBody.Expr(self.expr()?)
+          } else {
+            ast.ArmBody.Block(self.body()?)
+          }
+          let hi = self.expect(")")?.1
+          let e_lo = self.ast.exprs[e].lo
+          e = self.mk(e_lo, hi, .With(e, val_id, wbody))
+          continue
+        }
+        let e_lo = self.ast.exprs[e].lo
+        e = self.mk(e_lo, fnm.hi, .Field(e, fnm))
+      } else if self.is_tok("?") {
+        let hi = self.bump().hi
+        let e_lo = self.ast.exprs[e].lo
+        e = self.mk(e_lo, hi, .Try(e))
+      } else {
+        break
+      }
+    }
+    return e
+  }
+
+  fn qualified(mut self) -> str? {
+    let t0 = self.t()
+    let t1 = self.at(1)
+    let t2 = self.at(2)
+    var m = ""
+    var tname = ""
+    match t0 {
+      .Name(s) => { m = s }
+      _ => return .None
+    }
+    if not tok_is(t1, ".") { return .None }
+    match t2 {
+      .Type(s) => { tname = s }
+      _ => return .None
+    }
+    self.bump()
+    self.bump()
+    return "${m}.${tname}"
+  }
+
+  fn primary(mut self) -> i64 fails Stop {
+    let s_lo = self.lo()
+    var first = self.t()
+    let q_opt = self.qualified()
+    if q_opt != .None {
+      first = .Type(q_opt ?? "")
+    }
+    var k = ast.ExprKind.Bad
+    match first {
+      .Int(n) => {
+        self.bump()
+        k = .Int(n)
+      }
+      .Float(n) => {
+        self.bump()
+        k = .Float(n)
+      }
+      .Kw(kw) => {
+        if kw == "true" or kw == "false" {
+          self.bump()
+          k = .Bool(kw == "true")
+        } else if kw == "self" {
+          self.bump()
+          k = .Name("self")
+        } else if kw == "fn" {
+          self.bump()
+          self.expect("(")?
+          var ps: [ast.LambdaParam] = []
+          while not self.is_tok(")") {
+            let pn = self.name()?
+            var pty = -1
+            if self.eat(":") { pty = self.ty()? }
+            ps.push(ast.LambdaParam { name: pn, ty: pty })
+            if not self.eat(",") { break }
+          }
+          self.expect(")")?
+          var ret = -1
+          if self.eat("->") { ret = self.ty()? }
+          let lbody = if self.eat("=>") and not self.is_tok("{") {
+            ast.ArmBody.Expr(self.expr()?)
+          } else {
+            ast.ArmBody.Block(self.body()?)
+          }
+          k = .Lambda(ps, ret, lbody)
+        } else if kw == "if" {
+          k = self.if_value()?
+        } else if kw == "comptime" {
+          self.bump()
+          var body = ast.ArmBody.Expr(-1)
+          if self.is_tok("{") {
+            let b = self.body()?
+            body = .Block(b)
+          } else {
+            let ex = self.expr()?
+            body = .Expr(ex)
+          }
+          k = .Comptime(body)
+        } else if kw == "match" {
+          self.bump()
+          let target_e = self.expr()?
+          self.expect("{")?
+          var arms: [ast.Arm] = []
+          while true {
+            while tok_is_nl(self.t()) {
+              self.bump()
+            }
+            if self.is_tok("}") { break }
+            let a_lo = self.lo()
+            var pats: [i64] = [self.pat()?]
+            while self.eat("|") {
+              pats.push(self.pat()?)
+            }
+            var guard = -1
+            if self.eat("if") { guard = self.expr()? }
+            self.expect("=>")?
+            var abody = ast.ArmBody.Expr(-1)
+            if self.is_tok("{") {
+              abody = .Block(self.block()?)
+            } else if self.is_tok("return") or self.is_tok("fail") or self.is_tok("break") or self.is_tok("continue") {
+              let st = self.stmt()?
+              let st_lo = self.ast.stmts[st].lo
+              let st_hi = self.ast.stmts[st].hi
+              let b = ast.add_block(mut self.ast, take [st], st_lo, st_hi)
+              abody = .Block(b)
+            } else {
+              abody = .Expr(self.expr()?)
+            }
+            arms.push(ast.Arm { pats: pats, guard: guard, body: abody, lo: a_lo, hi: self.prev_hi() })
+            if self.is_tok(",") {
+              self.ds.push(lexer.Diag { code: "E0004", lo: self.lo(), hi: self.hi(), msg: "put each `match` case on its own line, without a comma" })
+              self.bump()
+            } else if not tok_is_nl(self.t()) and not self.is_tok("}") {
+              self.unexpected("a new line after this case")?
+            }
+          }
+          self.expect("}")?
+          k = .Match(target_e, arms)
+        } else {
+          self.unexpected("a value")?
+        }
+      }
+      .Str(pre, raw, at) => {
+        let tk = self.bump()
+        if not pre.is_empty() and pre != "sql" and pre != "html" {
+          self.later(s_lo, tk.hi, "`${pre}\"...\"` text", "v0.3")
+          fail .Stop
+        }
+        let parts = self.parts_from([lexer.StrSeg { text: raw, at: at }])
+        k = if pre == "sql" { .Sql(parts) } else if pre == "html" { .Html(parts) } else { .Str(parts) }
+      }
+      .MStr(pre, segs) => {
+        let tk = self.bump()
+        if not pre.is_empty() and pre != "sql" and pre != "html" {
+          self.later(s_lo, tk.hi, "`${pre}\"...\"` text", "v0.3")
+          fail .Stop
+        }
+        let parts = self.parts_from(segs.clone())
+        k = if pre == "sql" { .Sql(parts) } else if pre == "html" { .Html(parts) } else { .Str(parts) }
+      }
+      .Name(n) => {
+        let tk = self.bump()
+        if n == "null" or n == "nil" or n == "none" or n == "undefined" {
+          self.ds.push(lexer.Diag { code: "E0011", lo: s_lo, hi: tk.hi, msg: "Pranish has no `${n}`" })
+          let nm = ast.Ident { name: "None", lo: s_lo, hi: tk.hi, id: self.id() }
+          k = .Variant(.None, nm, [], false)
+        } else {
+          k = .Name(n)
+        }
+      }
+      .Const(n) => {
+        let tk = self.bump()
+        if self.is_tok(".") and tok_is_type(self.at(1)) {
+          self.const_type(n, s_lo, tk.hi)
+          self.bump()
+          let vn = self.type_name()?
+          return self.mk(s_lo, vn.hi, .Variant(.None, vn, [], false))
+        }
+        k = .Name(n)
+      }
+      .Punct(p) => {
+        if p == "." {
+          self.bump()
+          let vn = self.type_name()?
+          return self.mk(s_lo, vn.hi, .Variant(.None, vn, [], false))
+        } else if p == "(" {
+          self.bump()
+          let e = self.expr()?
+          if self.eat(",") {
+            var es: [i64] = [e, self.expr()?]
+            while self.eat(",") {
+              es.push(self.expr()?)
+            }
+            self.expect(")")?
+            k = .Tuple(es)
+          } else {
+            let hi = self.expect(")")?.1
+            self.ast.exprs[e].lo = s_lo
+            self.ast.exprs[e].hi = hi
+            return e
+          }
+        } else if p == "[" {
+          self.bump()
+          if self.is_tok("]") {
+            self.bump()
+            k = .List([])
+          } else {
+            let first_e = self.expr()?
+            if self.eat(";") {
+              let cnt = self.expr()?
+              self.expect("]")?
+              k = .Repeat(first_e, cnt)
+            } else {
+              var v: [i64] = [first_e]
+              while self.eat(",") {
+                if self.is_tok("]") { break }
+                v.push(self.expr()?)
+              }
+              self.expect("]")?
+              k = .List(v)
+            }
+          }
+        } else if p == "{" {
+          self.bump()
+          var pairs: [ast.MapPair] = []
+          while true {
+            while tok_is_nl(self.t()) {
+              self.bump()
+            }
+            if self.is_tok("}") { break }
+            let mkey = self.expr()?
+            self.expect(":")?
+            let mval = self.expr()?
+            pairs.push(ast.MapPair { key: mkey, val: mval })
+            while tok_is_nl(self.t()) {
+              self.bump()
+            }
+            if not self.eat(",") { break }
+          }
+          self.expect("}")?
+          k = .MapOf(pairs)
+        } else {
+          self.unexpected("a value")?
+        }
+      }
+      .Type(n) => {
+        let tk = self.bump()
+        let t_id = ast.Ident { name: n, lo: s_lo, hi: tk.hi, id: self.id() }
+        let nx = self.t()
+        if (n == "True" or n == "False" or n == "None") and not tok_is(nx, ".") and not tok_is(nx, "{") {
+          let g = if n == "None" { ".None" } else { n.lower() }
+          self.ds.push(lexer.Diag { code: "E0011", lo: s_lo, hi: tk.hi, msg: "write `${g}` instead of `${n}`" })
+          k = .Bad
+        } else if self.eat(".") {
+          if tok_is_type(self.t()) {
+            let vn = self.type_name()?
+            k = .Variant(t_id, vn, [], false)
+          } else {
+            let mn = self.name()?
+            k = .Static(t_id, mn)
+          }
+        } else if self.eat("{") {
+          var fs: [ast.FieldLit] = []
+          while not self.is_tok("}") {
+            let fnm = self.name()?
+            self.expect(":")?
+            let fe = self.expr()?
+            fs.push(ast.FieldLit { name: fnm, expr: fe })
+            if not self.sep() { break }
+          }
+          self.expect("}")?
+          k = .Struct(t_id, fs)
+        } else {
+          self.ds.push(lexer.Diag { code: "E0018", lo: s_lo, hi: tk.hi, msg: "`${n}` is a type, not a value" })
+          if self.is_tok("(") {
+            self.args()?
+          }
+          k = .Bad
+        }
+      }
+      _ => {
+        self.unexpected("a value")?
+      }
+    }
+    return self.mk(s_lo, self.prev_hi(), take k)
+  }
+
+  fn target(mut self) -> i64 fails Stop {
+    if not self.is_tok("(") {
+      let idn = self.name()?
+      return ast.add_target(mut self.ast, idn.lo, idn.hi, .One(idn))
+    }
+    let lo = self.bump().lo
+    var items: [i64] = []
+    if not self.is_tok(")") {
+      items.push(self.target()?)
+      while self.eat(",") {
+        items.push(self.target()?)
+      }
+    }
+    let hi = self.expect(")")?.1
+    if items.len() < 2 {
+      self.ds.push(lexer.Diag { code: "E0123", lo: lo, hi: hi, msg: "a tuple pattern needs at least two names, like `(a, b)`" })
+      fail .Stop
+    }
+    return ast.add_target(mut self.ast, lo, hi, .Tuple(items))
+  }
+
+  fn int_pat(mut self, neg: bool, n: u64) -> ast.PatKind fails Stop {
+    if not self.eat("..") { return .Int(neg, n) }
+    let zn = self.eat("-")
+    match self.t() {
+      .Int(z) => {
+        self.bump()
+        return .Range(neg, n, zn and z > 0, z)
+      }
+      _ => {
+        self.unexpected("a number")?
+      }
+    }
+    return .Int(neg, n)
+  }
+
+  fn pat(mut self) -> i64 fails Stop {
+    self.deeper()?
+    let s_lo = self.lo()
+    let long = self.qualified()
+    var kind = ast.PatKind.Any
+    match self.t() {
+      .Name(n) => {
+        let tk = self.bump()
+        if n == "_" {
+          kind = .Any
+        } else {
+          kind = .Bind(ast.Ident { name: n, lo: s_lo, hi: tk.hi, id: self.id() })
+        }
+      }
+      .Punct(p) => {
+        if p == "-" {
+          self.bump()
+          match self.t() {
+            .Int(n) => {
+              self.bump()
+              kind = self.int_pat(n > 0, n)?
+            }
+            _ => {
+              self.unexpected("a number")?
+            }
+          }
+        } else if p == "." {
+          self.bump()
+          let v = self.type_name()?
+          var ps: [i64] = []
+          if self.eat("(") {
+            ps.push(self.pat()?)
+            while self.eat(",") {
+              ps.push(self.pat()?)
+            }
+            self.expect(")")?
+          }
+          kind = .Variant(.None, v, ps)
+        } else {
+          self.unexpected("a pattern")?
+        }
+      }
+      .Int(n) => {
+        self.bump()
+        kind = self.int_pat(false, n)?
+      }
+      .Str(_, raw, at) => {
+        self.bump()
+        var parts_txt: [str] = []
+        for p in self.parts_from([lexer.StrSeg { text: raw, at: at }]) {
+          match p {
+            .Text(txt) => parts_txt.push(txt)
+            .Expr(e) => {
+              let en = self.ast.exprs[e].clone()
+              self.ds.push(lexer.Diag { code: "E0010", lo: en.lo, hi: en.hi, msg: "a pattern cannot contain `\${...}`" })
+            }
+          }
+        }
+        kind = .Str(parts_txt.join(""))
+      }
+      .MStr(_, segs) => {
+        self.bump()
+        var parts_txt: [str] = []
+        for p in self.parts_from(segs.clone()) {
+          match p {
+            .Text(txt) => parts_txt.push(txt)
+            .Expr(e) => {
+              let en = self.ast.exprs[e].clone()
+              self.ds.push(lexer.Diag { code: "E0010", lo: en.lo, hi: en.hi, msg: "a pattern cannot contain `\${...}`" })
+            }
+          }
+        }
+        kind = .Str(parts_txt.join(""))
+      }
+      .Kw(k) => {
+        if k == "true" or k == "false" {
+          self.bump()
+          kind = .Bool(k == "true")
+        } else {
+          self.unexpected("a pattern")?
+        }
+      }
+      .Type(_) => {
+        var t = self.type_name()?
+        if long != .None {
+          t.name = long ?? ""
+          t.lo = s_lo
+        }
+        self.expect(".")?
+        let v = self.type_name()?
+        var ps: [i64] = []
+        if self.eat("(") {
+          ps.push(self.pat()?)
+          while self.eat(",") {
+            ps.push(self.pat()?)
+          }
+          self.expect(")")?
+        }
+        kind = .Variant(t, v, ps)
+      }
+      _ => {
+        self.unexpected("a pattern")?
+      }
+    }
+    self.depth -= 1
+    return ast.add_pat(mut self.ast, s_lo, self.prev_hi(), take kind)
+  }
+
+  fn parts_from(mut self, segs: [lexer.StrSeg]) -> [ast.Part] {
+    var flat_parts: [str] = []
+    var offs: [i64] = []
+    for seg in segs {
+      flat_parts.push(seg.text)
+      let slen = seg.text.byte_len()
+      for j in 0..slen {
+        offs.push(seg.at + j)
+      }
+    }
+    let flat = flat_parts.join("")
+    let flen = flat.byte_len()
+    var out: [ast.Part] = []
+    var txt: [str] = []
+    var i = 0
+    while i < flen {
+      let c = flat.byte_at(i)
+      if c == 92 {
+        i += 1
+        if i >= flen {
+          self.ds.push(lexer.Diag { code: "E0005", lo: offs[i - 1], hi: offs[i - 1] + 1, msg: "unknown escape `\\`" })
+          break
+        }
+        let e = flat.byte_at(i)
+        let elen = words.utf8_len(flat, i)
+        if e == 110 {
+          txt.push("\n")
+        } else if e == 116 {
+          txt.push("\t")
+        } else if e == 114 {
+          txt.push("\r")
+        } else if e == 48 {
+          txt.push("\0")
+        } else if e == 34 {
+          txt.push("\"")
+        } else if e == 92 {
+          txt.push("\\")
+        } else if e == 36 {
+          txt.push("$")
+        } else {
+          let w = flat.slice(i, i + elen)
+          self.ds.push(lexer.Diag { code: "E0005", lo: offs[i - 1], hi: offs[i - 1] + 1 + elen, msg: "unknown escape `\\${w}`" })
+        }
+        i += elen
+      } else if c == 36 and i + 1 < flen and flat.byte_at(i + 1) == 123 {
+        let dollar_pos = i
+        i += 2
+        let st = i
+        var d = 1
+        var end = -1
+        var quoted = false
+        while i < flen {
+          let b = flat.byte_at(i)
+          let blen = words.utf8_len(flat, i)
+          if b == 92 {
+            i += blen
+            if i < flen {
+              i += words.utf8_len(flat, i)
+            }
+            continue
+          } else if b == 34 {
+            quoted = not quoted
+          } else if b == 123 and not quoted {
+            d += 1
+          } else if b == 125 and not quoted {
+            d -= 1
+          }
+          if d == 0 {
+            end = i
+            i += 1
+            break
+          }
+          i += blen
+        }
+        if end < 0 {
+          let hi = if offs.is_empty() { 0 } else { offs[offs.len() - 1] + 1 }
+          let lo = if dollar_pos < offs.len() { offs[dollar_pos] } else { hi }
+          self.ds.push(lexer.Diag { code: "E0009", lo: lo, hi: hi, msg: "`\${` is not closed" })
+          break
+        }
+        if not txt.is_empty() {
+          out.push(.Text(txt.join("")))
+          txt = []
+        }
+        var lds: [lexer.Diag] = []
+        var sub_toks = lexer.lex(flat.slice(st, end), 0, self.wm, mut lds)
+        for ld in lds {
+          let mlo = map_pos(offs, st, end, ld.lo)
+          let mhi = map_pos(offs, st, end, ld.hi)
+          self.ds.push(lexer.Diag { code: ld.code, lo: mlo, hi: mhi, msg: ld.msg })
+        }
+        for tidx in 0..sub_toks.len() {
+          sub_toks[tidx].lo = map_pos(offs, st, end, sub_toks[tidx].lo)
+          sub_toks[tidx].hi = map_pos(offs, st, end, sub_toks[tidx].hi)
+        }
+        let saved_toks = self.toks.clone()
+        let saved_i = self.i
+        let saved_depth = self.depth
+        self.toks = sub_toks
+        self.i = 0
+        self.depth += 1
+        let sub_e = self.expr() ?? -1
+        if sub_e >= 0 and not tok_is_eof(self.t()) {
+          self.unexpected("`}`") catch _e {}
+        }
+        self.toks = saved_toks
+        self.i = saved_i
+        self.depth = saved_depth
+        if sub_e >= 0 {
+          out.push(.Expr(sub_e))
+        }
+      } else {
+        let clen = words.utf8_len(flat, i)
+        txt.push(flat.slice(i, i + clen))
+        i += clen
+      }
+    }
+    if not txt.is_empty() {
+      out.push(.Text(txt.join("")))
+    }
+    return out
+  }
+}
+
+fn map_pos(offs: [i64], st: i64, end: i64, pos: i64) -> i64 {
+  if st == end { return offs[end] }
+  if pos == 0 { return offs[st] }
+  if st + pos < end { return offs[st + pos] }
+  return offs[end - 1] + 1
+}
+
+pub fn parse(src: str, base: i64, wm: words.WordMap, mut ds: [lexer.Diag]) -> ast.Ast {
+  var types: Map<str, bool> = Map.new()
+  var consts: Map<str, bool> = Map.new()
+  lexer.declare(src, wm, mut types, mut consts)
+  var toks = lexer.lex(src, base, wm, mut ds)
+  let eof_hi = base + src.byte_len()
+  var swallowed = false
+  for d in ds {
+    if d.code == "E0003" and d.hi == eof_hi {
+      swallowed = true
+      break
+    }
+  }
+  for idx in 0..toks.len() {
+    let tk = toks[idx].clone()
+    match tk.t {
+      .Name(n) => {
+        let typed = idx + 1 < toks.len() and tok_is(toks[idx + 1].t, ":")
+        if types.has(n) and not typed {
+          toks[idx].t = .Type(n)
+        } else if consts.has(n) {
+          toks[idx].t = .Const(n)
+        }
+      }
+      _ => {}
+    }
+  }
+  let lexed = ds.len()
+  var p = Parser {
+    toks: toks,
+    i: 0,
+    next_id: 0,
+    ds: ds.clone(),
+    depth: 0,
+    loops: 0,
+    tscope: [],
+    aliases: [],
+    alias_tys: [],
+    wm: wm.clone(),
+    ast: ast.new_ast()
+  }
+  p.module()
+  p.open_aliases()
+  for i in lexed..p.ds.len() {
+    ds.push(p.ds[i].clone())
+  }
+  if swallowed {
+    while ds.len() > lexed {
+      ds.pop()
+    }
+  }
+  return p.ast.clone()
+}
+
+test "parser basic" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let a = parse("fn main() {\n  let x = 1 + 2\n}\n", 0, wm, mut ds)
+  assert ds.is_empty()
+  assert ast.dump_ast(a) == "(module\n  (fn priv pn _ () main () () _ no (block (let x _ (bin + (int 1) (int 2)) _))))"
+}
+
+test "parser generics devanagari prescan and extern" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "extern \"C\" {\n  header \"math.h\"\n  fn sqrt(x: f64) -> f64\n}\nविकल्प आकार { बिंदु, रेखा(पूर्णांक) }\nफलन जांच(m: कोश<पाठ, [पूर्णांक]>, a: आकार) -> पूर्णांक {\n  लौटाओ अगर सही { १ } वरना { २ }\n}\n"
+  let a = parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let out = ast.dump_ast(a)
+  assert out.contains("(extern ((header \"math.h\")))")
+  assert out.contains("(map-ty (ty str) (list-ty (ty i64)))")
+  assert out.contains("(match (bool true)")
+}
+
+test "parser nested generics" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "फलन नकल(x: कोश<पाठ, कोश<पूर्णांक, [पाठ]>>) -> कोश<पाठ, कोश<पूर्णांक, [पाठ]>> {\n  लौटाओ x\n}\n"
+  let a = parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  assert ast.dump_ast(a) == "(module\n  (fn priv pn _ () नकल () ((param read x (map-ty (ty str) (map-ty (ty i64) (list-ty (ty str)))))) (map-ty (ty str) (map-ty (ty i64) (list-ty (ty str)))) no (block (return (name x)))))"
+}
+
+test "parser devanagari identifiers" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "फलन जोड़(पहला: पूर्णांक, दूसरा: पूर्णांक) -> पूर्णांक {\n  मान योग = पहला + दूसरा\n  लौटाओ योग\n}\n"
+  let a = parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  assert ast.dump_ast(a) == "(module\n  (fn priv pn _ () जोड़ () ((param read पहला (ty i64)) (param read दूसरा (ty i64))) (ty i64) no (block (let योग _ (bin + (name पहला) (name दूसरा)) _) (return (name योग)))))"
+}
+
+test "parser string escapes" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "fn main() {\n  let s = \"a\\\"b\\\\c\\nd\\te\"\n}\n"
+  let a = parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  assert ast.dump_ast(a) == "(module\n  (fn priv pn _ () main () () _ no (block (let s _ (str \"a\\\"b\\\\c\\nd\\te\") _))))"
+}
+
+test "parser nested expressions keep their shape" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let a = parse("fn main() {\n  let v = ((((1 + 2) * 3) - (4 / (5 % 6))) << 1)\n}\n", 0, wm, mut ds)
+  assert ds.is_empty()
+  assert ast.dump_ast(a) == "(module\n  (fn priv pn _ () main () () _ no (block (let v _ (bin << (bin - (bin * (bin + (int 1) (int 2)) (int 3)) (bin / (int 4) (bin % (int 5) (int 6)))) (int 1)) _))))"
+}
+
+test "parser refuses nesting past the limit" {
+  let wm = words.build_word_map()
+  var open: [str] = []
+  var close: [str] = []
+  for _i in 0..500 {
+    open.push("(")
+    close.push(")")
+  }
+  let src = "fn main() {\n  let v = ${open.join("")}1${close.join("")}\n}\n"
+  var ds: [lexer.Diag] = []
+  parse(src, 0, wm, mut ds)
+  assert has_diag_code(ds, "E0008")
+}
+
+test "parser match arms with guards and nested patterns" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "fn pick(s: Shape) -> i64 {\n  return match s {\n    .Dot => 0\n    .Line(n) if n > 1 => n\n    .Pair(.Line(a), _) => { a }\n    _ => -1\n  }\n}\n"
+  let a = parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  assert ast.dump_ast(a) == "(module\n  (fn priv pn _ () pick () ((param read s (ty Shape))) (ty i64) no (block (return (match (name s) ((arm ((pat-variant _ Dot ())) _ (int 0)) (arm ((pat-variant _ Line ((bind n)))) (bin > (name n) (int 1)) (name n)) (arm ((pat-variant _ Pair ((pat-variant _ Line ((bind a))) _))) _ (block (expr (name a)))) (arm (_) _ (neg (int 1)))))))))"
+}
+
+test "parser generic bounds" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let a = parse("fn top<T: Show + Ord, U: Eq>(a: T, b: U) -> T {\n  return a\n}\n", 0, wm, mut ds)
+  assert ds.is_empty()
+  assert ast.dump_ast(a) == "(module\n  (fn priv pn _ () top ((gen T (Show Ord)) (gen U (Eq))) ((param read a (ty T)) (param read b (ty U))) (ty T) no (block (return (name a)))))"
+}
+
+test "parser empty blocks" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let a = parse("struct Nothing {}\nfn main() {\n  if true {} else {}\n  while false {\n  }\n  {}\n}\n", 0, wm, mut ds)
+  assert ds.is_empty()
+  assert ast.dump_ast(a) == "(module\n  (struct priv Nothing () ())\n  (fn priv pn _ () main () () _ no (block (if (bool true) (block) (stmt-block (block))) (while (bool false) (block)) (expr (map)))))"
+}
+
+test "parser interpolation and multiline text" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "fn main() {\n  let a = \"x=\${f(1, \"}\")} \\\${no} \$5\"\n  let b = \"\"\"\n    रेखा \${संख्या + 1}\n    \"\"\"\n}\n"
+  let a = parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  assert ast.dump_ast(a) == "(module\n  (fn priv pn _ () main () () _ no (block (let a _ (str \"x=\" (interp (call (name f) ((arg read (int 1)) (arg read (str \"}\"))))) \" \${no} \$5\") _) (let b _ (str \"रेखा \" (interp (bin + (name संख्या) (int 1))) \"\\n\") _))))"
+}
+
+test "parser refuses f and r text and an open block" {
+  let wm = words.build_word_map()
+  var f_ds: [lexer.Diag] = []
+  parse("fn main() {\n  print(f\"a\")\n}\n", 0, wm, mut f_ds)
+  assert has_diag_code(f_ds, "E0010")
+  var r_ds: [lexer.Diag] = []
+  parse("fn main() {\n  print(r\"a\")\n}\n", 0, wm, mut r_ds)
+  assert has_diag_code(r_ds, "E0010")
+  var open_ds: [lexer.Diag] = []
+  parse("fn main() {\n  if true {\n", 0, wm, mut open_ds)
+  assert has_diag_code(open_ds, "E0009")
+}
+
+test "parser devanagari struct and field access" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "struct बिंदु२ { क्षैतिज: पूर्णांक }\nफलन दूरी_एक(बिंदु_क: बिंदु२) -> पूर्णांक {\n  लौटाओ बिंदु_क.क्षैतिज\n}\n"
+  let a = parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  assert ast.dump_ast(a) == "(module\n  (struct priv बिंदु2 () ((priv क्षैतिज (ty i64))))\n  (fn priv pn _ () दूरी_एक () ((param read बिंदु_क (ty बिंदु2))) (ty i64) no (block (return (field (name बिंदु_क) क्षैतिज)))))"
+}
+
+test "parser defer" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let a = parse("fn main() {\n  defer print(1)\n}\n", 0, wm, mut ds)
+  assert ds.is_empty()
+  assert ast.dump_ast(a).contains("(block (defer (call ")
+}

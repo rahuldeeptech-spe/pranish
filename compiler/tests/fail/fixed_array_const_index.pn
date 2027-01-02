@@ -1,0 +1,6 @@
+const IDX: i64 = 4
+
+fn main() {
+  let a = [0; 4]
+  print(a[IDX])
+}

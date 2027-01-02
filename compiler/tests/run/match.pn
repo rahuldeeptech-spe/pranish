@@ -1,0 +1,76 @@
+enum Expr {
+  Num(i64)
+  Add([Expr])
+  Neg([Expr])
+  Named(str, bool)
+}
+
+fn eval(e: Expr) -> i64 {
+  return match e {
+    .Num(n) => n
+    .Add(parts) => {
+      var sum = 0
+      for p in parts {
+        sum += eval(p)
+      }
+      return sum
+    }
+    .Neg(p) if p.len() == 1 => -eval(p[0])
+    .Neg(_) => 0
+    .Named("ten", _) => 10
+    .Named(_, true) => 1
+    .Named(_, false) => 0
+  }
+}
+
+fn size(n: i64) -> str {
+  return match n {
+    0 => "zero"
+    1 | 2 | 3 => "few"
+    x if x < 0 => "minus ${-x}"
+    _ => "many"
+  }
+}
+
+fn pick(o: i64?) -> i64 {
+  match o {
+    .Some(0) => return -1
+    .Some(n) => return n
+    .None => {}
+  }
+  return -2
+}
+
+fn nested() -> i64 {
+  var hits = 0
+  for i in 0..10 {
+    match i % 3 {
+      0 => continue
+      1 => { hits += 1 }
+      _ => if_big(i, mut hits)
+    }
+    if i == 7 {
+      break
+    }
+  }
+  return hits
+}
+
+fn if_big(i: i64, mut hits: i64) {
+  if i > 4 {
+    hits += 10
+  } else if i > 1 {
+    hits += 100
+  } else {
+    hits += 1000
+  }
+}
+
+fn main() {
+  let e = Expr.Add([.Num(4), .Neg([.Num(1)]), .Named("ten", false), .Named("a", true), .Neg([])])
+  print(eval(e), e)
+  for n in [0, 2, 9, -4] {
+    print(size(n))
+  }
+  print(pick(0), pick(5), pick(.None), nested())
+}

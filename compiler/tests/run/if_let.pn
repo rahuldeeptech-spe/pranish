@@ -1,0 +1,26 @@
+fn half(n: i64) -> i64? {
+  if n % 2 == 0 { return n / 2 }
+  return .None
+}
+
+fn main() {
+  var xs = [1, 2, 3]
+  if let v = xs.pop() { print("last ${v}") }
+  while let v = xs.pop() { print("${v}") }
+  if let v = xs.pop() { print("${v}") } else { print("empty") }
+  if let h = half(3) {
+    print("${h}")
+  } else if let h = half(8) {
+    print("half ${h}")
+  } else {
+    print("none")
+  }
+  var words = ["a", "stop", "b"]
+  var seen = 0
+  while let w = words.pop() {
+    if w == "b" { continue }
+    if w == "stop" { break }
+    seen += 1
+  }
+  print("${seen} ${words.len()}")
+}

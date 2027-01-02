@@ -1,0 +1,12 @@
+import std.db
+
+fn main() {
+  let conn = db.open(":memory:") catch _e {
+    return
+  }
+  scope {
+    spawn {
+      conn.close()
+    }
+  }
+}

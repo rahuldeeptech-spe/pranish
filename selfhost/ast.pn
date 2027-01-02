@@ -1,0 +1,1317 @@
+import std.math
+
+pub struct Ident {
+  pub name: str
+  pub lo: i64
+  pub hi: i64
+  pub id: i64
+}
+
+pub enum Mode {
+  Read
+  Mut
+  Take
+}
+
+pub enum TyKind {
+  Name(str)
+  List(i64)
+  Array(i64, bool, u64)
+  Map(i64, i64)
+  Opt(i64)
+  Of(str, [i64])
+  Tuple([i64])
+  Fn([i64], i64)
+}
+
+pub struct TyNode {
+  pub lo: i64
+  pub hi: i64
+  pub kind: TyKind
+}
+
+pub enum Part {
+  Text(str)
+  Expr(i64)
+}
+
+pub struct Arg {
+  pub mode: Mode
+  pub expr: i64
+}
+
+pub struct FieldLit {
+  pub name: Ident
+  pub expr: i64
+}
+
+pub struct MapPair {
+  pub key: i64
+  pub val: i64
+}
+
+pub struct LambdaParam {
+  pub name: Ident
+  pub ty: i64
+}
+
+pub enum ArmBody {
+  Expr(i64)
+  Block(i64)
+}
+
+pub struct Arm {
+  pub pats: [i64]
+  pub guard: i64
+  pub body: ArmBody
+  pub lo: i64
+  pub hi: i64
+}
+
+pub enum PatKind {
+  Any
+  Bind(Ident)
+  Int(bool, u64)
+  Range(bool, u64, bool, u64)
+  Str(str)
+  Bool(bool)
+  Then
+  Variant(Ident?, Ident, [i64])
+}
+
+pub struct Pat {
+  pub lo: i64
+  pub hi: i64
+  pub kind: PatKind
+}
+
+pub enum AsmKind {
+  In
+  Out
+  InOut
+  Clobber
+}
+
+pub struct AsmOp {
+  pub kind: AsmKind
+  pub reg: i64
+  pub expr: i64
+  pub lo: i64
+  pub hi: i64
+}
+
+pub enum ExprKind {
+  Int(u64)
+  Float(f64)
+  Str([Part])
+  Bool(bool)
+  Name(str)
+  List([i64])
+  Repeat(i64, i64)
+  MapOf([MapPair])
+  Sql([Part])
+  Html([Part])
+  Struct(Ident, [FieldLit])
+  Tuple([i64])
+  Variant(Ident?, Ident, [Arg], bool)
+  Static(Ident, Ident)
+  Call(i64, [Arg])
+  TyCall(i64, [i64], [Arg])
+  Asm(i64, [AsmOp])
+  Index(i64, i64)
+  Field(i64, Ident)
+  Try(i64)
+  Neg(i64)
+  BitNot(i64)
+  Not(i64)
+  Bin(str, i64, i64)
+  And(i64, i64)
+  Or(i64, i64)
+  Coalesce(i64, i64)
+  Range(i64, i64)
+  Cast(i64, str)
+  Match(i64, [Arm])
+  Lambda([LambdaParam], i64, ArmBody)
+  Comptime(ArmBody)
+  Spawn(i64)
+  With(i64, Ident, ArmBody)
+  Bad
+}
+
+pub struct Expr {
+  pub id: i64
+  pub lo: i64
+  pub hi: i64
+  pub kind: ExprKind
+}
+
+pub enum TargetKind {
+  One(Ident)
+  Tuple([i64])
+}
+
+pub struct Target {
+  pub lo: i64
+  pub hi: i64
+  pub kind: TargetKind
+}
+
+pub enum Handler {
+  None
+  Catch(Ident, i64)
+  Else(i64)
+}
+
+pub enum StmtKind {
+  Let(bool, i64, i64, i64, Handler)
+  Assign(i64, str, i64)
+  Expr(i64)
+  Return(i64)
+  Fail(i64)
+  Break
+  Continue
+  If(i64, i64, i64)
+  Block(i64)
+  While(i64, i64)
+  For(Ident, Ident?, i64, i64)
+  Assert(i64, i64)
+  Unsafe(i64)
+  Scope(i64)
+  Arena(Ident, i64)
+  Defer(i64)
+  Try(i64, Ident, i64)
+}
+
+pub struct Stmt {
+  pub lo: i64
+  pub hi: i64
+  pub kind: StmtKind
+}
+
+pub struct Block {
+  pub stmts: [i64]
+  pub lo: i64
+  pub hi: i64
+}
+
+pub struct Param {
+  pub mode: Mode
+  pub name: Ident
+  pub ty: i64
+}
+
+pub enum Fails {
+  No
+  Any(i64, i64)
+  Set([i64])
+}
+
+pub struct Generic {
+  pub name: Ident
+  pub bounds: [Ident]
+}
+
+pub enum AttrKind {
+  Packed
+  Bitfield
+  Align(u64)
+  Section(str)
+  Interrupt
+  NoMangle
+}
+
+pub struct Attr {
+  pub kind: AttrKind
+  pub lo: i64
+  pub hi: i64
+}
+
+pub struct Func {
+  pub name: Ident
+  pub owner: Ident?
+  pub owner_args: [Ident]
+  pub generics: [Generic]
+  pub params: [Param]
+  pub ret: i64
+  pub err_spec: Fails
+  pub needs: [str]?
+  pub body: i64
+  pub c: bool
+  pub is_const: bool
+  pub attrs: [Attr]
+}
+
+pub struct AssocBind {
+  pub name: Ident
+  pub ty: i64
+}
+
+pub struct FieldDef {
+  pub name: Ident
+  pub ty: i64
+}
+
+pub struct EnumVar {
+  pub name: Ident
+  pub tys: [i64]
+}
+
+pub struct ExternUse {
+  pub kind: str
+  pub text: str
+  pub lo: i64
+  pub hi: i64
+}
+
+pub enum Item {
+  Import(str, Ident?, i64, i64)
+  Const(Ident, i64, i64, [Attr])
+  Struct(Ident, [Generic], [FieldDef], [Attr])
+  Enum(Ident, [Generic], [EnumVar])
+  Interface(Ident, [Ident], [Func])
+  Impl(Ident, Ident, [Ident], [AssocBind])
+  Fn(Func)
+  Test(str, i64)
+  Extern([ExternUse])
+}
+
+pub struct Ast {
+  pub tys: [TyNode]
+  pub exprs: [Expr]
+  pub stmts: [Stmt]
+  pub blocks: [Block]
+  pub pats: [Pat]
+  pub targets: [Target]
+  pub items: [Item]
+  pub public: Map<i64, bool>
+}
+
+pub fn new_ast() -> Ast {
+  return Ast {
+    tys: [],
+    exprs: [],
+    stmts: [],
+    blocks: [],
+    pats: [],
+    targets: [],
+    items: [],
+    public: Map.new()
+  }
+}
+
+pub fn add_ty(mut a: Ast, lo: i64, hi: i64, take kind: TyKind) -> i64 {
+  a.tys.push(TyNode { lo: lo, hi: hi, kind: kind })
+  return a.tys.len() - 1
+}
+
+pub fn add_expr(mut a: Ast, id: i64, lo: i64, hi: i64, take kind: ExprKind) -> i64 {
+  a.exprs.push(Expr { id: id, lo: lo, hi: hi, kind: kind })
+  return a.exprs.len() - 1
+}
+
+pub fn add_stmt(mut a: Ast, lo: i64, hi: i64, take kind: StmtKind) -> i64 {
+  a.stmts.push(Stmt { lo: lo, hi: hi, kind: kind })
+  return a.stmts.len() - 1
+}
+
+pub fn add_block(mut a: Ast, take stmts: [i64], lo: i64, hi: i64) -> i64 {
+  a.blocks.push(Block { stmts: stmts, lo: lo, hi: hi })
+  return a.blocks.len() - 1
+}
+
+pub fn add_pat(mut a: Ast, lo: i64, hi: i64, take kind: PatKind) -> i64 {
+  a.pats.push(Pat { lo: lo, hi: hi, kind: kind })
+  return a.pats.len() - 1
+}
+
+pub fn add_target(mut a: Ast, lo: i64, hi: i64, take kind: TargetKind) -> i64 {
+  a.targets.push(Target { lo: lo, hi: hi, kind: kind })
+  return a.targets.len() - 1
+}
+
+fn push_quote(s: str, mut out: [str]) {
+  out.push("\"")
+  var start = 0
+  let n = s.byte_len()
+  for i in 0..n {
+    let b = s.byte_at(i)
+    var esc = ""
+    if b == 92 {
+      esc = "\\\\"
+    } else if b == 34 {
+      esc = "\\\""
+    } else if b == 10 {
+      esc = "\\n"
+    } else if b == 13 {
+      esc = "\\r"
+    } else if b == 9 {
+      esc = "\\t"
+    } else if b == 0 {
+      esc = "\\0"
+    }
+    if not esc.is_empty() {
+      if i > start {
+        out.push(s.slice(start, i))
+      }
+      out.push(esc)
+      start = i + 1
+    }
+  }
+  if start < n {
+    out.push(s.slice(start, n))
+  }
+  out.push("\"")
+}
+
+pub fn norm_float(v: f64) -> str {
+  if math.is_nan(v) { return "nan" }
+  if not math.is_finite(v) {
+    if v < 0.0 { return "-inf" }
+    return "inf"
+  }
+  let s = "${v}"
+  let e_pos = s.find("e") ?? s.find("E") ?? -1
+  if e_pos < 0 { return s }
+  let mant = s.slice(0, e_pos)
+  var exp = s.slice(e_pos + 1, s.byte_len())
+  var neg = false
+  if exp.starts_with("-") {
+    neg = true
+    exp = exp.slice(1, exp.byte_len())
+  } else if exp.starts_with("+") {
+    exp = exp.slice(1, exp.byte_len())
+  }
+  while exp.byte_len() > 1 and exp.starts_with("0") {
+    exp = exp.slice(1, exp.byte_len())
+  }
+  if not neg and exp == "15" {
+    var sign = ""
+    var body = mant
+    if body.starts_with("-") {
+      sign = "-"
+      body = body.slice(1, body.byte_len())
+    }
+    let dot = body.find(".") ?? -1
+    var int_p = body
+    var frac_p = ""
+    if dot >= 0 {
+      int_p = body.slice(0, dot)
+      frac_p = body.slice(dot + 1, body.byte_len())
+    }
+    while frac_p.byte_len() < 15 {
+      frac_p = "${frac_p}0"
+    }
+    return "${sign}${int_p}${frac_p}.0"
+  }
+  if neg {
+    return "${mant}e-${exp}"
+  }
+  return "${mant}e${exp}"
+}
+
+fn mode_str(m: Mode) -> str {
+  match m {
+    .Read => return "read"
+    .Mut => return "mut"
+    .Take => return "take"
+  }
+}
+
+fn dump_generics(gs: [Generic], mut out: [str]) {
+  out.push("(")
+  for i in 0..gs.len() {
+    if i > 0 { out.push(" ") }
+    out.push("(gen ")
+    out.push(gs[i].name.name)
+    out.push(" (")
+    for j in 0..gs[i].bounds.len() {
+      if j > 0 { out.push(" ") }
+      out.push(gs[i].bounds[j].name)
+    }
+    out.push("))")
+  }
+  out.push(")")
+}
+
+fn dump_ty(a: Ast, id: i64, mut out: [str]) {
+  match a.tys[id].kind {
+    .Name(s) => {
+      out.push("(ty ")
+      out.push(s)
+      out.push(")")
+    }
+    .List(sub) => {
+      out.push("(list-ty ")
+      dump_ty(a, sub, mut out)
+      out.push(")")
+    }
+    .Array(sub, neg, n) => {
+      out.push("(arr-ty ")
+      dump_ty(a, sub, mut out)
+      out.push(" ")
+      if neg and n > 0 {
+        out.push("-${n}")
+      } else {
+        out.push("${n}")
+      }
+      out.push(")")
+    }
+    .Map(k, v) => {
+      out.push("(map-ty ")
+      dump_ty(a, k, mut out)
+      out.push(" ")
+      dump_ty(a, v, mut out)
+      out.push(")")
+    }
+    .Opt(sub) => {
+      out.push("(opt-ty ")
+      dump_ty(a, sub, mut out)
+      out.push(")")
+    }
+    .Of(n, args) => {
+      out.push("(of-ty ")
+      out.push(n)
+      for arg in args {
+        out.push(" ")
+        dump_ty(a, arg, mut out)
+      }
+      out.push(")")
+    }
+    .Tuple(ts) => {
+      out.push("(tuple-ty")
+      for t in ts {
+        out.push(" ")
+        dump_ty(a, t, mut out)
+      }
+      out.push(")")
+    }
+    .Fn(ps, r) => {
+      out.push("(fn-ty (")
+      for i in 0..ps.len() {
+        if i > 0 { out.push(" ") }
+        dump_ty(a, ps[i], mut out)
+      }
+      out.push(") ")
+      if r >= 0 {
+        dump_ty(a, r, mut out)
+      } else {
+        out.push("_")
+      }
+      out.push(")")
+    }
+  }
+}
+
+fn dump_fails(a: Ast, f: Fails, mut out: [str]) {
+  match f {
+    .No => out.push("no")
+    .Any(_, _) => out.push("any")
+    .Set(ts) => {
+      out.push("(set")
+      for t in ts {
+        out.push(" ")
+        dump_ty(a, t, mut out)
+      }
+      out.push(")")
+    }
+  }
+}
+
+fn dump_attrs(attrs: [Attr], mut out: [str]) {
+  for a in attrs {
+    out.push("(attr ")
+    match a.kind {
+      .Packed => out.push("packed")
+      .Bitfield => out.push("bitfield")
+      .Align(n) => out.push("align ${n}")
+      .Section(s) => {
+        out.push("section ")
+        push_quote(s, mut out)
+      }
+      .Interrupt => out.push("interrupt")
+      .NoMangle => out.push("no_mangle")
+    }
+    out.push(") ")
+  }
+}
+
+fn dump_func(a: Ast, f: Func, mut out: [str]) {
+  dump_attrs(f.attrs.clone(), mut out)
+  out.push("(fn ")
+  out.push(if a.public.has(f.name.id) { "pub" } else { "priv" })
+  out.push(" ")
+  out.push(if f.c { "c" } else if f.is_const { "const" } else { "pn" })
+  out.push(" ")
+  let owner = f.owner.clone()
+  if owner != .None {
+    let o = owner ?? Ident { name: "_", lo: 0, hi: 0, id: 0 }
+    out.push(o.name)
+  } else {
+    out.push("_")
+  }
+  out.push(" (")
+  for i in 0..f.owner_args.len() {
+    if i > 0 { out.push(" ") }
+    out.push(f.owner_args[i].name)
+  }
+  out.push(") ")
+  out.push(f.name.name)
+  out.push(" ")
+  dump_generics(f.generics, mut out)
+  out.push(" (")
+  for i in 0..f.params.len() {
+    if i > 0 { out.push(" ") }
+    let p = f.params[i].clone()
+    out.push("(param ")
+    out.push(mode_str(p.mode))
+    out.push(" ")
+    out.push(p.name.name)
+    out.push(" ")
+    if p.ty >= 0 {
+      dump_ty(a, p.ty, mut out)
+    } else {
+      out.push("_")
+    }
+    out.push(")")
+  }
+  out.push(") ")
+  if f.ret >= 0 {
+    dump_ty(a, f.ret, mut out)
+  } else {
+    out.push("_")
+  }
+  out.push(" ")
+  dump_fails(a, f.err_spec, mut out)
+  let needs_opt = f.needs.clone()
+  if needs_opt != .None {
+    let caps = needs_opt ?? []
+    out.push(" (needs")
+    for c in caps {
+      out.push(" ")
+      out.push(c)
+    }
+    out.push(")")
+  }
+  out.push(" ")
+  dump_block(a, f.body, mut out)
+  out.push(")")
+}
+
+fn dump_block(a: Ast, id: i64, mut out: [str]) {
+  out.push("(block")
+  for s in a.blocks[id].stmts {
+    out.push(" ")
+    dump_stmt(a, s, mut out)
+  }
+  out.push(")")
+}
+
+fn dump_target(a: Ast, id: i64, mut out: [str]) {
+  match a.targets[id].kind {
+    .One(ident) => out.push(ident.name)
+    .Tuple(ts) => {
+      out.push("(tuple-pat")
+      for t in ts {
+        out.push(" ")
+        dump_target(a, t, mut out)
+      }
+      out.push(")")
+    }
+  }
+}
+
+fn dump_handler(a: Ast, h: Handler, mut out: [str]) {
+  match h {
+    .None => out.push("_")
+    .Catch(ident, b) => {
+      out.push("(catch ")
+      out.push(ident.name)
+      out.push(" ")
+      dump_block(a, b, mut out)
+      out.push(")")
+    }
+    .Else(b) => {
+      out.push("(else ")
+      dump_block(a, b, mut out)
+      out.push(")")
+    }
+  }
+}
+
+fn dump_stmt(a: Ast, id: i64, mut out: [str]) {
+  match a.stmts[id].kind {
+    .Let(mutable, target, ty, value, handler) => {
+      out.push(if mutable { "(var " } else { "(let " })
+      dump_target(a, target, mut out)
+      out.push(" ")
+      if ty >= 0 {
+        dump_ty(a, ty, mut out)
+      } else {
+        out.push("_")
+      }
+      out.push(" ")
+      dump_expr(a, value, mut out)
+      out.push(" ")
+      dump_handler(a, handler.clone(), mut out)
+      out.push(")")
+    }
+    .Assign(l, op, r) => {
+      out.push("(assign ")
+      out.push(op)
+      out.push(" ")
+      dump_expr(a, l, mut out)
+      out.push(" ")
+      dump_expr(a, r, mut out)
+      out.push(")")
+    }
+    .Expr(e) => {
+      out.push("(expr ")
+      dump_expr(a, e, mut out)
+      out.push(")")
+    }
+    .Return(e) => {
+      out.push("(return ")
+      if e >= 0 {
+        dump_expr(a, e, mut out)
+      } else {
+        out.push("_")
+      }
+      out.push(")")
+    }
+    .Fail(e) => {
+      out.push("(fail ")
+      dump_expr(a, e, mut out)
+      out.push(")")
+    }
+    .Break => out.push("(break)")
+    .Continue => out.push("(continue)")
+    .If(c, t, e) => {
+      out.push("(if ")
+      dump_expr(a, c, mut out)
+      out.push(" ")
+      dump_block(a, t, mut out)
+      out.push(" ")
+      if e >= 0 {
+        dump_stmt(a, e, mut out)
+      } else {
+        out.push("_")
+      }
+      out.push(")")
+    }
+    .Block(b) => {
+      out.push("(stmt-block ")
+      dump_block(a, b, mut out)
+      out.push(")")
+    }
+    .While(c, b) => {
+      out.push("(while ")
+      dump_expr(a, c, mut out)
+      out.push(" ")
+      dump_block(a, b, mut out)
+      out.push(")")
+    }
+    .For(v, k, it, b) => {
+      out.push("(for ")
+      out.push(v.name)
+      out.push(" ")
+      if k != .None {
+        let kid = k.clone() ?? Ident { name: "_", lo: 0, hi: 0, id: 0 }
+        out.push(kid.name)
+      } else {
+        out.push("_")
+      }
+      out.push(" ")
+      dump_expr(a, it, mut out)
+      out.push(" ")
+      dump_block(a, b, mut out)
+      out.push(")")
+    }
+    .Assert(e, p) => {
+      out.push("(assert ")
+      dump_expr(a, e, mut out)
+      out.push(" ")
+      if p >= 0 {
+        dump_pat(a, p, mut out)
+      } else {
+        out.push("_")
+      }
+      out.push(")")
+    }
+    .Unsafe(b) => {
+      out.push("(unsafe ")
+      dump_block(a, b, mut out)
+      out.push(")")
+    }
+    .Scope(b) => {
+      out.push("(scope ")
+      dump_block(a, b, mut out)
+      out.push(")")
+    }
+    .Arena(n, b) => {
+      out.push("(arena ")
+      out.push(n.name)
+      out.push(" ")
+      dump_block(a, b, mut out)
+      out.push(")")
+    }
+    .Defer(e) => {
+      out.push("(defer ")
+      dump_expr(a, e, mut out)
+      out.push(")")
+    }
+    .Try(e, v, b) => {
+      out.push("(try ")
+      dump_expr(a, e, mut out)
+      out.push(" ")
+      out.push(v.name)
+      out.push(" ")
+      dump_block(a, b, mut out)
+      out.push(")")
+    }
+  }
+}
+
+fn dump_parts(a: Ast, parts: [Part], mut out: [str]) {
+  for p in parts {
+    out.push(" ")
+    match p {
+      .Text(s) => push_quote(s, mut out)
+      .Expr(e) => {
+        out.push("(interp ")
+        dump_expr(a, e, mut out)
+        out.push(")")
+      }
+    }
+  }
+}
+
+fn dump_args(a: Ast, args: [Arg], mut out: [str]) {
+  out.push("(")
+  for i in 0..args.len() {
+    if i > 0 { out.push(" ") }
+    out.push("(arg ")
+    out.push(mode_str(args[i].mode))
+    out.push(" ")
+    dump_expr(a, args[i].expr, mut out)
+    out.push(")")
+  }
+  out.push(")")
+}
+
+fn dump_arm_body(a: Ast, b: ArmBody, mut out: [str]) {
+  match b {
+    .Expr(e) => dump_expr(a, e, mut out)
+    .Block(bl) => dump_block(a, bl, mut out)
+  }
+}
+
+fn dump_pat(a: Ast, id: i64, mut out: [str]) {
+  match a.pats[id].kind {
+    .Any => out.push("_")
+    .Bind(ident) => {
+      out.push("(bind ")
+      out.push(ident.name)
+      out.push(")")
+    }
+    .Int(neg, n) => {
+      out.push("(pat-int ")
+      if neg and n > 0 {
+        out.push("-${n}")
+      } else {
+        out.push("${n}")
+      }
+      out.push(")")
+    }
+    .Range(an, a, zn, z) => {
+      let from = if an and a > 0 { "-${a}" } else { "${a}" }
+      let to = if zn and z > 0 { "-${z}" } else { "${z}" }
+      out.push("(pat-range ${from} ${to})")
+    }
+    .Str(s) => {
+      out.push("(pat-str ")
+      push_quote(s, mut out)
+      out.push(")")
+    }
+    .Bool(b) => out.push(if b { "(pat-bool true)" } else { "(pat-bool false)" })
+    .Then => out.push("(then)")
+    .Variant(en, v, ps) => {
+      out.push("(pat-variant ")
+      if en != .None {
+        let e = en.clone() ?? Ident { name: "_", lo: 0, hi: 0, id: 0 }
+        out.push(e.name)
+      } else {
+        out.push("_")
+      }
+      out.push(" ")
+      out.push(v.name)
+      out.push(" (")
+      for i in 0..ps.len() {
+        if i > 0 { out.push(" ") }
+        dump_pat(a, ps[i], mut out)
+      }
+      out.push("))")
+    }
+  }
+}
+
+fn dump_expr(a: Ast, id: i64, mut out: [str]) {
+  match a.exprs[id].kind {
+    .Int(n) => out.push("(int ${n})")
+    .Float(f) => {
+      out.push("(float ")
+      out.push(norm_float(f))
+      out.push(")")
+    }
+    .Str(ps) => {
+      out.push("(str")
+      dump_parts(a, ps.clone(), mut out)
+      out.push(")")
+    }
+    .Sql(ps) => {
+      out.push("(sql")
+      dump_parts(a, ps.clone(), mut out)
+      out.push(")")
+    }
+    .Html(ps) => {
+      out.push("(html")
+      dump_parts(a, ps.clone(), mut out)
+      out.push(")")
+    }
+    .Bool(b) => out.push(if b { "(bool true)" } else { "(bool false)" })
+    .Name(s) => {
+      out.push("(name ")
+      out.push(s)
+      out.push(")")
+    }
+    .List(es) => {
+      out.push("(list")
+      for x in es {
+        out.push(" ")
+        dump_expr(a, x, mut out)
+      }
+      out.push(")")
+    }
+    .Repeat(x, c) => {
+      out.push("(repeat ")
+      dump_expr(a, x, mut out)
+      out.push(" ")
+      dump_expr(a, c, mut out)
+      out.push(")")
+    }
+    .MapOf(pairs) => {
+      out.push("(map")
+      for pair in pairs {
+        out.push(" (")
+        dump_expr(a, pair.key, mut out)
+        out.push(" ")
+        dump_expr(a, pair.val, mut out)
+        out.push(")")
+      }
+      out.push(")")
+    }
+    .Struct(n, fs) => {
+      out.push("(struct-lit ")
+      out.push(n.name)
+      out.push(" (")
+      for i in 0..fs.len() {
+        if i > 0 { out.push(" ") }
+        out.push("(")
+        out.push(fs[i].name.name)
+        out.push(" ")
+        dump_expr(a, fs[i].expr, mut out)
+        out.push(")")
+      }
+      out.push("))")
+    }
+    .Tuple(es) => {
+      out.push("(tuple")
+      for x in es {
+        out.push(" ")
+        dump_expr(a, x, mut out)
+      }
+      out.push(")")
+    }
+    .Variant(en, v, args, has_args) => {
+      out.push("(variant ")
+      if en != .None {
+        let e = en.clone() ?? Ident { name: "_", lo: 0, hi: 0, id: 0 }
+        out.push(e.name)
+      } else {
+        out.push("_")
+      }
+      out.push(" ")
+      out.push(v.name)
+      out.push(" ")
+      if has_args {
+        dump_args(a, args.clone(), mut out)
+      } else {
+        out.push("_")
+      }
+      out.push(")")
+    }
+    .Static(t, m) => {
+      out.push("(static ")
+      out.push(t.name)
+      out.push(" ")
+      out.push(m.name)
+      out.push(")")
+    }
+    .Call(f, args) => {
+      out.push("(call ")
+      dump_expr(a, f, mut out)
+      out.push(" ")
+      dump_args(a, args.clone(), mut out)
+      out.push(")")
+    }
+    .TyCall(f, targs, args) => {
+      out.push("(ty-call ")
+      dump_expr(a, f, mut out)
+      out.push(" (")
+      for i in 0..targs.len() {
+        if i > 0 { out.push(" ") }
+        dump_ty(a, targs[i], mut out)
+      }
+      out.push(") ")
+      dump_args(a, args.clone(), mut out)
+      out.push(")")
+    }
+    .Asm(tmpl, ops) => {
+      out.push("(asm ")
+      dump_expr(a, tmpl, mut out)
+      out.push(" (")
+      for i in 0..ops.len() {
+        if i > 0 { out.push(" ") }
+        let op = ops[i].clone()
+        out.push("(")
+        match op.kind {
+          .In => out.push("in")
+          .Out => out.push("out")
+          .InOut => out.push("inout")
+          .Clobber => out.push("clobber")
+        }
+        out.push(" ")
+        dump_expr(a, op.reg, mut out)
+        if op.expr >= 0 {
+          out.push(" ")
+          dump_expr(a, op.expr, mut out)
+        }
+        out.push(")")
+      }
+      out.push("))")
+    }
+    .Index(x, idx) => {
+      out.push("(index ")
+      dump_expr(a, x, mut out)
+      out.push(" ")
+      dump_expr(a, idx, mut out)
+      out.push(")")
+    }
+    .Field(x, f) => {
+      out.push("(field ")
+      dump_expr(a, x, mut out)
+      out.push(" ")
+      out.push(f.name)
+      out.push(")")
+    }
+    .Try(x) => {
+      out.push("(try-op ")
+      dump_expr(a, x, mut out)
+      out.push(")")
+    }
+    .Neg(x) => {
+      out.push("(neg ")
+      dump_expr(a, x, mut out)
+      out.push(")")
+    }
+    .BitNot(x) => {
+      out.push("(bitnot ")
+      dump_expr(a, x, mut out)
+      out.push(")")
+    }
+    .Not(x) => {
+      out.push("(not ")
+      dump_expr(a, x, mut out)
+      out.push(")")
+    }
+    .Bin(op, x, y) => {
+      out.push("(bin ")
+      out.push(op)
+      out.push(" ")
+      dump_expr(a, x, mut out)
+      out.push(" ")
+      dump_expr(a, y, mut out)
+      out.push(")")
+    }
+    .And(x, y) => {
+      out.push("(and ")
+      dump_expr(a, x, mut out)
+      out.push(" ")
+      dump_expr(a, y, mut out)
+      out.push(")")
+    }
+    .Or(x, y) => {
+      out.push("(or ")
+      dump_expr(a, x, mut out)
+      out.push(" ")
+      dump_expr(a, y, mut out)
+      out.push(")")
+    }
+    .Coalesce(x, y) => {
+      out.push("(coalesce ")
+      dump_expr(a, x, mut out)
+      out.push(" ")
+      dump_expr(a, y, mut out)
+      out.push(")")
+    }
+    .Range(x, y) => {
+      out.push("(range ")
+      dump_expr(a, x, mut out)
+      out.push(" ")
+      dump_expr(a, y, mut out)
+      out.push(")")
+    }
+    .Cast(x, t) => {
+      out.push("(cast ")
+      dump_expr(a, x, mut out)
+      out.push(" ")
+      out.push(t)
+      out.push(")")
+    }
+    .Match(e, arms) => {
+      out.push("(match ")
+      dump_expr(a, e, mut out)
+      out.push(" (")
+      for i in 0..arms.len() {
+        if i > 0 { out.push(" ") }
+        let arm = arms[i].clone()
+        out.push("(arm (")
+        for j in 0..arm.pats.len() {
+          if j > 0 { out.push(" ") }
+          dump_pat(a, arm.pats[j], mut out)
+        }
+        out.push(") ")
+        if arm.guard >= 0 {
+          dump_expr(a, arm.guard, mut out)
+        } else {
+          out.push("_")
+        }
+        out.push(" ")
+        dump_arm_body(a, arm.body.clone(), mut out)
+        out.push(")")
+      }
+      out.push("))")
+    }
+    .Lambda(ps, r, body) => {
+      out.push("(lambda (")
+      for i in 0..ps.len() {
+        if i > 0 { out.push(" ") }
+        out.push("(")
+        out.push(ps[i].name.name)
+        out.push(" ")
+        if ps[i].ty >= 0 {
+          dump_ty(a, ps[i].ty, mut out)
+        } else {
+          out.push("_")
+        }
+        out.push(")")
+      }
+      out.push(") ")
+      if r >= 0 {
+        dump_ty(a, r, mut out)
+      } else {
+        out.push("_")
+      }
+      out.push(" ")
+      dump_arm_body(a, body.clone(), mut out)
+      out.push(")")
+    }
+    .Comptime(body) => {
+      out.push("(comptime ")
+      dump_arm_body(a, body.clone(), mut out)
+      out.push(")")
+    }
+    .Spawn(x) => {
+      out.push("(spawn ")
+      dump_expr(a, x, mut out)
+      out.push(")")
+    }
+    .With(x, v, body) => {
+      out.push("(with ")
+      dump_expr(a, x, mut out)
+      out.push(" ")
+      out.push(v.name)
+      out.push(" ")
+      dump_arm_body(a, body.clone(), mut out)
+      out.push(")")
+    }
+    .Bad => out.push("(bad)")
+  }
+}
+
+fn dump_item(a: Ast, item: Item, mut out: [str]) {
+  match item {
+    .Import(path, alias, _, _) => {
+      out.push("(import ")
+      push_quote(path, mut out)
+      out.push(" ")
+      if alias != .None {
+        let al = alias.clone() ?? Ident { name: "_", lo: 0, hi: 0, id: 0 }
+        out.push(al.name)
+      } else {
+        out.push("_")
+      }
+      out.push(")")
+    }
+    .Const(n, ty, e, attrs) => {
+      dump_attrs(attrs.clone(), mut out)
+      out.push("(const ")
+      out.push(if a.public.has(n.id) { "pub " } else { "priv " })
+      out.push(n.name)
+      out.push(" ")
+      dump_ty(a, ty, mut out)
+      out.push(" ")
+      dump_expr(a, e, mut out)
+      out.push(")")
+    }
+    .Struct(n, gs, fs, attrs) => {
+      dump_attrs(attrs.clone(), mut out)
+      out.push("(struct ")
+      out.push(if a.public.has(n.id) { "pub " } else { "priv " })
+      out.push(n.name)
+      out.push(" ")
+      dump_generics(gs.clone(), mut out)
+      out.push(" (")
+      for i in 0..fs.len() {
+        if i > 0 { out.push(" ") }
+        out.push("(")
+        out.push(if a.public.has(fs[i].name.id) { "pub " } else { "priv " })
+        out.push(fs[i].name.name)
+        out.push(" ")
+        dump_ty(a, fs[i].ty, mut out)
+        out.push(")")
+      }
+      out.push("))")
+    }
+    .Enum(n, gs, vs) => {
+      out.push("(enum ")
+      out.push(if a.public.has(n.id) { "pub " } else { "priv " })
+      out.push(n.name)
+      out.push(" ")
+      dump_generics(gs.clone(), mut out)
+      out.push(" (")
+      for i in 0..vs.len() {
+        if i > 0 { out.push(" ") }
+        out.push("(")
+        out.push(vs[i].name.name)
+        for t in vs[i].tys {
+          out.push(" ")
+          dump_ty(a, t, mut out)
+        }
+        out.push(")")
+      }
+      out.push("))")
+    }
+    .Interface(n, assocs, fns) => {
+      out.push("(interface ")
+      out.push(if a.public.has(n.id) { "pub " } else { "priv " })
+      out.push(n.name)
+      if not assocs.is_empty() {
+        out.push(" (")
+        for i in 0..assocs.len() {
+          if i > 0 { out.push(" ") }
+          out.push("(type ")
+          out.push(assocs[i].name)
+          out.push(")")
+        }
+        out.push(")")
+      }
+      out.push(" (")
+      for i in 0..fns.len() {
+        if i > 0 { out.push(" ") }
+        dump_func(a, fns[i].clone(), mut out)
+      }
+      out.push("))")
+    }
+    .Impl(ty, iface, args, assocs) => {
+      out.push("(impl ")
+      out.push(ty.name)
+      out.push(" ")
+      out.push(iface.name)
+      out.push(" (")
+      for i in 0..args.len() {
+        if i > 0 { out.push(" ") }
+        out.push(args[i].name)
+      }
+      out.push(")")
+      if not assocs.is_empty() {
+        out.push(" (")
+        for i in 0..assocs.len() {
+          if i > 0 { out.push(" ") }
+          out.push("(type ")
+          out.push(assocs[i].name.name)
+          out.push(" ")
+          dump_ty(a, assocs[i].ty, mut out)
+          out.push(")")
+        }
+        out.push(")")
+      }
+      out.push(")")
+    }
+    .Fn(f) => dump_func(a, f.clone(), mut out)
+    .Test(name, b) => {
+      out.push("(test ")
+      push_quote(name, mut out)
+      out.push(" ")
+      dump_block(a, b, mut out)
+      out.push(")")
+    }
+    .Extern(uses) => {
+      out.push("(extern (")
+      for i in 0..uses.len() {
+        if i > 0 { out.push(" ") }
+        out.push("(")
+        out.push(uses[i].kind)
+        out.push(" ")
+        push_quote(uses[i].text, mut out)
+        out.push(")")
+      }
+      out.push("))")
+    }
+  }
+}
+
+pub fn dump_ast(a: Ast) -> str {
+  var out: [str] = ["(module"]
+  for item in a.items {
+    out.push("\n  ")
+    dump_item(a, item, mut out)
+  }
+  out.push(")")
+  return out.join("")
+}
+
+test "ast dump basic" {
+  var a = new_ast()
+  let e = add_expr(mut a, 0, 0, 1, .Int(42))
+  let s = add_stmt(mut a, 0, 1, .Return(e))
+  let b = add_block(mut a, take [s], 0, 1)
+  let id = Ident { name: "main", lo: 0, hi: 4, id: 1 }
+  a.items.push(.Fn(Func {
+    name: id,
+    owner: .None,
+    owner_args: [],
+    generics: [],
+    params: [],
+    ret: -1,
+    err_spec: .No,
+    needs: .None,
+    body: b,
+    c: false,
+    is_const: false,
+    attrs: []
+  }))
+  assert dump_ast(a) == "(module\n  (fn priv pn _ () main () () _ no (block (return (int 42)))))"
+  assert norm_float(1000000000000000.0) == "1000000000000000.0"
+  assert norm_float(0.000000001) == "1e-9"
+  assert norm_float(10000000000000000.0) == "1e16"
+}

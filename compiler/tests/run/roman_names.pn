@@ -1,0 +1,8 @@
+fn main() {
+  let har = 2
+  let ya = 3
+  let maan = 4
+  let sahi = 5
+  let aur = har + ya + maan + sahi
+  print("total ${aur}")
+}

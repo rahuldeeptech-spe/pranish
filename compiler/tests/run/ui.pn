@@ -1,0 +1,54 @@
+import std.ui
+
+fn page() -> ui.Screen {
+  var screen = ui.Screen.new("<Title &>")
+  screen.text("<script>alert(1)</script>")
+  screen.input("name", "Name", "<Asha>")
+  screen.number("age", "Age", "12")
+  screen.choice("kind", "Kind", ["One", "<Two>"], "One")
+  screen.table(["Name"], [["<Ravi>"]])
+  screen.picture("<svg>")
+  screen.button("save", "Save")
+  return screen
+}
+
+fn valid(host: str, token: str) -> bool {
+  var form: Map<str, str> = Map.new()
+  form["_ui_secret"] = token
+  return ui.accepts(host, "127.0.0.1:43123", form, "secret")
+}
+
+fn main() {
+  let html = page().html("secret&")
+  print(html.contains("<title>&lt;Title &amp;&gt;</title>"))
+  print(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"), html.contains("<script>"))
+  print(html.contains("name=\"f:name\""), html.contains("value=\"&lt;Asha&gt;\""))
+  print(html.contains("&lt;Ravi&gt;"), html.contains("&lt;svg&gt;"))
+  print(html.contains("name=\"_ui_secret\" value=\"secret&amp;\""), html.contains("name=\"_ui_button\""))
+  print(valid("127.0.0.1:43123", "secret"), valid("127.0.0.1:43124", "secret"))
+  print(valid("127.0.0.1:43123", "wrong"))
+}
+
+test "renders escaped controls" {
+  let html = page().html("secret&")
+  assert html.contains("<title>&lt;Title &amp;&gt;</title>")
+  assert html.contains("&lt;script&gt;alert(1)&lt;/script&gt;")
+  assert not html.contains("<script>")
+  assert html.split("<script").len() == 2
+  assert html.contains("type=\"text\"")
+  assert html.contains("type=\"number\"")
+  assert html.contains("<option value=\"&lt;Two&gt;\">&lt;Two&gt;</option>")
+  assert html.contains("value=\"save\">Save</button>")
+  assert html.contains("&lt;Ravi&gt;")
+  assert html.contains("&lt;svg&gt;")
+}
+
+test "accepts only the window host and secret" {
+  var form: Map<str, str> = Map.new()
+  form["_ui_secret"] = "secret"
+  assert ui.accepts("127.0.0.1:43123", "127.0.0.1:43123", form, "secret")
+  assert not ui.accepts("127.0.0.1:43124", "127.0.0.1:43123", form, "secret")
+  assert not ui.accepts("127.0.0.1:43123", "127.0.0.1:43123", form, "other")
+  form.remove("_ui_secret")
+  assert not ui.accepts("127.0.0.1:43123", "127.0.0.1:43123", form, "secret")
+}

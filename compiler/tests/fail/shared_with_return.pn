@@ -1,0 +1,7 @@
+fn main() {
+  let s = Shared.new(1)
+  s.with(fn(mut v) => {
+    v += 1
+    return
+  })
+}

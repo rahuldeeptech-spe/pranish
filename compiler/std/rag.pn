@@ -1,0 +1,458 @@
+import std.math
+import std.simd
+import std.sys
+
+pub struct DocEntry {
+  pub id: str
+  pub text: str
+  pub vec: [f64]
+}
+
+pub struct SearchHit {
+  pub id: str
+  pub text: str
+  pub score: f64
+}
+
+pub struct VectorIndex {
+  pub dim: i64
+  pub entries: [DocEntry]
+}
+
+pub fn l2_norm(v: [f64]) -> f64 {
+  if v.is_empty() { return 0.0 }
+  let sq = simd.dot_f64(v, v)
+  if sq <= 0.0 or not math.is_finite(sq) { return 0.0 }
+  return math.sqrt(sq)
+}
+
+pub fn normalize(v: [f64]) -> [f64] {
+  let n = l2_norm(v)
+  var out: [f64] = []
+  if n <= 0.0 {
+    for _x in v { out.push(0.0) }
+    return out
+  }
+  for x in v {
+    out.push(x / n)
+  }
+  return out
+}
+
+pub fn cosine_similarity(a: [f64], b: [f64]) -> f64 {
+  if a.is_empty() or a.len() != b.len() { return 0.0 }
+  let na = l2_norm(a)
+  let nb = l2_norm(b)
+  if na <= 0.0 or nb <= 0.0 { return 0.0 }
+  return simd.dot_f64(a, b) / (na * nb)
+}
+
+fn fnv1a_str(s: str, seed: u64) -> u64 {
+  var h: u64 = seed
+  let prime: u64 = 0x100000001B3
+  let n = s.byte_len()
+  for i in 0..n {
+    h = h ^ (s.byte_at(i) as u64)
+    h = h *% prime
+  }
+  return h
+}
+
+fn is_sep(c: str) -> bool {
+  if c == "।" or c == "॥" { return true }
+  if c.byte_len() != 1 { return false }
+  let b = c.byte_at(0)
+  if b <= 32 { return true }
+  if b >= 33 and b <= 47 { return true }
+  if b >= 58 and b <= 64 { return true }
+  if b >= 91 and b <= 96 { return true }
+  if b >= 123 and b <= 126 { return true }
+  return false
+}
+
+fn tokenize_words(text: str) -> [str] {
+  var tokens: [str] = []
+  var cur = ""
+  for c in text.lower().chars() {
+    if is_sep(c) {
+      if not cur.is_empty() {
+        tokens.push(cur)
+        cur = ""
+      }
+    } else {
+      cur = "${cur}${c}"
+    }
+  }
+  if not cur.is_empty() {
+    tokens.push(cur)
+  }
+  return tokens
+}
+
+fn add_hash_weight(mut vec: [f64], token: str, seed: u64, weight: f64) {
+  let dim = vec.len()
+  if dim <= 0 { return }
+  let h = fnv1a_str(token, seed)
+  let udim = u64.from(dim) ?? 1
+  let bucket = i64.from(h % udim) ?? 0
+  vec[bucket] += weight
+}
+
+pub fn embed_text(text: str, dim: i64) -> [f64] {
+  if dim <= 0 { return [] }
+  var vec: [f64] = []
+  for _i in 0..dim { vec.push(0.0) }
+  let tokens = tokenize_words(text)
+  if tokens.is_empty() { return vec }
+
+  let seed_word: u64 = 0xCBF29CE484222325
+  let seed_ngram: u64 = 0x9E3779B97F4A7C15
+  let seed_bigram: u64 = 0x517CC1B727220A95
+
+  var i = 0
+  while i < tokens.len() {
+    let tok = tokens[i]
+    add_hash_weight(mut vec, tok, seed_word, 2.0)
+
+    let cs = tok.chars()
+    if cs.len() >= 3 {
+      var j = 0
+      while j + 3 <= cs.len() {
+        let tri = "${cs[j]}${cs[j + 1]}${cs[j + 2]}"
+        add_hash_weight(mut vec, tri, seed_ngram, 0.5)
+        j += 1
+      }
+    }
+
+    if i + 1 < tokens.len() {
+      let bigram = "${tok}_${tokens[i + 1]}"
+      add_hash_weight(mut vec, bigram, seed_bigram, 1.0)
+    }
+    i += 1
+  }
+
+  return normalize(vec)
+}
+
+fn to_u8(x: i64) -> u8 {
+  return u8.from(x & 255) ?? 0
+}
+
+fn b_i64(b: u8) -> i64 {
+  return i64.from(b) ?? 0
+}
+
+fn push_u32_le(mut out: [u8], v: i64) {
+  out.push(to_u8(v))
+  out.push(to_u8(v >> 8))
+  out.push(to_u8(v >> 16))
+  out.push(to_u8(v >> 24))
+}
+
+fn push_i64_le(mut out: [u8], v: i64) {
+  push_u32_le(mut out, v & 0xFFFFFFFF)
+  push_u32_le(mut out, (v >> 32) & 0xFFFFFFFF)
+}
+
+fn read_u32_le(data: [u8], at: i64) -> i64 {
+  if at < 0 or at + 3 >= data.len() { return 0 }
+  let b0 = b_i64(data[at])
+  let b1 = b_i64(data[at + 1])
+  let b2 = b_i64(data[at + 2])
+  let b3 = b_i64(data[at + 3])
+  return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+fn read_i64_le(data: [u8], at: i64) -> i64 {
+  if at < 0 or at + 7 >= data.len() { return 0 }
+  let lo = read_u32_le(data, at)
+  let hi = read_u32_le(data, at + 4)
+  return lo | (hi << 32)
+}
+
+fn push_f64_le(mut out: [u8], val: f64) {
+  if math.is_nan(val) or not math.is_finite(val) or val == 0.0 {
+    push_u32_le(mut out, 0)
+    push_u32_le(mut out, 0)
+    return
+  }
+  let sign_hi = if val < 0.0 { 0x80000000 } else { 0 }
+  let x = math.abs(val)
+  var e = i64.from(math.floor(math.log2(x))) ?? 0
+  var p = math.pow(2.0, e.to_f64())
+  while x >= p * 2.0 {
+    e += 1
+    p = math.pow(2.0, e.to_f64())
+  }
+  while x < p and e > -1022 {
+    e -= 1
+    p = math.pow(2.0, e.to_f64())
+  }
+  if e < -1022 {
+    push_u32_le(mut out, 0)
+    push_u32_le(mut out, sign_hi)
+    return
+  }
+  let norm = x / p - 1.0
+  let hi_f = math.floor(norm * 1048576.0)
+  var m_hi = i64.from(hi_f) ?? 0
+  let lo_f = math.round((norm * 1048576.0 - hi_f) * 4294967296.0)
+  var lo32 = i64.from(lo_f) ?? 0
+  if lo32 >= 4294967296 {
+    lo32 = 0
+    m_hi += 1
+  }
+  if m_hi >= 1048576 {
+    m_hi = 0
+    e += 1
+  }
+  let hi32 = sign_hi | ((e + 1023) << 20) | m_hi
+  push_u32_le(mut out, lo32)
+  push_u32_le(mut out, hi32)
+}
+
+fn read_f64_le(data: [u8], at: i64) -> f64 {
+  if at < 0 or at + 7 >= data.len() { return 0.0 }
+  let lo32 = read_u32_le(data, at)
+  let hi32 = read_u32_le(data, at + 4)
+  let sign = if (hi32 & 0x80000000) != 0 { -1.0 } else { 1.0 }
+  let exp = (hi32 >> 20) & 0x7FF
+  let m_hi = hi32 & 0xFFFFF
+  if exp == 0 {
+    if m_hi == 0 and lo32 == 0 { return 0.0 }
+    let sub = m_hi.to_f64() / 1048576.0 + lo32.to_f64() / 4503599627370496.0
+    return sign * sub * math.pow(2.0, -1022.0)
+  }
+  if exp == 0x7FF { return 0.0 }
+  let mant = 1.0 + m_hi.to_f64() / 1048576.0 + lo32.to_f64() / 4503599627370496.0
+  return sign * mant * math.pow(2.0, (exp - 1023).to_f64())
+}
+
+fn push_len_str(mut out: [u8], s: str) {
+  let n = s.byte_len()
+  push_u32_le(mut out, n)
+  for i in 0..n {
+    out.push(s.byte_at(i))
+  }
+}
+
+fn read_len_str(data: [u8], pos: i64) -> (str, i64)? {
+  if pos + 4 > data.len() { return .None }
+  let n = read_u32_le(data, pos)
+  if n < 0 or pos + 4 + n > data.len() { return .None }
+  var raw: [u8] = []
+  for i in 0..n {
+    raw.push(data[pos + 4 + i])
+  }
+  let s = sys.bytes_to_str(raw) catch _e { return .None }
+  return (s, pos + 4 + n)
+}
+
+pub fn index_new(dim: i64) -> VectorIndex {
+  let d = if dim > 0 { dim } else { 0 }
+  return VectorIndex { dim: d, entries: [] }
+}
+
+pub fn serialize(idx: VectorIndex) -> [u8] {
+  var out: [u8] = [0x50, 0x52, 0x41, 0x47]
+  push_u32_le(mut out, 1)
+  push_i64_le(mut out, idx.dim)
+  push_i64_le(mut out, idx.entries.len())
+  for entry in idx.entries {
+    push_len_str(mut out, entry.id)
+    push_len_str(mut out, entry.text)
+    for x in entry.vec {
+      push_f64_le(mut out, x)
+    }
+  }
+  return out
+}
+
+pub fn deserialize(data: [u8]) -> VectorIndex? {
+  if data.len() < 24 { return .None }
+  if data[0] != 0x50 or data[1] != 0x52 or data[2] != 0x41 or data[3] != 0x47 {
+    return .None
+  }
+  let ver = read_u32_le(data, 4)
+  if ver != 1 { return .None }
+  let dim = read_i64_le(data, 8)
+  let count = read_i64_le(data, 16)
+  if dim < 0 or count < 0 { return .None }
+  if dim > 100000 or count > 100000 { return .None }
+  var pos = 24
+  var entries: [DocEntry] = []
+  for _i in 0..count {
+    let (id, p1) = read_len_str(data, pos) else { return .None }
+    let (text, p2) = read_len_str(data, p1) else { return .None }
+    if p2 < pos { return .None }
+    if dim > (data.len() - p2) / 8 { return .None }
+    if p2 + dim * 8 > data.len() { return .None }
+    var vec: [f64] = []
+    for _j in 0..dim {
+      vec.push(read_f64_le(data, p2 + vec.len() * 8))
+    }
+    pos = p2 + dim * 8
+    if pos < p2 { return .None }
+    entries.push(DocEntry { id: id, text: text, vec: vec })
+  }
+  if pos != data.len() { return .None }
+  return VectorIndex { dim: dim, entries: entries }
+}
+
+fn hit_better(a: SearchHit, b: SearchHit) -> bool {
+  if a.score > b.score { return true }
+  if a.score < b.score { return false }
+  return a.id < b.id
+}
+
+impl VectorIndex {
+  pub fn new(dim: i64) -> VectorIndex {
+    return index_new(dim)
+  }
+
+  pub fn len(self) -> i64 {
+    return self.entries.len()
+  }
+
+  pub fn is_empty(self) -> bool {
+    return self.entries.is_empty()
+  }
+
+  pub fn add(mut self, id: str, text: str, vec: [f64]) -> bool {
+    if vec.is_empty() { return false }
+    if self.dim == 0 {
+      self.dim = vec.len()
+    }
+    if vec.len() != self.dim { return false }
+    if self.dim <= 0 { return false }
+    var i: i64 = 0
+    while i < self.entries.len() {
+      if self.entries[i].id == id { return false }
+      i = i + 1
+    }
+    let norm_vec = normalize(vec)
+    self.entries.push(DocEntry { id: id, text: text, vec: norm_vec })
+    return true
+  }
+
+  pub fn add_text(mut self, id: str, text: str) -> bool {
+    if self.dim <= 0 { return false }
+    let vec = embed_text(text, self.dim)
+    return self.add(id, text, vec)
+  }
+
+  pub fn remove(mut self, id: str) -> bool {
+    var i: i64 = 0
+    while i < self.entries.len() {
+      if self.entries[i].id == id {
+        self.entries.remove(i)
+        return true
+      }
+      i = i + 1
+    }
+    return false
+  }
+
+  pub fn clear(mut self) {
+    self.entries = []
+  }
+
+  pub fn contains(self, id: str) -> bool {
+    for e in self.entries {
+      if e.id == id { return true }
+    }
+    return false
+  }
+
+  pub fn get(self, id: str) -> DocEntry? {
+    for e in self.entries {
+      if e.id == id { return .Some(e.clone()) }
+    }
+    return .None
+  }
+
+  pub fn ids(self) -> [str] {
+    var out: [str] = []
+    for e in self.entries {
+      out.push(e.id)
+    }
+    return out
+  }
+
+  pub fn texts(self) -> [str] {
+    var out: [str] = []
+    for e in self.entries {
+      out.push(e.text)
+    }
+    return out
+  }
+
+  pub fn update(mut self, id: str, text: str, vec: [f64]) -> bool {
+    var i: i64 = 0
+    while i < self.entries.len() {
+      if self.entries[i].id == id {
+        if vec.len() != self.dim or vec.is_empty() { return false }
+        self.entries[i] = DocEntry { id: id, text: text, vec: normalize(vec) }
+        return true
+      }
+      i = i + 1
+    }
+    return false
+  }
+
+  pub fn top1(self, query: [f64]) -> SearchHit? {
+    let hits = self.top_k(query, 1)
+    if hits.is_empty() { return .None }
+    return .Some(hits[0].clone())
+  }
+
+  pub fn top_k(self, query: [f64], k: i64) -> [SearchHit] {
+    if k <= 0 or self.entries.is_empty() or query.len() != self.dim {
+      return []
+    }
+    let qn = normalize(query)
+    let q_ok = l2_norm(qn) > 0.0
+    var hits: [SearchHit] = []
+    for entry in self.entries {
+      let score = if q_ok { simd.dot_f64(entry.vec, qn) } else { 0.0 }
+      hits.push(SearchHit { id: entry.id, text: entry.text, score: score })
+    }
+    var i = 0
+    while i < hits.len() {
+      var best = i
+      var j = i + 1
+      while j < hits.len() {
+        if hit_better(hits[j].clone(), hits[best].clone()) {
+          best = j
+        }
+        j += 1
+      }
+      if best != i {
+        let tmp = hits[i].clone()
+        hits[i] = hits[best].clone()
+        hits[best] = tmp
+      }
+      i += 1
+    }
+    let limit = if k < hits.len() { k } else { hits.len() }
+    var out: [SearchHit] = []
+    for idx in 0..limit {
+      out.push(hits[idx].clone())
+    }
+    return out
+  }
+
+  pub fn search(self, query_text: str, k: i64) -> [SearchHit] {
+    if self.dim <= 0 { return [] }
+    let q = embed_text(query_text, self.dim)
+    return self.top_k(q, k)
+  }
+
+  pub fn serialize(self) -> [u8] {
+    return serialize(self)
+  }
+
+  pub fn deserialize(data: [u8]) -> VectorIndex? {
+    return deserialize(data)
+  }
+}

@@ -1,0 +1,28 @@
+fn make(n: i64) -> [[f64]] {
+  var m: [[f64]] = []
+  for i in 0..n {
+    var row: [f64] = []
+    for j in 0..n {
+      row.push(f64.from((i * j) % 7) ?? 0.0)
+    }
+    m.push(row)
+  }
+  return m
+}
+
+fn main() {
+  let n = 500
+  let a = make(n)
+  let b = make(n)
+  var sum = 0.0
+  for i in 0..n {
+    for j in 0..n {
+      var s = 0.0
+      for k in 0..n {
+        s += a[i][k] * b[k][j]
+      }
+      sum += s
+    }
+  }
+  print(sum)
+}

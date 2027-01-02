@@ -1,0 +1,6 @@
+struct Box { xs: [str] }
+fn two(a: [str], take b: Box) -> i64 { return a.len() + b.xs.len() }
+fn main() {
+  let a = ["x"]
+  print(two(a, Box { xs: a }))
+}

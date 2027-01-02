@@ -1,0 +1,5 @@
+fn main() {
+  scope {
+    spawn fn(x: i64) { print(x) }
+  }
+}

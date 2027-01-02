@@ -1,0 +1,24 @@
+import std.semver
+import std.cron
+
+fn main() {
+  let v1 = semver.parse("v1.4.2-alpha.1+build7") ?? semver.SemVer { major: 0, minor: 0, patch: 0, pre: "", build: "" }
+  let v2 = semver.parse("1.4.2") ?? semver.SemVer { major: 0, minor: 0, patch: 0, pre: "", build: "" }
+  let v3 = semver.parse("1.9.0") ?? semver.SemVer { major: 0, minor: 0, patch: 0, pre: "", build: "" }
+  let v4 = semver.parse("2.0.0") ?? semver.SemVer { major: 0, minor: 0, patch: 0, pre: "", build: "" }
+  print(semver.compare(v1, v2) == -1)
+  print(semver.to_str(v1) == "1.4.2-alpha.1+build7")
+  print(semver.satisfies(v3, "^1.4.0"))
+  print(not semver.satisfies(v4, "^1.4.0"))
+  print(semver.satisfies(v2, "~1.4.0"))
+  print(not semver.satisfies(v3, "~1.4.0"))
+  print(semver.satisfies(v4, ">=2.0.0"))
+
+  let c1 = cron.parse("*/15 9-17 * * 1-5") ?? cron.CronExpr { minute: "", hour: "", dom: "", month: "", dow: "" }
+  print(c1.matches(30, 10, 15, 6, 3))
+  print(not c1.matches(31, 10, 15, 6, 3))
+  print(not c1.matches(30, 10, 15, 6, 0))
+  let c2 = cron.parse("0,30 8,20 1 1,7 *") ?? cron.CronExpr { minute: "", hour: "", dom: "", month: "", dow: "" }
+  print(c2.matches(0, 8, 1, 7, 2))
+  print(not c2.matches(15, 8, 1, 7, 2))
+}

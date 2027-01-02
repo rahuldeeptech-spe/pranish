@@ -1,0 +1,4 @@
+fn main() {
+  let a = Atomic.new(i64.max_value())
+  print(a.add(1))
+}

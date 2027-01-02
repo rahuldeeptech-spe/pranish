@@ -1,0 +1,5 @@
+fn main() {
+  let p = (1, "a")
+  let (a, b, c) = p
+  print(a, b, c)
+}

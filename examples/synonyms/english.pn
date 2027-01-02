@@ -1,0 +1,21 @@
+fn classify(n: i64) -> str {
+  if n % 15 == 0 { return "FizzBuzz" }
+  if n % 3 == 0 { return "Fizz" }
+  if n % 5 == 0 { return "Buzz" }
+  return "odd"
+}
+
+fn main() {
+  var i = 0
+  var hits = 0
+  while true {
+    i += 1
+    if i > 20 { break }
+    if i % 2 == 0 { continue }
+    hits += 1
+    print(classify(i), i)
+  }
+  let done = true and not false
+  print("odd numbers", hits, done)
+  for k in 1..4 { print(k * k) }
+}

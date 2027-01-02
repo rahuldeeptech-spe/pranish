@@ -1,0 +1,11 @@
+{"Asha": 32, "Ravi": 25} 2 false
+32 None true
+32 None {"Ravi": 25}
+["Ravi", "Asha"] [25, 5]
+1667 13884721389 24980004
+true
+false
+{} 0
+{7: 8}
+{false: ["a"], true: ["bb", "ccc", "dd"]}
+{"x": {"y": 4}} 4

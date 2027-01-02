@@ -1,0 +1,301 @@
+import std.compress
+import std.sys
+import std.zip
+
+pub enum FileKind {
+  Png
+  Jpeg
+  Gif
+  Bmp
+  Webp
+  Ico
+  Pdf
+  Docx
+  Xlsx
+  Pptx
+  Odt
+  Ods
+  Epub
+  Jar
+  Zip
+  Gzip
+  Wav
+  Mp3
+  Mp4
+  Sqlite
+  Elf
+  MachO
+  Pe
+  Wasm
+  Json
+  Xml
+  Html
+  Svg
+  Csv
+  Utf16Text
+  Utf8Text
+  Unknown
+}
+
+pub struct FileType {
+  pub kind: FileKind
+  pub name: str
+  pub mime: str
+  pub ext: str
+}
+
+fn ft(kind: FileKind, name: str, mime: str, ext: str) -> FileType {
+  return FileType { kind: kind, name: name, mime: mime, ext: ext }
+}
+
+pub fn kind_name(k: FileKind) -> str {
+  match k {
+    .Png => { return "png" }
+    .Jpeg => { return "jpeg" }
+    .Gif => { return "gif" }
+    .Bmp => { return "bmp" }
+    .Webp => { return "webp" }
+    .Ico => { return "ico" }
+    .Pdf => { return "pdf" }
+    .Docx => { return "docx" }
+    .Xlsx => { return "xlsx" }
+    .Pptx => { return "pptx" }
+    .Odt => { return "odt" }
+    .Ods => { return "ods" }
+    .Epub => { return "epub" }
+    .Jar => { return "jar" }
+    .Zip => { return "zip" }
+    .Gzip => { return "gzip" }
+    .Wav => { return "wav" }
+    .Mp3 => { return "mp3" }
+    .Mp4 => { return "mp4" }
+    .Sqlite => { return "sqlite" }
+    .Elf => { return "elf" }
+    .MachO => { return "macho" }
+    .Pe => { return "pe" }
+    .Wasm => { return "wasm" }
+    .Json => { return "json" }
+    .Xml => { return "xml" }
+    .Html => { return "html" }
+    .Svg => { return "svg" }
+    .Csv => { return "csv" }
+    .Utf16Text => { return "utf16" }
+    .Utf8Text => { return "utf8" }
+    .Unknown => { return "unknown" }
+  }
+}
+
+fn has_prefix(bytes: [u8], at: i64, pat: [i64]) -> bool {
+  if at < 0 or at + pat.len() > bytes.len() { return false }
+  var i = 0
+  while i < pat.len() {
+    if (bytes[at + i] as i64) != pat[i] { return false }
+    i += 1
+  }
+  return true
+}
+
+fn str_contains(hay: str, needle: str) -> bool {
+  return hay.contains(needle)
+}
+
+fn to_lower_ascii(s: str) -> str {
+  return s.lower()
+}
+
+fn trim_ws(s: str) -> str {
+  return s.trim()
+}
+
+fn detect_zip_container(bytes: [u8]) -> FileType {
+  let entries = zip.read_zip(bytes) catch _e {
+    return ft(.Zip, "ZIP Archive", "application/zip", "zip")
+  }
+  if zip.has_entry(entries, "mimetype") {
+    let mt = trim_ws(zip.find_entry_str(entries, "mimetype") ?? "")
+    if mt == "application/vnd.oasis.opendocument.text" {
+      return ft(.Odt, "OpenDocument Text", "application/vnd.oasis.opendocument.text", "odt")
+    }
+    if mt == "application/vnd.oasis.opendocument.spreadsheet" {
+      return ft(.Ods, "OpenDocument Spreadsheet", "application/vnd.oasis.opendocument.spreadsheet", "ods")
+    }
+    if mt == "application/epub+zip" {
+      return ft(.Epub, "EPUB eBook", "application/epub+zip", "epub")
+    }
+  }
+  if zip.has_entry(entries, "[Content_Types].xml") {
+    let ct = zip.find_entry_str(entries, "[Content_Types].xml") ?? ""
+    if str_contains(ct, "wordprocessingml") or zip.has_entry(entries, "word/document.xml") {
+      return ft(.Docx, "Word Document", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx")
+    }
+    if str_contains(ct, "spreadsheetml") or zip.has_entry(entries, "xl/workbook.xml") {
+      return ft(.Xlsx, "Excel Workbook", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xlsx")
+    }
+    if str_contains(ct, "presentationml") or zip.has_entry(entries, "ppt/presentation.xml") {
+      return ft(.Pptx, "PowerPoint Presentation", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "pptx")
+    }
+  }
+  if zip.has_entry(entries, "word/document.xml") {
+    return ft(.Docx, "Word Document", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx")
+  }
+  if zip.has_entry(entries, "xl/workbook.xml") {
+    return ft(.Xlsx, "Excel Workbook", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xlsx")
+  }
+  if zip.has_entry(entries, "ppt/presentation.xml") {
+    return ft(.Pptx, "PowerPoint Presentation", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "pptx")
+  }
+  if zip.has_entry(entries, "META-INF/MANIFEST.MF") {
+    return ft(.Jar, "Java Archive", "application/java-archive", "jar")
+  }
+  return ft(.Zip, "ZIP Archive", "application/zip", "zip")
+}
+
+fn count_commas(line: str) -> i64 {
+  var c = 0
+  for ch in compress.str_bytes(line) {
+    if ch == 44 { c += 1 }
+  }
+  return c
+}
+
+fn looks_like_csv(text: str) -> bool {
+  let lines = text.split("\n")
+  var non_empty = 0
+  var expected = -1
+  for raw in lines {
+    let line = raw.trim()
+    if line.len() == 0 { continue }
+    let cc = count_commas(line)
+    if cc < 1 { return false }
+    if expected < 0 {
+      expected = cc
+    } else if cc != expected {
+      return false
+    }
+    non_empty += 1
+    if non_empty >= 5 { break }
+  }
+  return non_empty >= 2 and expected >= 1
+}
+
+fn detect_text(bytes: [u8]) -> FileType {
+  var start = 0
+  if bytes.len() >= 3 and bytes[0] == 0xEF and bytes[1] == 0xBB and bytes[2] == 0xBF {
+    start = 3
+  }
+  var clean: [u8] = []
+  var i = start
+  while i < bytes.len() {
+    if bytes[i] == 0 { return ft(.Unknown, "Binary", "application/octet-stream", "bin") }
+    clean.push(bytes[i])
+    i += 1
+  }
+  let text = sys.bytes_to_str(clean) catch _e {
+    return ft(.Unknown, "Binary", "application/octet-stream", "bin")
+  }
+  let trimmed = trim_ws(text)
+  if trimmed.len() == 0 {
+    return ft(.Utf8Text, "UTF-8 Text", "text/plain", "txt")
+  }
+  let low = to_lower_ascii(trimmed)
+  if low.starts_with("<svg") or (low.starts_with("<?xml") and str_contains(low, "<svg")) {
+    return ft(.Svg, "SVG Image", "image/svg+xml", "svg")
+  }
+  if low.starts_with("<!doctype html") or low.starts_with("<html") {
+    return ft(.Html, "HTML Document", "text/html", "html")
+  }
+  if low.starts_with("<?xml") or (trimmed.starts_with("<") and trimmed.ends_with(">")) {
+    return ft(.Xml, "XML Document", "application/xml", "xml")
+  }
+  if (trimmed.starts_with("{") and trimmed.ends_with("}")) or (trimmed.starts_with("[") and trimmed.ends_with("]")) {
+    return ft(.Json, "JSON Document", "application/json", "json")
+  }
+  if looks_like_csv(trimmed) {
+    return ft(.Csv, "CSV Table", "text/csv", "csv")
+  }
+  return ft(.Utf8Text, "UTF-8 Text", "text/plain", "txt")
+}
+
+pub fn detect(bytes: [u8]) -> FileType {
+  let n = bytes.len()
+  if n == 0 { return ft(.Unknown, "Empty", "application/octet-stream", "bin") }
+  if has_prefix(bytes, 0, [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
+    return ft(.Png, "PNG Image", "image/png", "png")
+  }
+  if has_prefix(bytes, 0, [0xFF, 0xD8, 0xFF]) {
+    return ft(.Jpeg, "JPEG Image", "image/jpeg", "jpg")
+  }
+  if has_prefix(bytes, 0, [0x47, 0x49, 0x46, 0x38, 0x37, 0x61]) or has_prefix(bytes, 0, [0x47, 0x49, 0x46, 0x38, 0x39, 0x61]) {
+    return ft(.Gif, "GIF Image", "image/gif", "gif")
+  }
+  if n >= 14 and has_prefix(bytes, 0, [0x42, 0x4D]) {
+    return ft(.Bmp, "BMP Image", "image/bmp", "bmp")
+  }
+  if n >= 12 and has_prefix(bytes, 0, [0x52, 0x49, 0x46, 0x46]) and has_prefix(bytes, 8, [0x57, 0x45, 0x42, 0x50]) {
+    return ft(.Webp, "WebP Image", "image/webp", "webp")
+  }
+  if n >= 12 and has_prefix(bytes, 0, [0x52, 0x49, 0x46, 0x46]) and has_prefix(bytes, 8, [0x57, 0x41, 0x56, 0x45]) {
+    return ft(.Wav, "WAV Audio", "audio/wav", "wav")
+  }
+  if n >= 6 and has_prefix(bytes, 0, [0x00, 0x00, 0x01, 0x00]) and ((bytes[4] as i64) + ((bytes[5] as i64) << 8)) >= 1 {
+    return ft(.Ico, "ICO Icon", "image/x-icon", "ico")
+  }
+  if has_prefix(bytes, 0, [0x25, 0x50, 0x44, 0x46, 0x2D]) {
+    return ft(.Pdf, "PDF Document", "application/pdf", "pdf")
+  }
+  if has_prefix(bytes, 0, [0x50, 0x4B, 0x03, 0x04]) or has_prefix(bytes, 0, [0x50, 0x4B, 0x05, 0x06]) {
+    return detect_zip_container(bytes)
+  }
+  if has_prefix(bytes, 0, [0x1F, 0x8B, 0x08]) {
+    return ft(.Gzip, "GZIP Archive", "application/gzip", "gz")
+  }
+  if has_prefix(bytes, 0, [0x49, 0x44, 0x33]) or has_prefix(bytes, 0, [0xFF, 0xFB]) or has_prefix(bytes, 0, [0xFF, 0xF3]) or has_prefix(bytes, 0, [0xFF, 0xF2]) {
+    return ft(.Mp3, "MP3 Audio", "audio/mpeg", "mp3")
+  }
+  if n >= 12 and has_prefix(bytes, 4, [0x66, 0x74, 0x79, 0x70]) {
+    return ft(.Mp4, "MP4 Video", "video/mp4", "mp4")
+  }
+  if has_prefix(bytes, 0, [0x53, 0x51, 0x4C, 0x69, 0x74, 0x65, 0x20, 0x66, 0x6F, 0x72, 0x6D, 0x61, 0x74, 0x20, 0x33, 0x00]) {
+    return ft(.Sqlite, "SQLite Database", "application/vnd.sqlite3", "sqlite")
+  }
+  if has_prefix(bytes, 0, [0x7F, 0x45, 0x4C, 0x46]) {
+    return ft(.Elf, "ELF Executable", "application/x-elf", "elf")
+  }
+  if has_prefix(bytes, 0, [0xFE, 0xED, 0xFA, 0xCE]) or has_prefix(bytes, 0, [0xFE, 0xED, 0xFA, 0xCF]) or has_prefix(bytes, 0, [0xCE, 0xFA, 0xED, 0xFE]) or has_prefix(bytes, 0, [0xCF, 0xFA, 0xED, 0xFE]) or has_prefix(bytes, 0, [0xCA, 0xFE, 0xBA, 0xBE]) {
+    return ft(.MachO, "Mach-O Binary", "application/x-mach-binary", "macho")
+  }
+  if has_prefix(bytes, 0, [0x00, 0x61, 0x73, 0x6D]) {
+    return ft(.Wasm, "WebAssembly Module", "application/wasm", "wasm")
+  }
+  if n >= 64 and has_prefix(bytes, 0, [0x4D, 0x5A]) {
+    return ft(.Pe, "PE Executable", "application/vnd.microsoft.portable-executable", "exe")
+  }
+  if has_prefix(bytes, 0, [0xFF, 0xFE]) or has_prefix(bytes, 0, [0xFE, 0xFF]) {
+    return ft(.Utf16Text, "UTF-16 Text", "text/plain", "txt")
+  }
+  return detect_text(bytes)
+}
+
+pub fn is_office(f: FileType) -> bool {
+  match f.kind {
+    .Docx => { return true }
+    .Xlsx => { return true }
+    .Pptx => { return true }
+    .Odt => { return true }
+    .Ods => { return true }
+    _ => { return false }
+  }
+}
+
+pub fn is_image(f: FileType) -> bool {
+  match f.kind {
+    .Png => { return true }
+    .Jpeg => { return true }
+    .Gif => { return true }
+    .Bmp => { return true }
+    .Webp => { return true }
+    .Ico => { return true }
+    .Svg => { return true }
+    _ => { return false }
+  }
+}

@@ -1,0 +1,19 @@
+import std.sys
+
+pub struct Output {
+  pub code: i32
+  pub out: str
+  pub err: str
+}
+
+pub fn run(command: [str], input: str) -> Output fails IoError {
+  if command.is_empty() {
+    fail .Other("there is no command to run")
+  }
+  let r = sys.run(command, input)?
+  return Output { code: i32.parse(r[0]) ?? -1, out: r[1], err: r[2] }
+}
+
+pub fn exit(code: i32) -> never {
+  sys.exit(code)
+}

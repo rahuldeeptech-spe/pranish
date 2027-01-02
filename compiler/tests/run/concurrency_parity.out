@@ -1,0 +1,17 @@
+3
+6 [1, 2, 3, 100]
+a
+
+2
+0 None
+0 p0 Pt { x: 0, name: "p0" }
+1 p1 Pt { x: 1, name: "p1" }
+2 p2 Pt { x: 2, name: "p2" }
+2 mutex
+start!
+41
+4
+1
+1001
+2001
+done

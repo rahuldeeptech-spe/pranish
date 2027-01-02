@@ -1,0 +1,9 @@
+fn use_up<T>(take x: T) -> T { return x }
+
+fn twice<T>(take x: T) {
+  let a = use_up(take x)
+  let b = use_up(take x)
+  print(a, b)
+}
+
+fn main() {}

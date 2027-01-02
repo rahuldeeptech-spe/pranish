@@ -1,0 +1,104 @@
+import std.env
+import std.http
+import std.web
+
+struct Note {
+  title: str
+  body: str
+  attachment: str
+}
+
+fn render(notes: [Note], sess: web.Session) -> web.Page fails web.WebError {
+  var pg = web.page("Notes")
+  pg.css("body{font:18px system-ui;max-width:34rem;margin:2rem auto;padding:0 1rem}input,button{font:inherit;display:block;width:100%;margin:.4rem 0;padding:.4rem}")
+  pg.heading(1, "Notes")
+  let form_items = [
+    web.el("input", [("name", "title"), ("placeholder", "Title")], [])?,
+    web.el("input", [("name", "body"), ("placeholder", "Write a note")], [])?,
+    web.el("button", [("type", "submit")], [web.text("Save")])?
+  ]
+  pg.form("/add", "post", sess.token(), form_items)?
+  var items: [web.Html] = []
+  for n in notes {
+    let extra = if n.attachment.is_empty() { "" } else { " [${n.attachment}]" }
+    items.push(web.el("li", [], [web.el("b", [], [web.text(n.title)])?, web.text(" ${n.body}${extra}")])?)
+  }
+  pg.add(web.el("ul", [], items)?)
+  pg.link("/clear", "Reset session")?
+  return pg
+}
+
+fn save_note(mut notes: [Note], title: str, body: str, attachment: str) {
+  let clean = title.trim()
+  if clean.is_empty() { return }
+  notes.push(Note { title: clean, body: body.trim(), attachment: attachment })
+}
+
+fn handle(req: http.Request, mut notes: [Note], mut store: web.Sessions) fails IoError | web.WebError {
+  let sess = store.open(req)?
+  if req.path == "/" {
+    web.send_html(req, 200, render(notes, sess)?, sess)
+    return
+  }
+  if req.path == "/add" and req.method == "POST" {
+    let ct = (req.header("content-type") ?? "").lower()
+    if ct.starts_with("multipart/form-data") {
+      let mp = web.multipart(req)?
+      sess.verify_form(mp.fields)?
+      let file_name = match mp.file("file") {
+        .Some(u) => u.filename
+        .None => ""
+      }
+      save_note(mut notes, mp.field("title") ?? "", mp.field("body") ?? "", file_name)
+    } else {
+      let form = req.form()
+      sess.verify_form(form)?
+      save_note(mut notes, form.get("title") ?? "", form.get("body") ?? "", "")
+    }
+    store.save(sess)
+    web.send_redirect(req, "/", sess)?
+    return
+  }
+  if req.path == "/clear" {
+    store.destroy(sess.id)
+    req.redirect("/")
+    return
+  }
+  req.text(404, "Not found")
+}
+
+fn main() fails {
+  let args = env.args()
+  let port = i64.parse(args.get(0) ?? "8080")?
+  let server = http.listen_free("127.0.0.1", port)?
+  var store = web.sessions(3600)
+  var notes: [Note] = []
+  print("Open http://127.0.0.1:${server.port}")
+  while true {
+    let req = server.next()?
+    handle(req, mut notes, mut store) catch _e {
+      req.text(400, "Bad request")
+    }
+  }
+}
+
+test "notes web escapes html, checks csrf, and sanitizes uploads" {
+  var store = web.sessions(3600)
+  var notes: [Note] = []
+  let r0 = http.request("GET", "/", Map.new(), "")
+  let sess = store.open(r0)?
+  let bad = http.request("POST", "/add", {"cookie": "pn_sid=${sess.id}"}, "title=Bad&_csrf=wrong")
+  assert handle(bad, mut notes, mut store) fails web.WebError.BadToken
+  assert notes.is_empty()
+
+  let body = "--B\r\nContent-Disposition: form-data; name=\"_csrf\"\r\n\r\n${sess.token()}\r\n--B\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\n<script>x</script>\r\n--B\r\nContent-Disposition: form-data; name=\"body\"\r\n\r\nHello\r\n--B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"../../secret.txt\"\r\nContent-Type: text/plain\r\n\r\nok\r\n--B--\r\n"
+  let good = http.request("POST", "/add", {"cookie": "pn_sid=${sess.id}", "content-type": "multipart/form-data; boundary=B"}, body)
+  handle(good, mut notes, mut store)?
+  assert notes.len() == 1
+  assert notes[0].attachment == "secret.txt"
+
+  let html = render(notes, sess)?.html()
+  assert not html.contains("<script>")
+  assert html.contains("&lt;script&gt;x&lt;/script&gt;")
+  assert html.contains("secret.txt")
+}

@@ -1,0 +1,6 @@
+fn main() {
+  let m = Mutex.new([1])
+  var out: [i64] = []
+  m.with(fn(mut xs) => { out = xs })
+  print(out)
+}

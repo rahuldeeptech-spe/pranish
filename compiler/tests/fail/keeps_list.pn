@@ -1,0 +1,5 @@
+fn main() {
+  let items = [1, 2]
+  let f = fn(x: i64) => x + items.len()
+  print(f(1))
+}

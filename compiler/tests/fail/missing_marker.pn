@@ -1,0 +1,8 @@
+fn inc(mut n: i64) {
+  n += 1
+}
+
+fn main() {
+  var x = 1
+  inc(x)
+}

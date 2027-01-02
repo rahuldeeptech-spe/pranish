@@ -1,0 +1,208 @@
+import std.http2
+import std.socket
+import std.ws
+
+fn bytes_to_str(b: [u8]) -> str {
+  let s = socket.bytes_str(b) catch _e {
+    return ""
+  }
+  return s
+}
+
+fn read_frame(fd: i64, mut buf: [u8]) -> http2.H2Frame {
+  while true {
+    let dec = http2.decode_frame(buf)
+    if dec.ok {
+      var rest: [u8] = []
+      var i = dec.consumed
+      while i < buf.len() {
+        rest.push(buf[i])
+        i = i + 1
+      }
+      buf = rest
+      return dec.frame.clone()
+    }
+    let chunk = ws.tcp_recv_bytes(fd, 4096)
+    if chunk.is_empty() {
+      return http2.H2Frame { frame_type: 255, flags: 0, stream_id: 0, payload: [] }
+    }
+    for b in chunk {
+      buf.push(b)
+    }
+  }
+}
+
+fn main() {
+  let listener = ws.tcp_listen("127.0.0.1", 0)
+  let port = ws.tcp_local_port(listener)
+  if listener >= 0 and port > 0 {
+    scope {
+      let srv = spawn {
+        let cfd = ws.tcp_accept(listener)
+        if cfd >= 0 {
+          var buf: [u8] = []
+          var preface_ok = true
+          while buf.len() < 24 {
+            let chunk = ws.tcp_recv_bytes(cfd, 1024)
+            if chunk.is_empty() {
+              preface_ok = false
+              break
+            }
+            for b in chunk {
+              buf.push(b)
+            }
+          }
+          if preface_ok {
+            let pref = http2.client_preface()
+            var i: i64 = 0
+            while i < 24 {
+              if buf[i] != pref[i] {
+                preface_ok = false
+              }
+              i = i + 1
+            }
+          }
+          if preface_ok {
+            var rest: [u8] = []
+            var i: i64 = 24
+            while i < buf.len() {
+              rest.push(buf[i])
+              i = i + 1
+            }
+            buf = rest
+          }
+          ws.tcp_send_bytes(cfd, http2.settings_frame(100, 65535))
+          var g1h = false
+          var g1d = false
+          var g3h = false
+          var g3d = false
+          var done = false
+          while done == false and preface_ok {
+            let f = read_frame(cfd, mut buf)
+            if f.frame_type == 255 {
+              break
+            }
+            if f.frame_type == http2.FRAME_SETTINGS {
+            } else if f.frame_type == http2.FRAME_HEADERS {
+              if f.stream_id == 1 {
+                g1h = true
+              }
+              if f.stream_id == 3 {
+                g3h = true
+              }
+            } else if f.frame_type == http2.FRAME_DATA {
+              if f.stream_id == 1 {
+                g1d = true
+              }
+              if f.stream_id == 3 {
+                g3d = true
+              }
+            }
+            if g1h and g1d and g3h and g3d {
+              done = true
+            }
+          }
+          if done {
+            let hb1 = http2.hpack_encode([http2.H2Header { name: ":status", value: "200" }])
+            let hf1 = http2.encode_frame(http2.H2Frame { frame_type: http2.FRAME_HEADERS, flags: http2.FLAG_END_HEADERS, stream_id: 1, payload: hb1 })
+            let df1 = http2.encode_frame(http2.H2Frame { frame_type: http2.FRAME_DATA, flags: http2.FLAG_END_STREAM, stream_id: 1, payload: ws.str_to_bytes("ok-1") })
+            ws.tcp_send_bytes(cfd, hf1)
+            ws.tcp_send_bytes(cfd, df1)
+
+            let hb3 = http2.hpack_encode([http2.H2Header { name: ":status", value: "200" }])
+            let hf3 = http2.encode_frame(http2.H2Frame { frame_type: http2.FRAME_HEADERS, flags: http2.FLAG_END_HEADERS, stream_id: 3, payload: hb3 })
+            let df3 = http2.encode_frame(http2.H2Frame { frame_type: http2.FRAME_DATA, flags: http2.FLAG_END_STREAM, stream_id: 3, payload: ws.str_to_bytes("ok-3") })
+            ws.tcp_send_bytes(cfd, hf3)
+            ws.tcp_send_bytes(cfd, df3)
+          }
+          ws.tcp_close(cfd)
+        }
+      }
+
+      let conn = ws.tcp_connect("127.0.0.1", port, 3000)
+      if conn >= 0 {
+        ws.tcp_send_bytes(conn, http2.client_preface())
+        ws.tcp_send_bytes(conn, http2.settings_frame(100, 65535))
+
+        let hdrs1 = [
+          http2.H2Header { name: ":method", value: "GET" },
+          http2.H2Header { name: ":scheme", value: "http" },
+          http2.H2Header { name: ":path", value: "/one" },
+          http2.H2Header { name: "x-id", value: "1" }
+        ]
+        let hb1 = http2.hpack_encode(hdrs1)
+        let hf1 = http2.encode_frame(http2.H2Frame { frame_type: http2.FRAME_HEADERS, flags: http2.FLAG_END_HEADERS, stream_id: 1, payload: hb1 })
+        let df1 = http2.encode_frame(http2.H2Frame { frame_type: http2.FRAME_DATA, flags: http2.FLAG_END_STREAM, stream_id: 1, payload: ws.str_to_bytes("data-1") })
+        ws.tcp_send_bytes(conn, hf1)
+        ws.tcp_send_bytes(conn, df1)
+
+        let hdrs3 = [
+          http2.H2Header { name: ":method", value: "POST" },
+          http2.H2Header { name: ":scheme", value: "http" },
+          http2.H2Header { name: ":path", value: "/three" },
+          http2.H2Header { name: "x-id", value: "3" }
+        ]
+        let hb3 = http2.hpack_encode(hdrs3)
+        let hf3 = http2.encode_frame(http2.H2Frame { frame_type: http2.FRAME_HEADERS, flags: http2.FLAG_END_HEADERS, stream_id: 3, payload: hb3 })
+        let df3 = http2.encode_frame(http2.H2Frame { frame_type: http2.FRAME_DATA, flags: http2.FLAG_END_STREAM, stream_id: 3, payload: ws.str_to_bytes("data-3") })
+        ws.tcp_send_bytes(conn, hf3)
+        ws.tcp_send_bytes(conn, df3)
+
+        var buf: [u8] = []
+        var r1_status = ""
+        var r1_body = ""
+        var r3_status = ""
+        var r3_body = ""
+        var g1h = false
+        var g1d = false
+        var g3h = false
+        var g3d = false
+        var done = false
+        while done == false {
+          let f = read_frame(conn, mut buf)
+          if f.frame_type == 255 {
+            break
+          }
+          if f.frame_type == http2.FRAME_HEADERS {
+            let hs = http2.hpack_decode(f.payload)
+            var st = ""
+            for h in hs {
+              if h.name == ":status" {
+                st = h.value
+              }
+            }
+            if f.stream_id == 1 {
+              r1_status = st
+              g1h = true
+            }
+            if f.stream_id == 3 {
+              r3_status = st
+              g3h = true
+            }
+          } else if f.frame_type == http2.FRAME_DATA {
+            let s = bytes_to_str(f.payload)
+            if f.stream_id == 1 {
+              r1_body = s
+              g1d = true
+            }
+            if f.stream_id == 3 {
+              r3_body = s
+              g3d = true
+            }
+          }
+          if g1h and g1d and g3h and g3d {
+            done = true
+          }
+        }
+        ws.tcp_close(conn)
+        print("s1_status", r1_status)
+        print("s1_body", r1_body)
+        print("s3_status", r3_status)
+        print("s3_body", r3_body)
+        print("all_ok", r1_status == "200" and r1_body == "ok-1" and r3_status == "200" and r3_body == "ok-3")
+      }
+      srv.wait()
+    }
+    ws.tcp_close(listener)
+  }
+}

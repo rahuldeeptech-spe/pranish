@@ -1,0 +1,22 @@
+{
+  "$schema": "https://tree-sitter.github.io/tree-sitter/assets/schemas/config.schema.json",
+  "grammars": [
+    {
+      "name": "pranish",
+      "camelcase": "Pranish",
+      "title": "Pranish",
+      "scope": "source.pranish",
+      "file-types": [
+        "pn"
+      ],
+      "highlights": "queries/highlights.scm",
+      "locals": "queries/locals.scm",
+      "folds": "queries/folds.scm"
+    }
+  ],
+  "metadata": {
+    "version": "0.2.0",
+    "license": "MIT",
+    "description": "Pranish (.pn) language grammar with English, Hindi, and Sanskrit keyword support"
+  }
+}

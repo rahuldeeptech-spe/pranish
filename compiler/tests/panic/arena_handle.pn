@@ -1,0 +1,10 @@
+fn main() {
+  var leaked: Handle<i64>? = .None
+  arena a {
+    leaked = a.add(42)
+  }
+  arena b {
+    let h = leaked ?? b.add(0)
+    print(b[h])
+  }
+}

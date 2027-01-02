@@ -1,0 +1,143 @@
+import std.db
+
+enum SchoolError { InvalidMark(i64), UnknownStudent(str) }
+
+fn create_tables(conn: db.Db) fails IoError {
+  conn.exec(sql"CREATE TABLE students (id INTEGER PRIMARY KEY, name TEXT, class TEXT)")?
+  conn.exec(sql"CREATE TABLE marks (student INTEGER REFERENCES students(id), subject TEXT, mark INTEGER)")?
+}
+
+fn add_student(conn: db.Db, name: str, class: str) -> i64 fails IoError {
+  conn.exec(sql"INSERT INTO students (name, class) VALUES (${name}, ${class})")?
+  return conn.last_id()?
+}
+
+fn add_mark(conn: db.Db, student_id: i64, subject: str, mark: i64) fails SchoolError | IoError {
+  var found = false
+  for _row in conn.query(sql"SELECT id FROM students WHERE id = ${student_id}")? {
+    found = true
+  }
+  if not found {
+    let id_str = "${student_id}"
+    fail .UnknownStudent(id_str)
+  }
+  if mark < 0 or mark > 100 {
+    fail .InvalidMark(mark)
+  }
+  conn.exec(sql"INSERT INTO marks (student, subject, mark) VALUES (${student_id}, ${subject}, ${mark})")?
+}
+
+fn student_average(conn: db.Db, student_id: i64) -> f64 fails SchoolError | IoError {
+  var found = false
+  for _row in conn.query(sql"SELECT id FROM students WHERE id = ${student_id}")? {
+    found = true
+  }
+  if not found {
+    let id_str = "${student_id}"
+    fail .UnknownStudent(id_str)
+  }
+  var total = 0
+  var count = 0
+  for row in conn.query(sql"SELECT mark FROM marks WHERE student = ${student_id}")? {
+    total += row.int("mark")
+    count += 1
+  }
+  if count == 0 {
+    return 0.0
+  }
+  return total.to_f64() / count.to_f64()
+}
+
+fn print_averages(conn: db.Db) fails SchoolError | IoError {
+  for row in conn.query(sql"SELECT id, name, class FROM students")? {
+    let id = row.int("id")
+    let avg = student_average(conn, id)?
+    print(row.text("name"), row.text("class"), "avg:", avg.fixed(2))
+  }
+}
+
+fn find_topper(conn: db.Db) fails SchoolError | IoError {
+  var best_id: i64? = .None
+  var best_avg: f64 = -1.0
+  for row in conn.query(sql"SELECT id FROM students")? {
+    let id = row.int("id")
+    let avg = student_average(conn, id)?
+    if avg > best_avg {
+      best_avg = avg
+      best_id = .Some(id)
+    }
+  }
+  if best_id != .None {
+    for row in conn.query(sql"SELECT name, class FROM students WHERE id = ${(best_id ?? 0)}")? {
+      print("Topper:", row.text("name"), row.text("class"), "avg:", best_avg.fixed(2))
+    }
+  }
+}
+
+fn main() fails {
+  let conn = db.open(":memory:")?
+  create_tables(conn)?
+
+  let a1 = add_student(conn, "Asha", "10A")?
+  let a2 = add_student(conn, "Ravi", "10A")?
+  let a3 = add_student(conn, "Priya", "10B")?
+
+  add_mark(conn, a1, "Math", 85)?
+  add_mark(conn, a1, "Science", 90)?
+  add_mark(conn, a1, "English", 78)?
+
+  add_mark(conn, a2, "Math", 92)?
+  add_mark(conn, a2, "Science", 88)?
+  add_mark(conn, a2, "English", 95)?
+
+  add_mark(conn, a3, "Math", 70)?
+  add_mark(conn, a3, "Science", 75)?
+  add_mark(conn, a3, "English", 80)?
+
+  print_averages(conn)?
+  find_topper(conn)?
+
+  conn.close()
+}
+
+test "mark validation" {
+  let conn = db.open(":memory:")?
+  create_tables(conn)?
+  let id = add_student(conn, "Test", "10A")?
+
+  assert add_mark(conn, id, "Math", 101) fails .InvalidMark(101)
+  assert add_mark(conn, id, "Math", -5) fails .InvalidMark(-5)
+  assert add_mark(conn, 999, "Math", 50) fails .UnknownStudent("999")
+}
+
+test "average and topper" {
+  let conn = db.open(":memory:")?
+  create_tables(conn)?
+
+  let s1 = add_student(conn, "A", "10A")?
+  let s2 = add_student(conn, "B", "10A")?
+
+  add_mark(conn, s1, "Math", 100)?
+  add_mark(conn, s1, "Science", 100)?
+
+  add_mark(conn, s2, "Math", 50)?
+  add_mark(conn, s2, "Science", 50)?
+
+  let avg1 = student_average(conn, s1)?
+  let avg2 = student_average(conn, s2)?
+
+  assert avg1 == 100.0
+  assert avg2 == 50.0
+
+  var best_id: i64? = .None
+  var best_avg: f64 = -1.0
+  for row in conn.query(sql"SELECT id FROM students")? {
+    let id = row.int("id")
+    let avg = student_average(conn, id)?
+    if avg > best_avg {
+      best_avg = avg
+      best_id = .Some(id)
+    }
+  }
+  assert (best_id ?? 0) == s1
+}

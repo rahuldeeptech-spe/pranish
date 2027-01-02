@@ -1,0 +1,173 @@
+struct MetalKit {
+  dev: i64
+  pso: i64
+  queue: i64
+}
+
+fn mtl_sel(name: str) -> i64 {
+  return __c_sel_register_name(name)
+}
+
+fn mtl_send(obj: i64, name: str) -> i64 {
+  return __c_objc_msg_send(obj, mtl_sel(name))
+}
+
+fn mtl_release(obj: i64) {
+  if obj != 0 { let _ = mtl_send(obj, "release") }
+}
+
+fn mtl_string(text: str) -> i64 {
+  let cls = __c_objc_get_class("NSString")
+  if cls == 0 { return 0 }
+  return __c_objc_msg_send(cls, mtl_sel("stringWithUTF8String:"), text)
+}
+
+fn mtl_shader() -> str {
+  return "#include <metal_stdlib>\nusing namespace metal;\nkernel void pn_matmul_f32(device const float *A [[buffer(0)]], device const float *B [[buffer(1)]], device float *C [[buffer(2)]], constant uint *dims [[buffer(3)]], uint2 gid [[thread_position_in_grid]]) {\n  uint M = dims[0], K = dims[1], N = dims[2];\n  if (gid.x >= N || gid.y >= M) return;\n  float s = 0.0f;\n  uint r = gid.y * K;\n  for (uint p = 0; p < K; p++) s += A[r + p] * B[p * N + gid.x];\n  C[gid.y * N + gid.x] = s;\n}\n"
+}
+
+fn mtl_open() -> MetalKit {
+  let dev = __c_mtl_default_device()
+  if dev == 0 { return MetalKit { dev: 0, pso: 0, queue: 0 } }
+  let err = __alloc_dyn(8)
+  let _ = __mem_set0(err, 0)
+  let src = mtl_string(mtl_shader())
+  let entry = mtl_string("pn_matmul_f32")
+  var lib = 0
+  if src != 0 { lib = __c_objc_msg_send(dev, mtl_sel("newLibraryWithSource:options:error:"), src, 0, err) }
+  var code = 0
+  if lib != 0 and entry != 0 { code = __c_objc_msg_send(lib, mtl_sel("newFunctionWithName:"), entry) }
+  var pso = 0
+  if code != 0 { pso = __c_objc_msg_send(dev, mtl_sel("newComputePipelineStateWithFunction:error:"), code, err) }
+  var queue = 0
+  if pso != 0 { queue = mtl_send(dev, "newCommandQueue") }
+  mtl_release(code)
+  mtl_release(lib)
+  if queue == 0 {
+    mtl_release(pso)
+    mtl_release(dev)
+    return MetalKit { dev: 0, pso: 0, queue: 0 }
+  }
+  return MetalKit { dev: dev, pso: pso, queue: queue }
+}
+
+fn mtl_close(kit: MetalKit) {
+  mtl_release(kit.queue)
+  mtl_release(kit.pso)
+  mtl_release(kit.dev)
+}
+
+pub fn metal_available() -> bool {
+  let pool = __c_objc_pool_push()
+  let kit = mtl_open()
+  let ok = kit.dev != 0
+  mtl_close(kit)
+  let _ = __c_objc_pool_pop(pool)
+  return ok
+}
+
+pub fn metal_device_name() -> str {
+  let pool = __c_objc_pool_push()
+  var out = "CPU fallback"
+  let dev = __c_mtl_default_device()
+  if dev != 0 {
+    let ns = mtl_send(dev, "name")
+    var p = 0
+    if ns != 0 { p = mtl_send(ns, "UTF8String") }
+    if p != 0 { out = mtl_text(p, __c_strlen(p)) }
+    mtl_release(dev)
+  }
+  let _ = __c_objc_pool_pop(pool)
+  return out
+}
+
+fn mtl_text(p: i64, n: i64) -> str {
+  let buf = __alloc_dyn(n + 16)
+  let _ = __mem_set0(buf, n)
+  var i = 0
+  while i < n {
+    let _ = __byte_set(buf + 8, i, __byte_get(p, i))
+    i += 1
+  }
+  let _ = __byte_set(buf + 8, n, 0)
+  return buf + 8
+}
+
+fn mtl_buffer(dev: i64, bytes: i64) -> i64 {
+  return __c_objc_msg_send(dev, mtl_sel("newBufferWithLength:options:"), bytes, 0)
+}
+
+fn mtl_put32(p: i64, at: i64, v: i64) {
+  for i in 0..4 {
+    let _ = __byte_set(p, at * 4 + i, (v >> (i * 8)) & 255)
+  }
+}
+
+fn mtl_get32(p: i64, at: i64) -> i64 {
+  var v = 0
+  for i in 0..4 { v = v | (__byte_get(p, at * 4 + i) << (i * 8)) }
+  return v
+}
+
+fn mtl_size(width: i64, height: i64) -> i64 {
+  let p = __alloc_dyn(32)
+  let _ = __mem_set0(p, width)
+  let _ = __mem_set0(p + 8, height)
+  let _ = __mem_set0(p + 16, 1)
+  return p
+}
+
+pub fn metal_matmul(a: [f64], b: [f64], m: i64, k: i64, n: i64) -> [f64] {
+  var out: [i64] = []
+  if m <= 0 or k <= 0 or n <= 0 { return out }
+  if m > 2147483647 or k > 2147483647 or n > 2147483647 { return out }
+  if a.len() != m * k or b.len() != k * n { return out }
+  let pool = __c_objc_pool_push()
+  let kit = mtl_open()
+  if kit.dev != 0 {
+    let buf_a = mtl_buffer(kit.dev, m * k * 4)
+    let buf_b = mtl_buffer(kit.dev, k * n * 4)
+    let buf_c = mtl_buffer(kit.dev, m * n * 4)
+    let buf_d = mtl_buffer(kit.dev, 16)
+    if buf_a != 0 and buf_b != 0 and buf_c != 0 and buf_d != 0 {
+      let fa = mtl_send(buf_a, "contents")
+      let fb = mtl_send(buf_b, "contents")
+      let fd = mtl_send(buf_d, "contents")
+      for i in 0..m * k { mtl_put32(fa, i, __x_f32_bits(a[i])) }
+      for i in 0..k * n { mtl_put32(fb, i, __x_f32_bits(b[i])) }
+      mtl_put32(fd, 0, m)
+      mtl_put32(fd, 1, k)
+      mtl_put32(fd, 2, n)
+      mtl_put32(fd, 3, 0)
+      let cb = mtl_send(kit.queue, "commandBuffer")
+      var enc = 0
+      if cb != 0 { enc = mtl_send(cb, "computeCommandEncoder") }
+      if enc != 0 {
+        let _ = __c_objc_msg_send(enc, mtl_sel("setComputePipelineState:"), kit.pso)
+        let bind = mtl_sel("setBuffer:offset:atIndex:")
+        let _ = __c_objc_msg_send(enc, bind, buf_a, 0, 0)
+        let _ = __c_objc_msg_send(enc, bind, buf_b, 0, 1)
+        let _ = __c_objc_msg_send(enc, bind, buf_c, 0, 2)
+        let _ = __c_objc_msg_send(enc, bind, buf_d, 0, 3)
+        let max = __c_objc_msg_send(kit.pso, mtl_sel("maxTotalThreadsPerThreadgroup"))
+        let side = if max == 0 or max >= 256 { 16 } else { 8 }
+        let groups = mtl_size((n + side - 1) / side, (m + side - 1) / side)
+        let _ = __c_objc_msg_send(enc, mtl_sel("dispatchThreadgroups:threadsPerThreadgroup:"), groups, mtl_size(side, side))
+        let _ = mtl_send(enc, "endEncoding")
+        let _ = mtl_send(cb, "commit")
+        let _ = mtl_send(cb, "waitUntilCompleted")
+        if mtl_send(cb, "status") == 4 {
+          let fc = mtl_send(buf_c, "contents")
+          for i in 0..m * n { out.push(__x_f32_widen(mtl_get32(fc, i))) }
+        }
+      }
+    }
+    mtl_release(buf_d)
+    mtl_release(buf_c)
+    mtl_release(buf_b)
+    mtl_release(buf_a)
+    mtl_close(kit)
+  }
+  let _ = __c_objc_pool_pop(pool)
+  return out
+}

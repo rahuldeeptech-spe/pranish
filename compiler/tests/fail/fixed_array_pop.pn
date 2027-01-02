@@ -1,0 +1,5 @@
+fn main() {
+  var a: [i64; 2] = [1, 2]
+  let x = a.pop()
+  print(a, x)
+}

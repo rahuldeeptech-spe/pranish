@@ -1,0 +1,13 @@
+pub struct Ptr {
+  pub address: usize
+}
+
+impl Ptr {
+  pub fn null() -> Ptr {
+    return Ptr { address: 0 }
+  }
+
+  pub fn is_null(self) -> bool {
+    return self.address == 0
+  }
+}

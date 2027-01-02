@@ -1,0 +1,140 @@
+import std.sys
+
+pub struct CliSpec {
+  pub name: str
+  pub desc: str
+  pub flag_names: [str]
+  pub flag_helps: [str]
+  pub opt_names: [str]
+  pub opt_defaults: [str]
+  pub opt_helps: [str]
+}
+
+pub struct CliParsed {
+  pub subcommand: str
+  pub flags: Map<str, bool>
+  pub opts: Map<str, str>
+  pub positionals: [str]
+}
+
+fn slice_s(s: str, start: i64, end_pos: i64) -> str {
+  var out: [u8] = []
+  var i = start
+  while i < end_pos and i < s.byte_len() {
+    out.push(s.byte_at(i))
+    i = i + 1
+  }
+  return sys.bytes_to_str(out) ?? ""
+}
+
+pub fn new_spec(name: str, desc: str) -> CliSpec {
+  return CliSpec { name: name, desc: desc, flag_names: [], flag_helps: [], opt_names: [], opt_defaults: [], opt_helps: [] }
+}
+
+pub fn add_flag(mut s: CliSpec, name: str, help: str) {
+  s.flag_names.push(name)
+  s.flag_helps.push(help)
+}
+
+pub fn add_opt(mut s: CliSpec, name: str, default_val: str, help: str) {
+  s.opt_names.push(name)
+  s.opt_defaults.push(default_val)
+  s.opt_helps.push(help)
+}
+
+pub fn is_flag(s: CliSpec, name: str) -> bool {
+  for f in s.flag_names {
+    if f == name { return true }
+  }
+  return false
+}
+
+pub fn parse(spec: CliSpec, args: [str]) -> CliParsed {
+  var flags: Map<str, bool> = {}
+  for f in spec.flag_names { flags.set(f, false) }
+  var opts: Map<str, str> = {}
+  var oi: i64 = 0
+  while oi < spec.opt_names.len() {
+    opts.set(spec.opt_names[oi], spec.opt_defaults[oi])
+    oi = oi + 1
+  }
+  var sub = ""
+  var pos: [str] = []
+  var i: i64 = 0
+  while i < args.len() {
+    let a = args[i]
+    if a.starts_with("--") {
+      let rest = slice_s(a, 2, a.byte_len())
+      var eq: i64 = -1
+      var k: i64 = 0
+      while k < rest.byte_len() {
+        if rest.byte_at(k) == 61 {
+          eq = k
+          break
+        }
+        k = k + 1
+      }
+      if eq >= 0 {
+        let key = slice_s(rest, 0, eq)
+        let val = slice_s(rest, eq + 1, rest.byte_len())
+        opts.set(key, val)
+      } else if is_flag(spec, rest) {
+        flags.set(rest, true)
+      } else if i + 1 < args.len() {
+        opts.set(rest, args[i + 1])
+        i = i + 1
+      } else {
+        flags.set(rest, true)
+      }
+    } else if sub.byte_len() == 0 {
+      sub = a
+    } else {
+      pos.push(a)
+    }
+    i = i + 1
+  }
+  return CliParsed { subcommand: sub, flags: flags, opts: opts, positionals: pos }
+}
+
+pub fn help_text(spec: CliSpec) -> str {
+  var out = "${spec.name} - ${spec.desc}\n\nFlags:\n"
+  var i: i64 = 0
+  while i < spec.flag_names.len() {
+    let fnm = spec.flag_names[i]
+    let fh = spec.flag_helps[i]
+    out = "${out}  --${fnm}  ${fh}\n"
+    i = i + 1
+  }
+  out = "${out}Options:\n"
+  var j: i64 = 0
+  while j < spec.opt_names.len() {
+    let onm = spec.opt_names[j]
+    let od = spec.opt_defaults[j]
+    let oh = spec.opt_helps[j]
+    out = "${out}  --${onm} <val> (default: ${od})  ${oh}\n"
+    j = j + 1
+  }
+  return out
+}
+
+pub fn has_flag(parsed: CliParsed, name: str) -> bool {
+  return parsed.flags.get(name) ?? false
+}
+
+pub fn get_opt(parsed: CliParsed, name: str, default_val: str) -> str {
+  return parsed.opts.get(name) ?? default_val
+}
+
+pub fn is_known_opt(s: CliSpec, name: str) -> bool {
+  for o in s.opt_names {
+    if o == name { return true }
+  }
+  return false
+}
+
+pub fn known_names(s: CliSpec) -> [str] {
+  var out: [str] = []
+  for f in s.flag_names { out.push(f) }
+  for o in s.opt_names { out.push(o) }
+  return out
+}

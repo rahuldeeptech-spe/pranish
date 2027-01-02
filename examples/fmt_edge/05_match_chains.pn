@@ -1,0 +1,55 @@
+enum Signal {
+  Stop
+  Slow(i64)
+  Go(i64, i64)
+}
+
+fn label(s: Signal) -> str {
+  return match s {
+    .Stop => "stop"
+    .Slow(n) if n > 10 => "slow-high"
+    .Slow(n) => if n > 0 {
+      "slow-low"
+    } else {
+      "slow-zero"
+    }
+    .Go(a, b) => if a > b {
+      "go-fast"
+    } else if a == b {
+      "go-even"
+    } else {
+      "go-slow"
+    }
+  }
+}
+
+fn bucket(n: i64) -> str {
+  if n < 0 {
+    return "negative"
+  } else if n == 0 {
+    return "zero"
+  } else if n < 10 {
+    return "small"
+  } else if n < 100 {
+    return "medium"
+  } else {
+    return "large"
+  }
+}
+
+fn main() {
+  print(label(.Stop), label(.Slow(20)), label(.Go(3, 3)), bucket(42))
+}
+
+test "match and if chains" {
+  assert label(.Stop) == "stop"
+  assert label(.Slow(20)) == "slow-high"
+  assert label(.Slow(5)) == "slow-low"
+  assert label(.Go(9, 2)) == "go-fast"
+  assert label(.Go(3, 3)) == "go-even"
+  assert bucket(-1) == "negative"
+  assert bucket(0) == "zero"
+  assert bucket(5) == "small"
+  assert bucket(50) == "medium"
+  assert bucket(500) == "large"
+}

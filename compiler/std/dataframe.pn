@@ -1,0 +1,426 @@
+import std.math
+
+pub struct ColStats {
+  pub name: str
+  pub count: i64
+  pub sum: f64
+  pub mean: f64
+  pub min: f64
+  pub max: f64
+  pub stddev: f64
+}
+
+pub struct GroupRow {
+  pub key: str
+  pub count: i64
+  pub sum: f64
+  pub mean: f64
+}
+
+pub struct DataFrame {
+  pub cols: [str]
+  pub rows: [[str]]
+}
+
+pub fn new(cols: [str]) -> DataFrame {
+  return DataFrame { cols: cols.clone(), rows: [] }
+}
+
+pub fn from_csv(text: str) -> DataFrame {
+  let lines = text.split("\n")
+  var cols: [str] = []
+  var rows: [[str]] = []
+  var first = true
+  for raw in lines {
+    let line = raw.trim()
+    if line == "" { continue }
+    let parts = line.split(",")
+    var cells: [str] = []
+    for p in parts { cells.push(p.trim()) }
+    if first {
+      cols = cells
+      first = false
+    } else {
+      rows.push(cells)
+    }
+  }
+  return DataFrame { cols: cols.clone(), rows: rows }
+}
+
+fn parse_num(s: str) -> f64 {
+  return f64.parse(s.trim()) ?? 0.0
+}
+
+fn cell(row: [str], idx: i64) -> str {
+  if idx < 0 or idx >= row.len() { return "" }
+  return row[idx]
+}
+
+impl DataFrame {
+  pub fn col_index(self, name: str) -> i64 {
+    var i: i64 = 0
+    while i < self.cols.len() {
+      if self.cols[i] == name { return i }
+      i = i + 1
+    }
+    return -1
+  }
+
+  pub fn nrows(self) -> i64 {
+    return self.rows.len()
+  }
+
+  pub fn ncols(self) -> i64 {
+    return self.cols.len()
+  }
+
+  pub fn add_row(mut self, row: [str]) -> bool {
+    if row.len() != self.cols.len() { return false }
+    self.rows.push(row.clone())
+    return true
+  }
+
+  pub fn to_csv(self) -> str {
+    var lines: [str] = []
+    lines.push(self.cols.join(","))
+    for r in self.rows {
+      lines.push(r.join(","))
+    }
+    return lines.join("\n")
+  }
+
+  pub fn select(self, names: [str]) -> DataFrame {
+    var idxs: [i64] = []
+    var out_cols: [str] = []
+    for n in names {
+      let ci = self.col_index(n)
+      if ci >= 0 {
+        idxs.push(ci)
+        out_cols.push(n)
+      }
+    }
+    var out_rows: [[str]] = []
+    for r in self.rows {
+      var nr: [str] = []
+      for ci in idxs {
+        nr.push(cell(r, ci))
+      }
+      out_rows.push(nr)
+    }
+    return DataFrame { cols: out_cols, rows: out_rows }
+  }
+
+  pub fn filter_eq(self, col: str, val: str) -> DataFrame {
+    let ci = self.col_index(col)
+    if ci < 0 { return DataFrame { cols: self.cols.clone(), rows: [] } }
+    var out_rows: [[str]] = []
+    for r in self.rows {
+      if cell(r, ci) == val { out_rows.push(r.clone()) }
+    }
+    return DataFrame { cols: self.cols.clone(), rows: out_rows }
+  }
+
+  pub fn filter_gt(self, col: str, threshold: f64) -> DataFrame {
+    let ci = self.col_index(col)
+    if ci < 0 { return DataFrame { cols: self.cols.clone(), rows: [] } }
+    var out_rows: [[str]] = []
+    for r in self.rows {
+      if parse_num(cell(r, ci)) > threshold { out_rows.push(r.clone()) }
+    }
+    return DataFrame { cols: self.cols.clone(), rows: out_rows }
+  }
+
+  pub fn sort_by_num(self, col: str, ascending: bool) -> DataFrame {
+    let ci = self.col_index(col)
+    var out_rows = self.rows.clone()
+    if ci < 0 { return DataFrame { cols: self.cols.clone(), rows: out_rows } }
+    let n = out_rows.len()
+    var i: i64 = 0
+    while i < n {
+      var j: i64 = 0
+      while j + 1 < n - i {
+        let a = parse_num(cell(out_rows[j], ci))
+        let b = parse_num(cell(out_rows[j + 1], ci))
+        let swap = if ascending { a > b } else { a < b }
+        if swap {
+          let tmp = out_rows[j].clone()
+          out_rows[j] = out_rows[j + 1].clone()
+          out_rows[j + 1] = tmp
+        }
+        j = j + 1
+      }
+      i = i + 1
+    }
+    return DataFrame { cols: self.cols.clone(), rows: out_rows }
+  }
+
+  pub fn describe(self, col: str) -> ColStats {
+    let ci = self.col_index(col)
+    if ci < 0 or self.rows.is_empty() {
+      return ColStats { name: col, count: 0, sum: 0.0, mean: 0.0, min: 0.0, max: 0.0, stddev: 0.0 }
+    }
+    var vals: [f64] = []
+    var sum: f64 = 0.0
+    var mn: f64 = parse_num(cell(self.rows[0], ci))
+    var mx: f64 = mn
+    for r in self.rows {
+      let v = parse_num(cell(r, ci))
+      vals.push(v)
+      sum = sum + v
+      if v < mn { mn = v }
+      if v > mx { mx = v }
+    }
+    let cnt = vals.len()
+    let mean = sum / (f64.from(cnt) ?? 1.0)
+    var sq: f64 = 0.0
+    for v in vals {
+      let d = v - mean
+      sq = sq + d * d
+    }
+    let sd = math.sqrt(sq / (f64.from(cnt) ?? 1.0))
+    return ColStats { name: col, count: cnt, sum: sum, mean: mean, min: mn, max: mx, stddev: sd }
+  }
+
+  pub fn group_by(self, key_col: str, val_col: str) -> [GroupRow] {
+    let ki = self.col_index(key_col)
+    let vi = self.col_index(val_col)
+    if ki < 0 or vi < 0 { return [] }
+    var keys: [str] = []
+    var counts: [i64] = []
+    var sums: [f64] = []
+    for r in self.rows {
+      let k = cell(r, ki)
+      let v = parse_num(cell(r, vi))
+      var found: i64 = -1
+      var idx: i64 = 0
+      while idx < keys.len() {
+        if keys[idx] == k { found = idx }
+        idx = idx + 1
+      }
+      if found >= 0 {
+        counts[found] = counts[found] + 1
+        sums[found] = sums[found] + v
+      } else {
+        keys.push(k)
+        counts.push(1)
+        sums.push(v)
+      }
+    }
+    var out: [GroupRow] = []
+    var i: i64 = 0
+    while i < keys.len() {
+      let mean = sums[i] / (f64.from(counts[i]) ?? 1.0)
+      out.push(GroupRow { key: keys[i], count: counts[i], sum: sums[i], mean: mean })
+      i = i + 1
+    }
+    return out
+  }
+
+  pub fn inner_join(self, other: DataFrame, key_col: str) -> DataFrame {
+    let li = self.col_index(key_col)
+    let ri = other.col_index(key_col)
+    if li < 0 or ri < 0 { return DataFrame { cols: [], rows: [] } }
+    var out_cols = self.cols.clone()
+    var other_idxs: [i64] = []
+    var j: i64 = 0
+    while j < other.cols.len() {
+      if j != ri {
+        out_cols.push(other.cols[j])
+        other_idxs.push(j)
+      }
+      j = j + 1
+    }
+    var out_rows: [[str]] = []
+    for lr in self.rows {
+      for rr in other.rows {
+        if cell(lr, li) == cell(rr, ri) {
+          var nr = lr.clone()
+          for oi in other_idxs { nr.push(cell(rr, oi)) }
+          out_rows.push(nr)
+        }
+      }
+    }
+    return DataFrame { cols: out_cols, rows: out_rows }
+  }
+
+  pub fn is_empty(self) -> bool {
+    return self.rows.is_empty()
+  }
+
+  pub fn has_col(self, name: str) -> bool {
+    return self.col_index(name) >= 0
+  }
+
+  pub fn col_values(self, col: str) -> [str] {
+    let ci = self.col_index(col)
+    if ci < 0 { return [] }
+    var out: [str] = []
+    for r in self.rows { out.push(cell(r, ci)) }
+    return out
+  }
+
+  pub fn head(self, n: i64) -> DataFrame {
+    var rows: [[str]] = []
+    var i: i64 = 0
+    while i < n and i < self.rows.len() {
+      rows.push(self.rows[i].clone())
+      i = i + 1
+    }
+    return DataFrame { cols: self.cols.clone(), rows: rows }
+  }
+
+  pub fn tail(self, n: i64) -> DataFrame {
+    var rows: [[str]] = []
+    var start = self.rows.len() - n
+    if start < 0 { start = 0 }
+    var i = start
+    while i < self.rows.len() {
+      rows.push(self.rows[i].clone())
+      i = i + 1
+    }
+    return DataFrame { cols: self.cols.clone(), rows: rows }
+  }
+
+  pub fn drop_col(self, name: str) -> DataFrame {
+    var names: [str] = []
+    for c in self.cols {
+      if c != name { names.push(c) }
+    }
+    return self.select(names)
+  }
+
+  pub fn rename_col(mut self, old_name: str, new_name: str) -> bool {
+    let ci = self.col_index(old_name)
+    if ci < 0 { return false }
+    self.cols[ci] = new_name
+    return true
+  }
+
+  pub fn filter_ne(self, col: str, val: str) -> DataFrame {
+    let ci = self.col_index(col)
+    if ci < 0 { return DataFrame { cols: self.cols.clone(), rows: [] } }
+    var out_rows: [[str]] = []
+    for r in self.rows {
+      if cell(r, ci) != val { out_rows.push(r.clone()) }
+    }
+    return DataFrame { cols: self.cols.clone(), rows: out_rows }
+  }
+
+  pub fn filter_lt(self, col: str, threshold: f64) -> DataFrame {
+    let ci = self.col_index(col)
+    if ci < 0 { return DataFrame { cols: self.cols.clone(), rows: [] } }
+    var out_rows: [[str]] = []
+    for r in self.rows {
+      if parse_num(cell(r, ci)) < threshold { out_rows.push(r.clone()) }
+    }
+    return DataFrame { cols: self.cols.clone(), rows: out_rows }
+  }
+
+  pub fn filter_le(self, col: str, threshold: f64) -> DataFrame {
+    let ci = self.col_index(col)
+    if ci < 0 { return DataFrame { cols: self.cols.clone(), rows: [] } }
+    var out_rows: [[str]] = []
+    for r in self.rows {
+      if parse_num(cell(r, ci)) <= threshold { out_rows.push(r.clone()) }
+    }
+    return DataFrame { cols: self.cols.clone(), rows: out_rows }
+  }
+
+  pub fn filter_ge(self, col: str, threshold: f64) -> DataFrame {
+    let ci = self.col_index(col)
+    if ci < 0 { return DataFrame { cols: self.cols.clone(), rows: [] } }
+    var out_rows: [[str]] = []
+    for r in self.rows {
+      if parse_num(cell(r, ci)) >= threshold { out_rows.push(r.clone()) }
+    }
+    return DataFrame { cols: self.cols.clone(), rows: out_rows }
+  }
+
+  pub fn filter_contains(self, col: str, needle: str) -> DataFrame {
+    let ci = self.col_index(col)
+    if ci < 0 { return DataFrame { cols: self.cols.clone(), rows: [] } }
+    var out_rows: [[str]] = []
+    for r in self.rows {
+      if cell(r, ci).contains(needle) { out_rows.push(r.clone()) }
+    }
+    return DataFrame { cols: self.cols.clone(), rows: out_rows }
+  }
+
+  pub fn sort_by_str(self, col: str, ascending: bool) -> DataFrame {
+    let ci = self.col_index(col)
+    var out_rows = self.rows.clone()
+    if ci < 0 { return DataFrame { cols: self.cols.clone(), rows: out_rows } }
+    let n = out_rows.len()
+    var i: i64 = 0
+    while i < n {
+      var j: i64 = 0
+      while j + 1 < n - i {
+        let a = cell(out_rows[j], ci)
+        let b = cell(out_rows[j + 1], ci)
+        let swap = if ascending { a > b } else { a < b }
+        if swap {
+          let tmp = out_rows[j].clone()
+          out_rows[j] = out_rows[j + 1].clone()
+          out_rows[j + 1] = tmp
+        }
+        j = j + 1
+      }
+      i = i + 1
+    }
+    return DataFrame { cols: self.cols.clone(), rows: out_rows }
+  }
+
+  pub fn distinct(self, col: str) -> [str] {
+    let ci = self.col_index(col)
+    if ci < 0 { return [] }
+    var out: [str] = []
+    for r in self.rows {
+      let v = cell(r, ci)
+      var seen = false
+      for x in out { if x == v { seen = true } }
+      if not seen { out.push(v) }
+    }
+    return out
+  }
+
+  pub fn concat(self, other: DataFrame) -> DataFrame {
+    if self.cols != other.cols { return self.clone() }
+    var rows = self.rows.clone()
+    for r in other.rows { rows.push(r.clone()) }
+    return DataFrame { cols: self.cols.clone(), rows: rows }
+  }
+
+  pub fn left_join(self, other: DataFrame, key_col: str) -> DataFrame {
+    let li = self.col_index(key_col)
+    let ri = other.col_index(key_col)
+    if li < 0 or ri < 0 { return DataFrame { cols: [], rows: [] } }
+    var out_cols = self.cols.clone()
+    var other_idxs: [i64] = []
+    var j: i64 = 0
+    while j < other.cols.len() {
+      if j != ri {
+        out_cols.push(other.cols[j])
+        other_idxs.push(j)
+      }
+      j = j + 1
+    }
+    var out_rows: [[str]] = []
+    for lr in self.rows {
+      var matched = false
+      for rr in other.rows {
+        if cell(lr, li) == cell(rr, ri) {
+          var nr = lr.clone()
+          for oi in other_idxs { nr.push(cell(rr, oi)) }
+          out_rows.push(nr)
+          matched = true
+        }
+      }
+      if not matched {
+        var nr = lr.clone()
+        for _ in other_idxs { nr.push("") }
+        out_rows.push(nr)
+      }
+    }
+    return DataFrame { cols: out_cols, rows: out_rows }
+  }
+}

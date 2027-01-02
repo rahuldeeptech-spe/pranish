@@ -1,0 +1,14 @@
+["   hi", "hi   ", " hi  "]
+["ababhi", "x★★★", "-x--"]
+["abcx", "abxab", "★a★"]
+["   ", "hello", "hi", "hi", "hi"]
+["", " ना  ", "  नमस्ते", "  😀"]
+3 1 0 0 0
+2 2 0 2
+false true true false false
+true true true true true true
+false false false false
+[] [] ["a"] ["hello", "world", "!"]
+["नमस्ते", "दुनिया"] ["a", "b"] ["a😀b"]
+["", "", "Hello", "Hello World"]
+["Hi There", "Aबा", "नमस्ते दुनिया", "école", "😀hello"]

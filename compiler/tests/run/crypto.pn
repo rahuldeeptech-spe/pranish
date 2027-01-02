@@ -1,0 +1,74 @@
+import std.crypto
+
+fn is_hex64(s: str) -> bool {
+  if s.byte_len() != 64 { return false }
+  for i in 0..64 {
+    let b = s.byte_at(i)
+    let digit = b >= 48 and b <= 57
+    let letter = b >= 97 and b <= 102
+    if not digit and not letter { return false }
+  }
+  return true
+}
+
+fn bad_b64(text: str) -> bool {
+  let _v = crypto.from_base64(text) catch _e {
+    return true
+  }
+  return false
+}
+
+fn main() fails {
+  print(crypto.sha256(""))
+  print(crypto.sha256("abc"))
+  print(crypto.sha256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"))
+  print(crypto.sha256("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"))
+
+  let k1 = crypto.from_base64("CwsLCwsLCwsLCwsLCwsLCwsLCws=")?
+  print(crypto.hmac_sha256(k1, "Hi There"))
+  print(crypto.hmac_sha256("Jefe", "what do ya want for nothing?"))
+  let k5 = crypto.from_base64("DAwMDAwMDAwMDAwMDAwMDAwMDAw=")?
+  print(crypto.hmac_sha256(k5, "Test With Truncation").starts_with("a3b6167473100ee06e0c796c2955552b"))
+
+  for item in ["", "f", "fo", "foo", "foob", "fooba", "foobar"] {
+    let enc = crypto.base64(item)
+    let dec = crypto.from_base64(enc)?
+    print("${enc}:${dec == item}")
+  }
+
+  let long_key = "k".repeat(80)
+  let short_key = "k".repeat(64)
+  let long_msg = "m".repeat(80)
+  let mac1 = crypto.hmac_sha256(long_key, long_msg)
+  let mac2 = crypto.hmac_sha256(short_key, long_msg)
+  print(is_hex64(mac1), mac1 != mac2, mac1 == crypto.hmac_sha256(long_key, long_msg))
+
+  let hindi = "नमस्ते दुनिया"
+  let hindi_b64 = crypto.base64(hindi)
+  let hindi_back = crypto.from_base64(hindi_b64)?
+  let h1 = crypto.sha256(hindi)
+  let h2 = crypto.sha256("नमस्ते")
+  let hm1 = crypto.hmac_sha256("चाबी", hindi)
+  print(hindi_back == hindi, is_hex64(h1), h1 != h2, is_hex64(hm1))
+
+  print(crypto.equal("abcdef", "abcdef"), crypto.equal("abcdef", "xbcdef"), crypto.equal("abcdef", "abcxef"), crypto.equal("abcdef", "abcdex"))
+  print(crypto.equal("ab", "abc"), crypto.equal("", ""), crypto.equal(hindi, hindi), crypto.equal(hindi, "नमस्ते"))
+
+  print(bad_b64("abc"), bad_b64("ab!d"), bad_b64("Zg=a"), bad_b64("=g=="), bad_b64("Zg==Zg=="), bad_b64("Zh=="), bad_b64("Zm9="), bad_b64("/+8="))
+
+  let t1 = crypto.token()?
+  let t2 = crypto.token()?
+  print(is_hex64(t1), is_hex64(t2), t1 != t2)
+}
+
+test "published vectors and errors" {
+  assert crypto.sha256("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  assert crypto.sha256("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+  assert crypto.sha256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+  assert crypto.hmac_sha256("Jefe", "what do ya want for nothing?") == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+  assert crypto.base64("foobar") == "Zm9vYmFy"
+  assert crypto.from_base64("Zm9vYmFy")? == "foobar"
+  assert crypto.from_base64("abc") fails .Invalid("base64 length must be a multiple of 4")
+  assert crypto.from_base64("ab!d") fails .Invalid("invalid base64 character")
+  assert crypto.from_base64("/+8=") fails .Invalid("decoded bytes are not valid UTF-8")
+}

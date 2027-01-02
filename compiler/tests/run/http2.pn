@@ -1,0 +1,32 @@
+import std.http2
+
+fn main() {
+  let pref = http2.client_preface()
+  print(pref.len() == 24)
+  let sf = http2.settings_frame(100, 65535)
+  let ds = http2.decode_frame(sf)
+  print(ds.ok and ds.frame.frame_type == http2.FRAME_SETTINGS and ds.frame.payload.len() == 12)
+  let pf = http2.ping_frame([1, 2, 3, 4, 5, 6, 7, 8], true)
+  let dp = http2.decode_frame(pf)
+  print(dp.ok and dp.frame.frame_type == http2.FRAME_PING and dp.frame.flags == http2.FLAG_ACK)
+  let wf = http2.window_update_frame(1, 32768)
+  let dw = http2.decode_frame(wf)
+  print(dw.ok and dw.frame.stream_id == 1 and dw.frame.payload.len() == 4)
+  let gf = http2.goaway_frame(7, 0)
+  let dg = http2.decode_frame(gf)
+  print(dg.ok and dg.frame.frame_type == http2.FRAME_GOAWAY and dg.frame.payload.len() == 8)
+  let hdrs = [
+    http2.H2Header { name: ":method", value: "GET" },
+    http2.H2Header { name: ":scheme", value: "https" },
+    http2.H2Header { name: ":path", value: "/" },
+    http2.H2Header { name: "x-pranish", value: "v0.2" }
+  ]
+  let hb = http2.hpack_encode(hdrs)
+  let hf = http2.encode_frame(http2.H2Frame { frame_type: http2.FRAME_HEADERS, flags: http2.FLAG_END_HEADERS, stream_id: 3, payload: hb })
+  let dh = http2.decode_frame(hf)
+  print(dh.ok and dh.frame.stream_id == 3)
+  let dec_h = http2.hpack_decode(dh.frame.payload)
+  print(dec_h.len() == 4)
+  print(dec_h[0].name == ":method" and dec_h[0].value == "GET")
+  print(dec_h[3].name == "x-pranish" and dec_h[3].value == "v0.2")
+}

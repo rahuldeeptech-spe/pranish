@@ -1,0 +1,68 @@
+@packed
+struct PackedHdr {
+  tag: u8
+  val: u64
+}
+
+struct NormalHdr {
+  tag: u8
+  val: u64
+}
+
+struct Pair {
+  a: u64
+  b: u64
+}
+
+fn dummy_alloc(n: u64) -> u64 {
+  return n
+}
+
+fn dummy_free(_p: u64) {}
+
+fn main() {
+  print(size_of<PackedHdr>(), align_of<PackedHdr>(), offset_of<PackedHdr>("val"))
+  print(size_of<NormalHdr>(), align_of<NormalHdr>(), offset_of<NormalHdr>("val"))
+  var x: u64 = 10
+  var y: u32 = 5
+  var out_v: u64 = 0
+  var pair = Pair { a: 111, b: 222 }
+  unsafe {
+    let ax = addr_of(x)
+    atomic_store_u64(ax, 42, "release")
+    let l1 = atomic_load_u64(ax, "acquire")
+    let old = atomic_fetch_add_u64(ax, 8, "acq_rel")
+    let ok1 = atomic_cas_u64(ax, 50, 99, "seq_cst")
+    let ok2 = atomic_cas_u64(ax, 50, 100, "relaxed")
+    let l2 = atomic_load_u64(ax, "seq_cst")
+    atomic_fence("seq_cst")
+    print(l1, old, ok1, ok2, l2)
+
+    let ay = addr_of(y)
+    let yold = atomic_fetch_add_u32(ay, 7, "seq_cst")
+    let ycas = atomic_cas_u32(ay, 12, 25, "acq_rel")
+    print(yold, ycas, atomic_load_u32(ay, "acquire"))
+
+    let pa: Ptr<u64> = ptr_of<u64>(pair.a)
+    let pb: Ptr<u64> = ptr_offset<u64>(pa, 1)
+    let ra = ptr_read<u64>(pa)
+    let rb = ptr_read<u64>(pb)
+    ptr_write<u64>(pb, 333)
+    let rb2 = ptr_read<u64>(pb)
+    let diff = ptr_addr<u64>(pb) - ptr_addr<u64>(pa)
+    print(ra, rb, rb2, diff)
+
+    let in_v: u64 = 77
+    asm("", out("=r", out_v), in("0", in_v), clobber("cc"), clobber("memory"))
+    print(out_v)
+
+    let buf = alloc_bytes(32)
+    let bp: Ptr<u64> = ptr_from<u64>(buf)
+    ptr_write<u64>(bp, 12345)
+    print(ptr_read<u64>(bp))
+    free_bytes(buf)
+    set_allocator(dummy_alloc, dummy_free)
+    reset_allocator()
+    print("alloc ok")
+  }
+}

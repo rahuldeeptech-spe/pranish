@@ -1,0 +1,11 @@
+fn keep<T>(x: T) {
+  scope {
+    spawn {
+      print(x)
+    }
+  }
+}
+
+fn main() {
+  keep(1)
+}

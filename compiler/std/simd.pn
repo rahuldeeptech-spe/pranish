@@ -1,0 +1,329 @@
+import std.sys
+import std.math
+
+pub struct F32x4 {
+  pub a: f32
+  pub b: f32
+  pub c: f32
+  pub d: f32
+}
+
+pub struct F64x2 {
+  pub a: f64
+  pub b: f64
+}
+
+pub struct I64x2 {
+  pub a: i64
+  pub b: i64
+}
+
+fn min32(x: f32, y: f32) -> f32 {
+  if x < y { return x }
+  return y
+}
+
+fn max32(x: f32, y: f32) -> f32 {
+  if x > y { return x }
+  return y
+}
+
+fn abs32(x: f32) -> f32 {
+  let zero: f32 = 0.0
+  if x < zero { return -x }
+  return x
+}
+
+fn sqrt32(x: f32) -> f32 {
+  if x < 0.0 { return 0.0 }
+  return f32.from(math.sqrt(x as f64)) ?? 0.0
+}
+
+fn min64(x: f64, y: f64) -> f64 {
+  if x < y { return x }
+  return y
+}
+
+fn max64(x: f64, y: f64) -> f64 {
+  if x > y { return x }
+  return y
+}
+
+fn mini64(x: i64, y: i64) -> i64 {
+  if x < y { return x }
+  return y
+}
+
+fn maxi64(x: i64, y: i64) -> i64 {
+  if x > y { return x }
+  return y
+}
+
+impl F32x4 {
+  pub fn splat(v: f32) -> F32x4 {
+    return F32x4 { a: v, b: v, c: v, d: v }
+  }
+
+  pub fn load(xs: [f32], offset: i64) -> F32x4 {
+    let n = xs.len()
+    let v0: f32 = if offset >= 0 and offset < n { xs[offset] } else { 0.0 }
+    let v1: f32 = if offset + 1 >= 0 and offset + 1 < n { xs[offset + 1] } else { 0.0 }
+    let v2: f32 = if offset + 2 >= 0 and offset + 2 < n { xs[offset + 2] } else { 0.0 }
+    let v3: f32 = if offset + 3 >= 0 and offset + 3 < n { xs[offset + 3] } else { 0.0 }
+    return F32x4 { a: v0, b: v1, c: v2, d: v3 }
+  }
+
+  pub fn store(self, mut xs: [f32], offset: i64) {
+    let n = xs.len()
+    if offset >= 0 and offset < n { xs[offset] = self.a }
+    if offset + 1 >= 0 and offset + 1 < n { xs[offset + 1] = self.b }
+    if offset + 2 >= 0 and offset + 2 < n { xs[offset + 2] = self.c }
+    if offset + 3 >= 0 and offset + 3 < n { xs[offset + 3] = self.d }
+  }
+
+  pub fn add(self, o: F32x4) -> F32x4 {
+    return F32x4 { a: self.a + o.a, b: self.b + o.b, c: self.c + o.c, d: self.d + o.d }
+  }
+
+  pub fn sub(self, o: F32x4) -> F32x4 {
+    return F32x4 { a: self.a - o.a, b: self.b - o.b, c: self.c - o.c, d: self.d - o.d }
+  }
+
+  pub fn mul(self, o: F32x4) -> F32x4 {
+    return F32x4 { a: self.a * o.a, b: self.b * o.b, c: self.c * o.c, d: self.d * o.d }
+  }
+
+  pub fn div(self, o: F32x4) -> F32x4 {
+    return F32x4 {
+      a: if o.a == 0.0 { 0.0 } else { self.a / o.a },
+      b: if o.b == 0.0 { 0.0 } else { self.b / o.b },
+      c: if o.c == 0.0 { 0.0 } else { self.c / o.c },
+      d: if o.d == 0.0 { 0.0 } else { self.d / o.d }
+    }
+  }
+
+  pub fn fma(self, b: F32x4, c: F32x4) -> F32x4 {
+    return F32x4 {
+      a: self.a * b.a + c.a,
+      b: self.b * b.b + c.b,
+      c: self.c * b.c + c.c,
+      d: self.d * b.d + c.d
+    }
+  }
+
+  pub fn min(self, o: F32x4) -> F32x4 {
+    return F32x4 {
+      a: min32(self.a, o.a),
+      b: min32(self.b, o.b),
+      c: min32(self.c, o.c),
+      d: min32(self.d, o.d)
+    }
+  }
+
+  pub fn max(self, o: F32x4) -> F32x4 {
+    return F32x4 {
+      a: max32(self.a, o.a),
+      b: max32(self.b, o.b),
+      c: max32(self.c, o.c),
+      d: max32(self.d, o.d)
+    }
+  }
+
+  pub fn dot(self, o: F32x4) -> f32 {
+    return self.a * o.a + self.b * o.b + self.c * o.c + self.d * o.d
+  }
+
+  pub fn sum(self) -> f32 {
+    return self.a + self.b + self.c + self.d
+  }
+
+  pub fn abs(self) -> F32x4 {
+    return F32x4 {
+      a: abs32(self.a),
+      b: abs32(self.b),
+      c: abs32(self.c),
+      d: abs32(self.d)
+    }
+  }
+
+  pub fn sqrt(self) -> F32x4 {
+    return F32x4 {
+      a: sqrt32(self.a),
+      b: sqrt32(self.b),
+      c: sqrt32(self.c),
+      d: sqrt32(self.d)
+    }
+  }
+}
+
+impl F64x2 {
+  pub fn splat(v: f64) -> F64x2 {
+    return F64x2 { a: v, b: v }
+  }
+
+  pub fn add(self, o: F64x2) -> F64x2 {
+    return F64x2 { a: self.a + o.a, b: self.b + o.b }
+  }
+
+  pub fn sub(self, o: F64x2) -> F64x2 {
+    return F64x2 { a: self.a - o.a, b: self.b - o.b }
+  }
+
+  pub fn mul(self, o: F64x2) -> F64x2 {
+    return F64x2 { a: self.a * o.a, b: self.b * o.b }
+  }
+
+  pub fn div(self, o: F64x2) -> F64x2 {
+    return F64x2 {
+      a: if o.a == 0.0 { 0.0 } else { self.a / o.a },
+      b: if o.b == 0.0 { 0.0 } else { self.b / o.b }
+    }
+  }
+
+  pub fn fma(self, b: F64x2, c: F64x2) -> F64x2 {
+    return F64x2 { a: self.a * b.a + c.a, b: self.b * b.b + c.b }
+  }
+
+  pub fn min(self, o: F64x2) -> F64x2 {
+    return F64x2 { a: min64(self.a, o.a), b: min64(self.b, o.b) }
+  }
+
+  pub fn max(self, o: F64x2) -> F64x2 {
+    return F64x2 { a: max64(self.a, o.a), b: max64(self.b, o.b) }
+  }
+
+  pub fn dot(self, o: F64x2) -> f64 {
+    return self.a * o.a + self.b * o.b
+  }
+
+  pub fn sum(self) -> f64 {
+    return self.a + self.b
+  }
+
+  pub fn abs(self) -> F64x2 {
+    return F64x2 { a: math.abs(self.a), b: math.abs(self.b) }
+  }
+
+  pub fn sqrt(self) -> F64x2 {
+    return F64x2 { a: math.sqrt(self.a), b: math.sqrt(self.b) }
+  }
+}
+
+impl I64x2 {
+  pub fn splat(v: i64) -> I64x2 {
+    return I64x2 { a: v, b: v }
+  }
+
+  pub fn add(self, o: I64x2) -> I64x2 {
+    return I64x2 { a: self.a + o.a, b: self.b + o.b }
+  }
+
+  pub fn sub(self, o: I64x2) -> I64x2 {
+    return I64x2 { a: self.a - o.a, b: self.b - o.b }
+  }
+
+  pub fn mul(self, o: I64x2) -> I64x2 {
+    return I64x2 { a: self.a * o.a, b: self.b * o.b }
+  }
+
+  pub fn bit_and(self, o: I64x2) -> I64x2 {
+    return I64x2 { a: self.a & o.a, b: self.b & o.b }
+  }
+
+  pub fn bit_or(self, o: I64x2) -> I64x2 {
+    return I64x2 { a: self.a | o.a, b: self.b | o.b }
+  }
+
+  pub fn bit_xor(self, o: I64x2) -> I64x2 {
+    return I64x2 { a: self.a ^ o.a, b: self.b ^ o.b }
+  }
+
+  pub fn min(self, o: I64x2) -> I64x2 {
+    return I64x2 { a: mini64(self.a, o.a), b: mini64(self.b, o.b) }
+  }
+
+  pub fn max(self, o: I64x2) -> I64x2 {
+    return I64x2 { a: maxi64(self.a, o.a), b: maxi64(self.b, o.b) }
+  }
+
+  pub fn sum(self) -> i64 {
+    return self.a + self.b
+  }
+}
+
+pub fn sum_f64(a: [f64]) -> f64 {
+  let n = a.len()
+  var acc = F64x2.splat(0.0)
+  var i = 0
+  while i + 1 < n {
+    acc = acc.add(F64x2 { a: a[i], b: a[i + 1] })
+    i += 2
+  }
+  var total = acc.sum()
+  if i < n { total += a[i] }
+  return total
+}
+
+pub fn dot_f64(a: [f64], b: [f64]) -> f64 {
+  return sys.simd_dot_f64(a, b)
+}
+
+pub fn saxpy_f64(alpha: f64, x: [f64], y: [f64]) -> [f64] {
+  let n = mini64(x.len(), y.len())
+  let va = F64x2.splat(alpha)
+  var out: [f64] = []
+  var i = 0
+  while i + 1 < n {
+    let vx = F64x2 { a: x[i], b: x[i + 1] }
+    let vy = F64x2 { a: y[i], b: y[i + 1] }
+    let vr = va.fma(vx, vy)
+    out.push(vr.a)
+    out.push(vr.b)
+    i += 2
+  }
+  if i < n { out.push(alpha * x[i] + y[i]) }
+  return out
+}
+
+pub fn isa() -> str { return sys.simd_isa() }
+pub fn add_f64(a: [f64], b: [f64]) -> [f64] { return sys.simd_add_f64(a, b) }
+pub fn mul_f64(a: [f64], b: [f64]) -> [f64] { return sys.simd_mul_f64(a, b) }
+pub fn axpy_f64(alpha: f64, x: [f64], y: [f64]) -> [f64] { return sys.simd_axpy_f64(alpha, x, y) }
+pub fn xor_bytes(a: [u8], b: [u8]) -> [u8] { return sys.simd_xor_bytes(a, b) }
+pub fn get_bits_u64(word: u64, shift: u64, width: u64) -> u64 {
+  if width == 0 { return 0 }
+  if shift >= 64 { return 0 }
+  if width >= 64 { return word >> shift }
+  let mask: u64 = (1 << width) - 1
+  return (word >> shift) & mask
+}
+pub fn set_bits_u64(word: u64, shift: u64, width: u64, val: u64) -> u64 {
+  if width == 0 { return word }
+  if shift >= 64 { return word }
+  let mask: u64 = if width >= 64 { 0xFFFFFFFFFFFFFFFF } else { (1 << width) - 1 }
+  let cleared: u64 = word & (0xFFFFFFFFFFFFFFFF ^ (mask << shift))
+  return cleared | ((val & mask) << shift)
+}
+
+pub fn sum_i64(a: [i64]) -> i64 {
+  var acc: i64 = 0
+  for v in a { acc = acc + v }
+  return acc
+}
+
+pub fn scale_f64(a: [f64], s: f64) -> [f64] {
+  var out: [f64] = []
+  for v in a { out.push(v * s) }
+  return out
+}
+
+pub fn clamp_f64(a: [f64], lo: f64, hi: f64) -> [f64] {
+  var out: [f64] = []
+  for v in a {
+    var x = v
+    if x < lo { x = lo }
+    if x > hi { x = hi }
+    out.push(x)
+  }
+  return out
+}

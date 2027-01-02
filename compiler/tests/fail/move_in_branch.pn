@@ -1,0 +1,8 @@
+fn main() {
+  let a = [1]
+  if a.len() > 0 {
+    let b = a
+    print(b)
+  }
+  print(a)
+}

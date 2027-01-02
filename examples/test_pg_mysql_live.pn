@@ -1,0 +1,93 @@
+import std.mysql
+import std.pg
+
+struct PgUser {
+  id: i64
+  name: str
+  score: f64
+  active: bool
+  note: str?
+}
+
+struct MyUser {
+  id: i64
+  name: str
+  score: f64
+  active: bool
+  note: str?
+}
+
+fn test_postgres() fails pg.PgError {
+  var conn = pg.connect("127.0.0.1", 5432, "pranish", "pranish_pass", "pranish_test")?
+  conn.exec("DROP TABLE IF EXISTS pranish_live_users")?
+  conn.exec("CREATE TABLE pranish_live_users (id INT PRIMARY KEY, name TEXT NOT NULL, score DOUBLE PRECISION NOT NULL, active BOOLEAN NOT NULL, note TEXT)")?
+
+  let n1 = conn.exec_params(
+    "INSERT INTO pranish_live_users (id, name, score, active, note) VALUES (\$1, \$2, \$3, \$4, \$5)",
+    ["1", "Asha", "98.5", "true", "first"]
+  )?
+  let n2 = conn.exec_params(
+    "INSERT INTO pranish_live_users (id, name, score, active, note) VALUES (\$1, \$2, \$3, \$4, \$5)",
+    ["2", "आशा", "77.25", "false", .None]
+  )?
+  print("pg inserted:", n1, n2)
+
+  let res = conn.query_params(
+    "SELECT id, name, score, active, note FROM pranish_live_users WHERE id >= \$1 ORDER BY id",
+    ["1"]
+  )?
+  let users = pg.map_rows(res, fn(r) => PgUser {
+    id: r.get_i64("id") ?? 0
+    name: r.get_by_name("name") ?? ""
+    score: r.get_f64("score") ?? 0.0
+    active: r.get_bool("active") ?? false
+    note: r.get_by_name("note")
+  })
+  assert users.len() == 2
+  assert users[0].id == 1 and users[0].name == "Asha" and users[0].active
+  assert users[1].id == 2 and users[1].name == "आशा" and not users[1].active
+  print("pg rows:", users[0].name, users[0].score, users[1].name, users[1].note ?? "null")
+
+  conn.exec("DROP TABLE pranish_live_users")?
+  conn.close()
+}
+
+fn test_mysql() fails mysql.MysqlError {
+  var conn = mysql.connect("127.0.0.1", 3306, "pranish", "pranish_pass", "pranish_test")?
+  conn.exec("DROP TABLE IF EXISTS pranish_live_users")?
+  conn.exec("CREATE TABLE pranish_live_users (id INT PRIMARY KEY, name VARCHAR(100) NOT NULL, score DOUBLE NOT NULL, active BOOLEAN NOT NULL, note VARCHAR(100))")?
+
+  let n1 = conn.exec_params(
+    "INSERT INTO pranish_live_users (id, name, score, active, note) VALUES (?, ?, ?, ?, ?)",
+    ["1", "Asha", "98.5", "1", "first"]
+  )?
+  let n2 = conn.exec_params(
+    "INSERT INTO pranish_live_users (id, name, score, active, note) VALUES (?, ?, ?, ?, ?)",
+    ["2", "आशा", "77.25", "0", .None]
+  )?
+  print("mysql inserted:", n1, n2)
+
+  let res = conn.query_params(
+    "SELECT id, name, score, active, note FROM pranish_live_users WHERE id >= ? ORDER BY id",
+    ["1"]
+  )?
+  let users = mysql.map_rows(res, fn(r) => MyUser {
+    id: r.get_i64("id") ?? 0
+    name: r.get_by_name("name") ?? ""
+    score: r.get_f64("score") ?? 0.0
+    active: r.get_bool("active") ?? false
+    note: r.get_by_name("note")
+  })
+  assert users.len() == 2
+  assert users[0].id == 1 and users[0].name == "Asha" and users[0].active
+  assert users[1].id == 2 and users[1].name == "आशा" and not users[1].active
+  print("mysql rows:", users[0].name, users[0].score, users[1].name, users[1].note ?? "null")
+
+  conn.exec("DROP TABLE pranish_live_users")?
+  conn.close()
+}
+
+fn main() fails {
+  test_postgres()?
+  test_mysql()?
+}

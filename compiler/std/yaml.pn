@@ -1,0 +1,1310 @@
+import std.sys
+
+const MAX_DEPTH: i64 = 200
+
+pub enum YamlValue {
+  Null
+  Bool(bool)
+  Int(i64)
+  Float(f64)
+  Str(str)
+  Seq([YamlValue])
+  Map(Map<str, YamlValue>)
+}
+
+pub enum YamlError {
+  Invalid(str, i64)
+}
+
+struct Reader {
+  text: str
+  at: i64
+}
+
+fn is_hspace(b: u8) -> bool {
+  return b == 32 or b == 9
+}
+
+fn is_eol(b: u8) -> bool {
+  return b == 0 or b == 10 or b == 13
+}
+
+fn is_digit(b: u8) -> bool {
+  return b >= 48 and b <= 57
+}
+
+fn str_lt(a: str, b: str) -> bool {
+  let la = a.byte_len()
+  let lb = b.byte_len()
+  var n = la
+  if lb < n { n = lb }
+  var i = 0
+  while i < n {
+    let ba = a.byte_at(i)
+    let bb = b.byte_at(i)
+    if ba < bb { return true }
+    if ba > bb { return false }
+    i += 1
+  }
+  return la < lb
+}
+
+fn sort_keys(raw: [str]) -> [str] {
+  var xs = raw.clone()
+  var i = 1
+  while i < xs.len() {
+    var j = i
+    while j > 0 and str_lt(xs[j], xs[j - 1]) {
+      let tmp = xs[j].clone()
+      xs[j] = xs[j - 1].clone()
+      xs[j - 1] = tmp
+      j -= 1
+    }
+    i += 1
+  }
+  return xs
+}
+
+fn trim_end_hspace(s: str) -> str {
+  var end = s.byte_len()
+  while end > 0 and is_hspace(s.byte_at(end - 1)) {
+    end -= 1
+  }
+  return s.slice(0, end)
+}
+
+fn is_int_literal(s: str) -> bool {
+  let n = s.byte_len()
+  if n == 0 { return false }
+  var i = 0
+  if s.byte_at(0) == 43 or s.byte_at(0) == 45 {
+    i = 1
+  }
+  if i >= n { return false }
+  while i < n {
+    if not is_digit(s.byte_at(i)) { return false }
+    i += 1
+  }
+  return true
+}
+
+fn is_float_literal(s: str) -> bool {
+  let n = s.byte_len()
+  if n == 0 { return false }
+  var i = 0
+  if s.byte_at(0) == 43 or s.byte_at(0) == 45 {
+    i = 1
+  }
+  if i >= n { return false }
+  var digits_before = 0
+  while i < n and is_digit(s.byte_at(i)) {
+    digits_before += 1
+    i += 1
+  }
+  var has_dot = false
+  var digits_after = 0
+  if i < n and s.byte_at(i) == 46 {
+    has_dot = true
+    i += 1
+    while i < n and is_digit(s.byte_at(i)) {
+      digits_after += 1
+      i += 1
+    }
+  }
+  if digits_before == 0 and digits_after == 0 { return false }
+  var has_exp = false
+  if i < n and (s.byte_at(i) == 101 or s.byte_at(i) == 69) {
+    has_exp = true
+    i += 1
+    if i < n and (s.byte_at(i) == 43 or s.byte_at(i) == 45) {
+      i += 1
+    }
+    var exp_digits = 0
+    while i < n and is_digit(s.byte_at(i)) {
+      exp_digits += 1
+      i += 1
+    }
+    if exp_digits == 0 { return false }
+  }
+  if i != n { return false }
+  return has_dot or has_exp
+}
+
+fn classify_plain(raw: str) -> YamlValue {
+  let s = trim_end_hspace(raw)
+  if s.byte_len() == 0 or s == "null" or s == "Null" or s == "NULL" or s == "~" {
+    return .Null
+  }
+  if s == "true" or s == "True" or s == "TRUE" or s == "yes" or s == "Yes" or s == "YES" {
+    return .Bool(true)
+  }
+  if s == "false" or s == "False" or s == "FALSE" or s == "no" or s == "No" or s == "NO" {
+    return .Bool(false)
+  }
+  if is_int_literal(s) {
+    let v = i64.parse(s) catch _e {
+      return .Str(s)
+    }
+    return .Int(v)
+  }
+  if is_float_literal(s) {
+    let v = f64.parse(s) catch _e {
+      return .Str(s)
+    }
+    return .Float(v)
+  }
+  return .Str(s)
+}
+
+fn make_indent(spaces: i64) -> str {
+  var out = ""
+  var i = 0
+  while i < spaces {
+    out = "${out} "
+    i += 1
+  }
+  return out
+}
+
+fn needs_quote(s: str) -> bool {
+  let n = s.byte_len()
+  if n == 0 { return true }
+  if s == "null" or s == "Null" or s == "NULL" or s == "~" { return true }
+  if s == "true" or s == "True" or s == "TRUE" or s == "yes" or s == "Yes" or s == "YES" { return true }
+  if s == "false" or s == "False" or s == "FALSE" or s == "no" or s == "No" or s == "NO" { return true }
+  if is_int_literal(s) or is_float_literal(s) { return true }
+  let first = s.byte_at(0)
+  let last = s.byte_at(n - 1)
+  if is_hspace(first) or is_hspace(last) { return true }
+  if first == 45 or first == 63 or first == 58 or first == 35 or first == 38 or first == 42 or first == 33 or first == 124 or first == 62 or first == 39 or first == 34 or first == 37 or first == 64 or first == 96 or first == 91 or first == 93 or first == 123 or first == 125 or first == 44 {
+    return true
+  }
+  var i = 0
+  while i < n {
+    let b = s.byte_at(i)
+    if b < 32 or b == 127 or b == 34 or b == 92 { return true }
+    if b == 58 {
+      if i + 1 >= n or is_hspace(s.byte_at(i + 1)) { return true }
+    }
+    if b == 35 and i > 0 and is_hspace(s.byte_at(i - 1)) { return true }
+    if b == 91 or b == 93 or b == 123 or b == 125 or b == 44 { return true }
+    i += 1
+  }
+  return false
+}
+
+fn quote_str(s: str) -> str {
+  var out = "\""
+  var start = 0
+  var i = 0
+  while i < s.byte_len() {
+    let b = s.byte_at(i)
+    var esc = ""
+    if b == 34 { esc = "\\\"" } else if b == 92 { esc = "\\\\" } else if b == 10 { esc = "\\n" } else if b == 13 { esc = "\\r" } else if b == 9 { esc = "\\t" } else if b == 8 { esc = "\\b" } else if b == 12 { esc = "\\f" }
+    if esc.byte_len() > 0 {
+      out = "${out}${s.slice(start, i)}${esc}"
+      start = i + 1
+    }
+    i += 1
+  }
+  return "${out}${s.slice(start, s.byte_len())}\""
+}
+
+fn format_str(s: str) -> str {
+  if needs_quote(s) { return quote_str(s) }
+  return s
+}
+
+fn format_float(f: f64) -> str {
+  let s = "${f}"
+  var i = 0
+  while i < s.byte_len() {
+    let b = s.byte_at(i)
+    if b == 46 or b == 101 or b == 69 { return s }
+    i += 1
+  }
+  return "${s}.0"
+}
+
+fn is_scalar_or_empty(v: YamlValue) -> bool {
+  match v {
+    .Seq(xs) => return xs.len() == 0
+    .Map(m) => return m.keys().len() == 0
+    _ => return true
+  }
+}
+
+fn stringify_inline(v: YamlValue) -> str {
+  match v {
+    .Null => return "null"
+    .Bool(b) => {
+      if b { return "true" }
+      return "false"
+    }
+    .Int(n) => return "${n}"
+    .Float(f) => return format_float(f)
+    .Str(s) => return format_str(s)
+    .Seq(xs) => {
+      if xs.len() == 0 { return "[]" }
+      var out = "["
+      var i = 0
+      while i < xs.len() {
+        if i > 0 { out = "${out}, " }
+        out = "${out}${stringify_inline(xs[i])}"
+        i += 1
+      }
+      return "${out}]"
+    }
+    .Map(m) => {
+      let ks = sort_keys(m.keys())
+      if ks.len() == 0 { return "{}" }
+      var out = "{"
+      var i = 0
+      while i < ks.len() {
+        if i > 0 { out = "${out}, " }
+        let k = ks[i]
+        out = "${out}${format_str(k)}: ${stringify_inline(m[k])}"
+        i += 1
+      }
+      return "${out}}"
+    }
+  }
+}
+
+fn stringify_block(v: YamlValue, indent: i64) -> str {
+  match v {
+    .Seq(xs) => {
+      if xs.len() == 0 { return "${make_indent(indent)}[]" }
+      let pad = make_indent(indent)
+      var out = ""
+      var i = 0
+      while i < xs.len() {
+        if i > 0 { out = "${out}\n" }
+        let item = xs[i].clone()
+        if is_scalar_or_empty(item) {
+          out = "${out}${pad}- ${stringify_inline(item)}"
+        } else {
+          out = "${out}${pad}-\n${stringify_block(item, indent + 2)}"
+        }
+        i += 1
+      }
+      return out
+    }
+    .Map(m) => {
+      let ks = sort_keys(m.keys())
+      if ks.len() == 0 { return "${make_indent(indent)}{}" }
+      let pad = make_indent(indent)
+      var out = ""
+      var i = 0
+      while i < ks.len() {
+        if i > 0 { out = "${out}\n" }
+        let k = ks[i]
+        let val = m[k].clone()
+        let fk = format_str(k)
+        if is_scalar_or_empty(val) {
+          out = "${out}${pad}${fk}: ${stringify_inline(val)}"
+        } else {
+          out = "${out}${pad}${fk}:\n${stringify_block(val, indent + 2)}"
+        }
+        i += 1
+      }
+      return out
+    }
+    _ => return "${make_indent(indent)}${stringify_inline(v)}"
+  }
+}
+
+pub fn parse(src: str) -> YamlValue fails YamlError {
+  var r = Reader { text: src, at: 0 }
+  return r.document()?
+}
+
+pub fn stringify(v: YamlValue) -> str {
+  return stringify_block(v, 0)
+}
+
+pub fn get(v: YamlValue, key: str) -> YamlValue? {
+  match v {
+    .Map(m) => {
+      if m.has(key) { return m[key].clone() }
+      return .None
+    }
+    _ => return .None
+  }
+}
+
+pub fn index(v: YamlValue, i: i64) -> YamlValue? {
+  match v {
+    .Seq(xs) => {
+      if i >= 0 and i < xs.len() { return xs[i].clone() }
+      return .None
+    }
+    _ => return .None
+  }
+}
+
+pub fn as_str(v: YamlValue) -> str? {
+  match v {
+    .Str(s) => return s
+    _ => return .None
+  }
+}
+
+pub fn as_int(v: YamlValue) -> i64? {
+  match v {
+    .Int(n) => return n
+    _ => return .None
+  }
+}
+
+pub fn as_bool(v: YamlValue) -> bool? {
+  match v {
+    .Bool(b) => return b
+    _ => return .None
+  }
+}
+
+pub fn as_float(v: YamlValue) -> f64? {
+  match v {
+    .Float(f) => return f
+    _ => return .None
+  }
+}
+
+impl Reader {
+  fn peek(self) -> u8 {
+    if self.at >= self.text.byte_len() { return 0 }
+    return self.text.byte_at(self.at)
+  }
+
+  fn peek_at(self, offset: i64) -> u8 {
+    let idx = self.at + offset
+    if idx < 0 or idx >= self.text.byte_len() { return 0 }
+    return self.text.byte_at(idx)
+  }
+
+  fn skip_hspace(mut self) {
+    while self.at < self.text.byte_len() and is_hspace(self.peek()) {
+      self.at += 1
+    }
+  }
+
+  fn skip_eol(mut self) -> bool {
+    let b = self.peek()
+    if b == 10 {
+      self.at += 1
+      return true
+    }
+    if b == 13 {
+      self.at += 1
+      if self.peek() == 10 { self.at += 1 }
+      return true
+    }
+    return false
+  }
+
+  fn skip_to_eol(mut self) {
+    while self.at < self.text.byte_len() and not is_eol(self.peek()) {
+      self.at += 1
+    }
+  }
+
+  fn skip_blank_and_comments(mut self) fails YamlError {
+    while self.at < self.text.byte_len() {
+      let line_start = self.at
+      while self.at < self.text.byte_len() and self.peek() == 32 {
+        self.at += 1
+      }
+      if self.peek() == 9 {
+        self.skip_hspace()
+        if is_eol(self.peek()) or self.peek() == 35 {
+          self.skip_to_eol()
+          let _ = self.skip_eol()
+          continue
+        }
+        fail .Invalid("tabs cannot be used for indentation", self.at)
+      }
+      if is_eol(self.peek()) {
+        if not self.skip_eol() { break }
+        continue
+      }
+      if self.peek() == 35 {
+        self.skip_to_eol()
+        let _ = self.skip_eol()
+        continue
+      }
+      self.at = line_start
+      break
+    }
+  }
+
+  fn peek_indent(self) -> i64 fails YamlError {
+    var i = self.at
+    while i < self.text.byte_len() and self.text.byte_at(i) == 32 {
+      i += 1
+    }
+    if i < self.text.byte_len() and self.text.byte_at(i) == 9 {
+      fail .Invalid("tabs cannot be used for indentation", i)
+    }
+    return i - self.at
+  }
+
+  fn is_doc_marker_at(self, pos: i64, marker: u8) -> bool {
+    if pos + 3 > self.text.byte_len() { return false }
+    if self.text.byte_at(pos) != marker or self.text.byte_at(pos + 1) != marker or self.text.byte_at(pos + 2) != marker {
+      return false
+    }
+    if pos + 3 == self.text.byte_len() { return true }
+    let after = self.text.byte_at(pos + 3)
+    return is_hspace(after) or is_eol(after)
+  }
+
+  fn finish_inline(mut self) fails YamlError {
+    self.skip_hspace()
+    if self.peek() == 35 {
+      self.skip_to_eol()
+    }
+    if self.at >= self.text.byte_len() { return }
+    if self.skip_eol() { return }
+    fail .Invalid("unexpected trailing content on line", self.at)
+  }
+
+  fn hex_code(mut self, count: i64) -> str fails YamlError {
+    let start = self.at
+    var n: i64 = 0
+    var i = 0
+    while i < count {
+      let c = self.peek() as i64
+      var d: i64 = 0
+      if c >= 48 and c <= 57 { d = c - 48 } else if c >= 65 and c <= 70 { d = c - 55 } else if c >= 97 and c <= 102 { d = c - 87 } else { fail .Invalid("invalid hex escape", start) }
+      n = n * 16 + d
+      self.at += 1
+      i += 1
+    }
+    if n > 0x10FFFF or (n >= 0xD800 and n <= 0xDFFF) {
+      fail .Invalid("invalid unicode scalar in escape", start)
+    }
+    return sys.from_code(n)
+  }
+
+  fn read_double_quoted(mut self) -> str fails YamlError {
+    let open_at = self.at
+    self.at += 1
+    var out = ""
+    var start = self.at
+    while self.at < self.text.byte_len() {
+      let b = self.peek()
+      if b == 34 {
+        let part = self.text.slice(start, self.at)
+        self.at += 1
+        return "${out}${part}"
+      }
+      if b == 10 or b == 13 {
+        fail .Invalid("unclosed double-quoted string", open_at)
+      }
+      if b == 92 {
+        let part = self.text.slice(start, self.at)
+        self.at += 1
+        if self.at >= self.text.byte_len() {
+          fail .Invalid("unterminated escape sequence", self.at - 1)
+        }
+        let e = self.peek()
+        self.at += 1
+        var extra = ""
+        if e == 34 { extra = "\"" } else if e == 92 { extra = "\\" } else if e == 47 { extra = "/" } else if e == 48 { extra = sys.from_code(0) } else if e == 97 { extra = sys.from_code(7) } else if e == 98 { extra = sys.from_code(8) } else if e == 102 { extra = sys.from_code(12) } else if e == 110 { extra = "\n" } else if e == 114 { extra = "\r" } else if e == 116 { extra = "\t" } else if e == 118 { extra = sys.from_code(11) } else if e == 32 { extra = " " } else if e == 120 { extra = self.hex_code(2)? } else if e == 117 { extra = self.hex_code(4)? } else if e == 85 { extra = self.hex_code(8)? } else { fail .Invalid("unknown escape in string", self.at - 2) }
+        out = "${out}${part}${extra}"
+        start = self.at
+        continue
+      }
+      self.at += 1
+    }
+    fail .Invalid("unclosed double-quoted string", open_at)
+  }
+
+  fn read_single_quoted(mut self) -> str fails YamlError {
+    let open_at = self.at
+    self.at += 1
+    var out = ""
+    var start = self.at
+    while self.at < self.text.byte_len() {
+      let b = self.peek()
+      if b == 39 {
+        if self.peek_at(1) == 39 {
+          let part = self.text.slice(start, self.at)
+          out = "${out}${part}'"
+          self.at += 2
+          start = self.at
+          continue
+        }
+        let part = self.text.slice(start, self.at)
+        self.at += 1
+        return "${out}${part}"
+      }
+      if b == 10 or b == 13 {
+        fail .Invalid("unclosed single-quoted string", open_at)
+      }
+      self.at += 1
+    }
+    fail .Invalid("unclosed single-quoted string", open_at)
+  }
+
+  fn read_plain_scalar_line(mut self) -> str {
+    let start = self.at
+    var prev_space = false
+    while self.at < self.text.byte_len() {
+      let b = self.peek()
+      if is_eol(b) { break }
+      if b == 35 and prev_space { break }
+      prev_space = is_hspace(b)
+      self.at += 1
+    }
+    return trim_end_hspace(self.text.slice(start, self.at))
+  }
+
+  fn skip_flow_ws(mut self) {
+    while self.at < self.text.byte_len() {
+      let b = self.peek()
+      if is_hspace(b) or b == 10 or b == 13 {
+        self.at += 1
+        continue
+      }
+      if b == 35 {
+        self.skip_to_eol()
+        continue
+      }
+      break
+    }
+  }
+
+  fn read_flow_scalar_text(mut self, stop_on_colon: bool) -> str {
+    let start = self.at
+    var prev_space = false
+    while self.at < self.text.byte_len() {
+      let b = self.peek()
+      if is_eol(b) or b == 44 or b == 93 or b == 125 { break }
+      if b == 35 and prev_space { break }
+      if stop_on_colon and b == 58 {
+        let nxt = self.peek_at(1)
+        if is_hspace(nxt) or is_eol(nxt) or nxt == 44 or nxt == 93 or nxt == 125 {
+          break
+        }
+      }
+      prev_space = is_hspace(b)
+      self.at += 1
+    }
+    return trim_end_hspace(self.text.slice(start, self.at))
+  }
+
+  fn flow_value(mut self, depth: i64) -> YamlValue fails YamlError {
+    if depth > MAX_DEPTH {
+      fail .Invalid("YAML nested too deeply", self.at)
+    }
+    self.skip_flow_ws()
+    let b = self.peek()
+    if b == 91 { return self.flow_seq(depth + 1)? }
+    if b == 123 { return self.flow_map(depth + 1)? }
+    if b == 34 { return .Str(self.read_double_quoted()?) }
+    if b == 39 { return .Str(self.read_single_quoted()?) }
+    let raw = self.read_flow_scalar_text(false)
+    return classify_plain(raw)
+  }
+
+  fn flow_seq(mut self, depth: i64) -> YamlValue fails YamlError {
+    let open_at = self.at
+    self.at += 1
+    var items: [YamlValue] = []
+    self.skip_flow_ws()
+    if self.peek() == 93 {
+      self.at += 1
+      return .Seq(items)
+    }
+    while true {
+      self.skip_flow_ws()
+      if self.peek() == 93 {
+        self.at += 1
+        break
+      }
+      if self.at >= self.text.byte_len() {
+        fail .Invalid("unclosed flow sequence", open_at)
+      }
+      items.push(self.flow_value(depth)?)
+      self.skip_flow_ws()
+      let sep = self.peek()
+      if sep == 44 {
+        self.at += 1
+        continue
+      }
+      if sep == 93 {
+        self.at += 1
+        break
+      }
+      if sep == 0 {
+        fail .Invalid("unclosed flow sequence", open_at)
+      }
+      fail .Invalid("expected `,` or `]` in flow sequence", self.at)
+    }
+    return .Seq(items)
+  }
+
+  fn flow_map(mut self, depth: i64) -> YamlValue fails YamlError {
+    let open_at = self.at
+    self.at += 1
+    var out: Map<str, YamlValue> = Map.new()
+    self.skip_flow_ws()
+    if self.peek() == 125 {
+      self.at += 1
+      return .Map(out)
+    }
+    while true {
+      self.skip_flow_ws()
+      if self.peek() == 125 {
+        self.at += 1
+        break
+      }
+      if self.at >= self.text.byte_len() {
+        fail .Invalid("unclosed flow mapping", open_at)
+      }
+      var k = ""
+      if self.peek() == 34 {
+        k = self.read_double_quoted()?
+      } else if self.peek() == 39 {
+        k = self.read_single_quoted()?
+      } else {
+        k = self.read_flow_scalar_text(true)
+        if k.byte_len() == 0 {
+          fail .Invalid("expected key in flow mapping", self.at)
+        }
+      }
+      self.skip_flow_ws()
+      if self.peek() != 58 {
+        fail .Invalid("expected `:` after key in flow mapping", self.at)
+      }
+      self.at += 1
+      self.skip_flow_ws()
+      var val: YamlValue = .Null
+      let nxt = self.peek()
+      if nxt != 44 and nxt != 125 {
+        val = self.flow_value(depth)?
+      }
+      out.set(k, take val)
+      self.skip_flow_ws()
+      let sep = self.peek()
+      if sep == 44 {
+        self.at += 1
+        continue
+      }
+      if sep == 125 {
+        self.at += 1
+        break
+      }
+      if sep == 0 {
+        fail .Invalid("unclosed flow mapping", open_at)
+      }
+      fail .Invalid("expected `,` or `}` in flow mapping", self.at)
+    }
+    return .Map(out)
+  }
+
+  fn read_block_scalar(mut self, min_indent: i64) -> str fails YamlError {
+    let style = self.peek()
+    let folded = style == 62
+    self.at += 1
+    var chomp: i64 = 0
+    var explicit_indent: i64 = 0
+    while self.at < self.text.byte_len() and not is_eol(self.peek()) {
+      let b = self.peek()
+      if b == 45 and chomp == 0 {
+        chomp = -1
+        self.at += 1
+      } else if b == 43 and chomp == 0 {
+        chomp = 1
+        self.at += 1
+      } else if b >= 49 and b <= 57 and explicit_indent == 0 {
+        explicit_indent = (b - 48) as i64
+        self.at += 1
+      } else if is_hspace(b) or b == 35 {
+        break
+      } else {
+        fail .Invalid("invalid block scalar header", self.at)
+      }
+    }
+    self.finish_inline()?
+
+    var lines: [str] = []
+    var indents: [i64] = []
+    var block_indent: i64 = explicit_indent
+    var has_content = false
+
+    while self.at < self.text.byte_len() {
+      let line_start = self.at
+      if self.is_doc_marker_at(line_start, 45) or self.is_doc_marker_at(line_start, 46) {
+        break
+      }
+      var sp: i64 = 0
+      while self.at < self.text.byte_len() and self.peek() == 32 {
+        sp += 1
+        self.at += 1
+      }
+      if is_eol(self.peek()) {
+        let _ = self.skip_eol()
+        lines.push("")
+        indents.push(sp)
+        continue
+      }
+      if sp < min_indent {
+        self.at = line_start
+        break
+      }
+      if block_indent == 0 {
+        block_indent = sp
+      } else if sp < block_indent {
+        if has_content {
+          self.at = line_start
+          break
+        }
+        fail .Invalid("invalid indentation in block scalar", line_start)
+      }
+      has_content = true
+      let content_start = line_start + block_indent
+      self.skip_to_eol()
+      let line_text = self.text.slice(content_start, self.at)
+      let _ = self.skip_eol()
+      lines.push(line_text)
+      indents.push(sp)
+    }
+
+    var last_non_empty = -1
+    var k = 0
+    while k < lines.len() {
+      if lines[k].byte_len() > 0 { last_non_empty = k }
+      k += 1
+    }
+    if last_non_empty < 0 {
+      if chomp == 1 and lines.len() > 0 {
+        var empties = ""
+        var j = 0
+        while j < lines.len() {
+          empties = "${empties}\n"
+          j += 1
+        }
+        return empties
+      }
+      return ""
+    }
+
+    var out = ""
+    if not folded {
+      var i = 0
+      while i <= last_non_empty {
+        if i > 0 { out = "${out}\n" }
+        out = "${out}${lines[i]}"
+        i += 1
+      }
+    } else {
+      var i = 0
+      var prev_was_empty = false
+      var prev_more_indented = false
+      while i <= last_non_empty {
+        let cur = lines[i]
+        let cur_more = cur.byte_len() > 0 and indents[i] > block_indent
+        if cur.byte_len() == 0 {
+          out = "${out}\n"
+          prev_was_empty = true
+          prev_more_indented = false
+        } else {
+          if i > 0 {
+            if prev_was_empty {
+            } else if prev_more_indented or cur_more {
+              out = "${out}\n"
+            } else {
+              out = "${out} "
+            }
+          }
+          out = "${out}${cur}"
+          prev_was_empty = false
+          prev_more_indented = cur_more
+        }
+        i += 1
+      }
+    }
+
+    if chomp == 0 {
+      out = "${out}\n"
+    } else if chomp == 1 {
+      var j = last_non_empty + 1
+      out = "${out}\n"
+      while j < lines.len() {
+        out = "${out}\n"
+        j += 1
+      }
+    }
+    return out
+  }
+
+  fn line_is_seq_item(self) -> bool {
+    if self.peek() != 45 { return false }
+    let nxt = self.peek_at(1)
+    return is_hspace(nxt) or is_eol(nxt)
+  }
+
+  fn line_has_mapping_colon(self) -> bool {
+    var i = self.at
+    let n = self.text.byte_len()
+    if i >= n { return false }
+    let first = self.text.byte_at(i)
+    if first == 34 or first == 39 {
+      i += 1
+      while i < n {
+        let b = self.text.byte_at(i)
+        if b == 10 or b == 13 { return false }
+        if first == 34 and b == 92 {
+          i += 2
+          continue
+        }
+        if b == first {
+          if first == 39 and i + 1 < n and self.text.byte_at(i + 1) == 39 {
+            i += 2
+            continue
+          }
+          i += 1
+          break
+        }
+        i += 1
+      }
+      while i < n and is_hspace(self.text.byte_at(i)) {
+        i += 1
+      }
+      if i >= n or self.text.byte_at(i) != 58 { return false }
+      if i + 1 >= n { return true }
+      let after = self.text.byte_at(i + 1)
+      return is_hspace(after) or is_eol(after)
+    }
+    if first == 91 or first == 123 or first == 124 or first == 62 or first == 35 {
+      return false
+    }
+    var prev_space = false
+    while i < n {
+      let b = self.text.byte_at(i)
+      if is_eol(b) { return false }
+      if b == 35 and prev_space { return false }
+      if b == 58 {
+        if i + 1 >= n { return true }
+        let after = self.text.byte_at(i + 1)
+        if is_hspace(after) or is_eol(after) { return true }
+      }
+      prev_space = is_hspace(b)
+      i += 1
+    }
+    return false
+  }
+
+  fn read_mapping_key(mut self) -> str fails YamlError {
+    if self.peek() == 34 {
+      let k = self.read_double_quoted()?
+      self.skip_hspace()
+      if self.peek() != 58 {
+        fail .Invalid("expected `:` after quoted key", self.at)
+      }
+      self.at += 1
+      return k
+    }
+    if self.peek() == 39 {
+      let k = self.read_single_quoted()?
+      self.skip_hspace()
+      if self.peek() != 58 {
+        fail .Invalid("expected `:` after quoted key", self.at)
+      }
+      self.at += 1
+      return k
+    }
+    let start = self.at
+    while self.at < self.text.byte_len() {
+      let b = self.peek()
+      if b == 58 {
+        let after = self.peek_at(1)
+        if is_hspace(after) or is_eol(after) {
+          let k = trim_end_hspace(self.text.slice(start, self.at))
+          self.at += 1
+          return k
+        }
+      }
+      if is_eol(b) { break }
+      self.at += 1
+    }
+    fail .Invalid("expected `:` in mapping entry", start)
+  }
+
+  fn parse_value_after_colon(mut self, key_indent: i64, depth: i64) -> YamlValue fails YamlError {
+    self.skip_hspace()
+    let b = self.peek()
+    if b == 91 {
+      let v = self.flow_seq(depth + 1)?
+      self.finish_inline()?
+      return v
+    }
+    if b == 123 {
+      let v = self.flow_map(depth + 1)?
+      self.finish_inline()?
+      return v
+    }
+    if b == 124 or b == 62 {
+      let s = self.read_block_scalar(key_indent + 1)?
+      return .Str(s)
+    }
+    if b == 34 {
+      let s = self.read_double_quoted()?
+      self.finish_inline()?
+      return .Str(s)
+    }
+    if b == 39 {
+      let s = self.read_single_quoted()?
+      self.finish_inline()?
+      return .Str(s)
+    }
+    if b == 35 or is_eol(b) {
+      if b == 35 { self.skip_to_eol() }
+      let _ = self.skip_eol()
+      self.skip_blank_and_comments()?
+      if self.at >= self.text.byte_len() { return .Null }
+      if self.is_doc_marker_at(self.at, 45) or self.is_doc_marker_at(self.at, 46) {
+        return .Null
+      }
+      let next_indent = self.peek_indent()?
+      if next_indent > key_indent {
+        return self.parse_block(next_indent, depth + 1)?
+      }
+      if next_indent == key_indent {
+        let saved = self.at
+        self.at += next_indent
+        let is_seq = self.line_is_seq_item()
+        self.at = saved
+        if is_seq {
+          return self.parse_seq(key_indent, depth + 1)?
+        }
+      }
+      return .Null
+    }
+    let raw = self.read_plain_scalar_line()
+    self.finish_inline()?
+    return classify_plain(raw)
+  }
+
+  fn parse_map(mut self, base_indent: i64, depth: i64) -> YamlValue fails YamlError {
+    if depth > MAX_DEPTH {
+      fail .Invalid("YAML nested too deeply", self.at)
+    }
+    var out: Map<str, YamlValue> = Map.new()
+    while self.at < self.text.byte_len() {
+      self.skip_blank_and_comments()?
+      if self.at >= self.text.byte_len() { break }
+      if self.is_doc_marker_at(self.at, 45) or self.is_doc_marker_at(self.at, 46) {
+        break
+      }
+      let col = self.peek_indent()?
+      if col < base_indent { break }
+      if col > base_indent {
+        fail .Invalid("unexpected indentation in mapping", self.at + col)
+      }
+      let line_pos = self.at
+      self.at += col
+      if self.line_is_seq_item() {
+        self.at = line_pos
+        break
+      }
+      if not self.line_has_mapping_colon() {
+        fail .Invalid("expected `key: value` in mapping", self.at)
+      }
+      let k = self.read_mapping_key()?
+      var val = self.parse_value_after_colon(base_indent, depth)?
+      out.set(k, take val)
+    }
+    return .Map(out)
+  }
+
+  fn parse_seq(mut self, base_indent: i64, depth: i64) -> YamlValue fails YamlError {
+    if depth > MAX_DEPTH {
+      fail .Invalid("YAML nested too deeply", self.at)
+    }
+    var items: [YamlValue] = []
+    while self.at < self.text.byte_len() {
+      self.skip_blank_and_comments()?
+      if self.at >= self.text.byte_len() { break }
+      if self.is_doc_marker_at(self.at, 45) or self.is_doc_marker_at(self.at, 46) {
+        break
+      }
+      let col = self.peek_indent()?
+      if col < base_indent { break }
+      if col > base_indent {
+        fail .Invalid("unexpected indentation in sequence", self.at + col)
+      }
+      let line_pos = self.at
+      self.at += col
+      if not self.line_is_seq_item() {
+        self.at = line_pos
+        break
+      }
+      self.at += 1
+      var extra_sp: i64 = 0
+      while self.at < self.text.byte_len() and self.peek() == 32 {
+        extra_sp += 1
+        self.at += 1
+      }
+      if self.peek() == 9 {
+        self.skip_hspace()
+      }
+      let item_col = base_indent + 1 + extra_sp
+      let b = self.peek()
+      if b == 35 or is_eol(b) {
+        if b == 35 { self.skip_to_eol() }
+        let _ = self.skip_eol()
+        self.skip_blank_and_comments()?
+        if self.at >= self.text.byte_len() {
+          items.push(.Null)
+          continue
+        }
+        if self.is_doc_marker_at(self.at, 45) or self.is_doc_marker_at(self.at, 46) {
+          items.push(.Null)
+          continue
+        }
+        let next_indent = self.peek_indent()?
+        if next_indent > base_indent {
+          items.push(self.parse_block(next_indent, depth + 1)?)
+        } else {
+          items.push(.Null)
+        }
+        continue
+      }
+      if b == 91 {
+        items.push(self.flow_seq(depth + 1)?)
+        self.finish_inline()?
+        continue
+      }
+      if b == 123 {
+        items.push(self.flow_map(depth + 1)?)
+        self.finish_inline()?
+        continue
+      }
+      if b == 124 or b == 62 {
+        items.push(.Str(self.read_block_scalar(base_indent + 1)?))
+        continue
+      }
+      if self.line_has_mapping_colon() {
+        var m: Map<str, YamlValue> = Map.new()
+        let first_k = self.read_mapping_key()?
+        var first_v = self.parse_value_after_colon(item_col, depth + 1)?
+        m.set(first_k, take first_v)
+        let rest = self.parse_map(item_col, depth + 1)?
+        match rest {
+          .Map(rm) => {
+            for rk in rm.keys() {
+              m.set(rk, rm[rk].clone())
+            }
+          }
+          _ => {}
+        }
+        items.push(.Map(m))
+        continue
+      }
+      if b == 34 {
+        items.push(.Str(self.read_double_quoted()?))
+        self.finish_inline()?
+        continue
+      }
+      if b == 39 {
+        items.push(.Str(self.read_single_quoted()?))
+        self.finish_inline()?
+        continue
+      }
+      let raw = self.read_plain_scalar_line()
+      self.finish_inline()?
+      items.push(classify_plain(raw))
+    }
+    return .Seq(items)
+  }
+
+  fn parse_block(mut self, base_indent: i64, depth: i64) -> YamlValue fails YamlError {
+    let saved = self.at
+    self.at += base_indent
+    if self.line_is_seq_item() {
+      self.at = saved
+      return self.parse_seq(base_indent, depth)?
+    }
+    if self.line_has_mapping_colon() {
+      self.at = saved
+      return self.parse_map(base_indent, depth)?
+    }
+    let b = self.peek()
+    if b == 91 {
+      let v = self.flow_seq(depth + 1)?
+      self.finish_inline()?
+      return v
+    }
+    if b == 123 {
+      let v = self.flow_map(depth + 1)?
+      self.finish_inline()?
+      return v
+    }
+    if b == 124 or b == 62 {
+      let s = self.read_block_scalar(base_indent)?
+      return .Str(s)
+    }
+    if b == 34 {
+      let s = self.read_double_quoted()?
+      self.finish_inline()?
+      return .Str(s)
+    }
+    if b == 39 {
+      let s = self.read_single_quoted()?
+      self.finish_inline()?
+      return .Str(s)
+    }
+    let raw = self.read_plain_scalar_line()
+    self.finish_inline()?
+    return classify_plain(raw)
+  }
+
+  fn document(mut self) -> YamlValue fails YamlError {
+    if self.text.byte_len() >= 3 and self.text.byte_at(0) == 0xEF and self.text.byte_at(1) == 0xBB and self.text.byte_at(2) == 0xBF {
+      self.at = 3
+    }
+    self.skip_blank_and_comments()?
+    if self.at >= self.text.byte_len() { return .Null }
+    if self.is_doc_marker_at(self.at, 45) {
+      self.at += 3
+      self.skip_hspace()
+      if self.peek() == 35 or is_eol(self.peek()) {
+        if self.peek() == 35 { self.skip_to_eol() }
+        let _ = self.skip_eol()
+        self.skip_blank_and_comments()?
+      } else {
+        let b = self.peek()
+        if b == 91 {
+          let v = self.flow_seq(1)?
+          self.finish_inline()?
+          return v
+        }
+        if b == 123 {
+          let v = self.flow_map(1)?
+          self.finish_inline()?
+          return v
+        }
+        if b == 34 {
+          let s = self.read_double_quoted()?
+          self.finish_inline()?
+          return .Str(s)
+        }
+        if b == 39 {
+          let s = self.read_single_quoted()?
+          self.finish_inline()?
+          return .Str(s)
+        }
+        let raw = self.read_plain_scalar_line()
+        self.finish_inline()?
+        return classify_plain(raw)
+      }
+    }
+    if self.at >= self.text.byte_len() { return .Null }
+    if self.is_doc_marker_at(self.at, 46) { return .Null }
+    let indent = self.peek_indent()?
+    let val = self.parse_block(indent, 0)?
+    self.skip_blank_and_comments()?
+    if self.at < self.text.byte_len() {
+      if self.is_doc_marker_at(self.at, 46) {
+        self.at += 3
+        self.finish_inline()?
+        self.skip_blank_and_comments()?
+      }
+    }
+    if self.at < self.text.byte_len() {
+      fail .Invalid("unexpected trailing content in YAML document", self.at)
+    }
+    return val
+  }
+}
+
+pub fn parse_or(src: str, fallback: YamlValue) -> YamlValue {
+  let v = parse(src) catch _e { return fallback.clone() }
+  return v
+}
+
+pub fn has(v: YamlValue, key: str) -> bool {
+  match v {
+    .Map(m) => return m.has(key)
+    _ => return false
+  }
+}
+
+pub fn len(v: YamlValue) -> i64 {
+  match v {
+    .Seq(xs) => return xs.len()
+    .Map(m) => return m.keys().len()
+    .Str(s) => return s.byte_len()
+    _ => return 0
+  }
+}
+
+pub fn keys(v: YamlValue) -> [str] {
+  match v {
+    .Map(m) => return m.keys()
+    _ => return []
+  }
+}
+
+pub fn values(v: YamlValue) -> [YamlValue] {
+  match v {
+    .Seq(xs) => return xs.clone()
+    .Map(m) => {
+      var out: [YamlValue] = []
+      for k in m.keys() {
+        out.push(m[k].clone())
+      }
+      return out
+    }
+    _ => return []
+  }
+}
+
+pub fn is_null(v: YamlValue) -> bool {
+  match v {
+    .Null => return true
+    _ => return false
+  }
+}
+
+pub fn get_or(v: YamlValue, key: str, fallback: YamlValue) -> YamlValue {
+  match v {
+    .Map(m) => {
+      if m.has(key) { return m[key].clone() }
+      return fallback.clone()
+    }
+    _ => return fallback.clone()
+  }
+}
+
+pub fn index_or(v: YamlValue, i: i64, fallback: YamlValue) -> YamlValue {
+  match v {
+    .Seq(xs) => {
+      if i >= 0 and i < xs.len() { return xs[i].clone() }
+      return fallback.clone()
+    }
+    _ => return fallback.clone()
+  }
+}
+
+impl YamlValue {
+  pub fn len(self) -> i64 {
+    return len(self)
+  }
+
+  pub fn has(self, key: str) -> bool {
+    return has(self, key)
+  }
+
+  pub fn keys(self) -> [str] {
+    return keys(self)
+  }
+
+  pub fn is_null(self) -> bool {
+    return is_null(self)
+  }
+}

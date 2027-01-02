@@ -1,0 +1,5 @@
+fn take_zero(a: [i64; 0]) {
+  print(a)
+}
+
+fn main() {}

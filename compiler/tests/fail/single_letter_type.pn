@@ -1,0 +1,6 @@
+enum C { Red }
+
+fn main() {
+  let c = C.Red
+  print(c)
+}

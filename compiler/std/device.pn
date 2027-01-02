@@ -1,0 +1,129 @@
+import std.env
+import std.fs
+import std.hw
+import std.process
+import std.sys
+
+pub struct DeviceInfo {
+  pub os: str
+  pub arch: str
+  pub cpu_cores: i64
+  pub simd_level: str
+  pub endian: str
+  pub pointer_bits: i64
+  pub hostname: str
+  pub page_size: i64
+}
+
+fn run_out(command: [str]) -> str? {
+  let res = process.run(command, "") catch _e { return .None }
+  if res.code != 0 { return .None }
+  let out = res.out.trim()
+  if out.is_empty() { return .None }
+  return .Some(out)
+}
+
+fn read_opt(path: str) -> str? {
+  let text = fs.read_text(path) catch _e { return .None }
+  return .Some(text)
+}
+
+pub fn is_macos() -> bool {
+  return sys.platform() == "macos"
+}
+
+pub fn is_linux() -> bool {
+  return sys.platform() == "linux"
+}
+
+pub fn is_arm64() -> bool {
+  let a = hw.arch().lower()
+  return a == "arm64" or a == "aarch64"
+}
+
+pub fn is_x86_64() -> bool {
+  let a = hw.arch().lower()
+  return a == "x86_64" or a == "amd64"
+}
+
+pub fn endian() -> str {
+  var probe: u32 = 1
+  unsafe {
+    let p = ptr_from<u8>(addr_of(probe))
+    if ptr_read<u8>(p) == 1 { return "little" }
+  }
+  return "big"
+}
+
+pub fn pointer_bits() -> i64 {
+  let a = hw.arch().lower()
+  if a == "x86" or a == "i386" or a == "i686" or a == "arm" or a == "armv7l" {
+    return 32
+  }
+  if a.contains("64") or a == "amd64" {
+    return 64
+  }
+  unsafe {
+    return (i64.from(size_of<Ptr<u8>>()) ?? 8) * 8
+  }
+}
+
+pub fn has_neon() -> bool {
+  if hw.simd().contains("NEON") { return true }
+  return is_arm64()
+}
+
+pub fn has_avx2() -> bool {
+  return hw.simd().contains("AVX2")
+}
+
+fn detect_simd_level() -> str {
+  let features = hw.simd()
+  if features.contains("AVX512") { return "AVX512" }
+  if features.contains("AVX2") { return "AVX2" }
+  if features.contains("SSE4.2") { return "SSE4.2" }
+  if features.contains("NEON") or is_arm64() { return "NEON" }
+  return "scalar"
+}
+
+fn detect_hostname() -> str {
+  let from_env = (env.get("HOSTNAME") ?? env.get("COMPUTERNAME") ?? "").trim()
+  if not from_env.is_empty() { return from_env }
+  let from_cmd = run_out(["hostname"]) ?? ""
+  if not from_cmd.is_empty() { return from_cmd }
+  let from_proc = (read_opt("/proc/sys/kernel/hostname") ?? "").trim()
+  if not from_proc.is_empty() { return from_proc }
+  let from_etc = (read_opt("/etc/hostname") ?? "").trim()
+  if not from_etc.is_empty() { return from_etc }
+  return "unknown"
+}
+
+fn detect_page_size() -> i64 {
+  let g = run_out(["getconf", "PAGESIZE"]) ?? ""
+  let gp = i64.parse(g) ?? 0
+  if gp > 0 { return gp }
+  if is_macos() {
+    let s = run_out(["sysctl", "-n", "hw.pagesize"]) ?? ""
+    let sp = i64.parse(s) ?? 0
+    if sp > 0 { return sp }
+  }
+  return 4096
+}
+
+pub fn info() -> DeviceInfo {
+  return DeviceInfo {
+    os: hw.os(),
+    arch: hw.arch(),
+    cpu_cores: hw.cpu_cores(),
+    simd_level: detect_simd_level(),
+    endian: endian(),
+    pointer_bits: pointer_bits(),
+    hostname: detect_hostname(),
+    page_size: detect_page_size()
+  }
+}
+
+pub fn summary() -> str {
+  let d = info()
+  return "${d.os}/${d.arch} (${d.pointer_bits}-bit, ${d.endian}-endian, ${d.cpu_cores} cores, simd=${d.simd_level}, page=${d.page_size}, host=${d.hostname})"
+}

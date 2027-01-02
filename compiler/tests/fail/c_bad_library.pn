@@ -1,0 +1,7 @@
+extern "C" {
+  library "-shared"
+  header "math.h"
+  fn sqrt(x: f64) -> f64
+}
+
+fn main() {}

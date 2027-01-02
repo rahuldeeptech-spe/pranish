@@ -1,0 +1,164 @@
+import std.gguf
+import std.math
+import std.tensor
+
+fn max_diff_mat(a: [[f64]], b: [[f64]]) -> f64 {
+  var best = 0.0
+  for i in 0..a.len() {
+    for j in 0..a[i].len() {
+      let d = math.abs(a[i][j] - b[i][j])
+      if d > best { best = d }
+    }
+  }
+  return best
+}
+
+fn max_diff_vec(a: [f64], b: [f64]) -> f64 {
+  var best = 0.0
+  for i in 0..a.len() {
+    let d = math.abs(a[i] - b[i])
+    if d > best { best = d }
+  }
+  return best
+}
+
+fn exact_matvec(w: [f64], x: [f64], rows: i64, cols: i64) -> [f64] {
+  var out: [f64] = []
+  for r in 0..rows {
+    var acc = 0.0
+    for c in 0..cols {
+      acc += w[r * cols + c] * x[c]
+    }
+    out.push(acc)
+  }
+  return out
+}
+
+fn main() {
+  let a = tensor.random(32, 32, 42) ?? []
+  let b = tensor.random(32, 32, 99) ?? []
+  let c_cpu = tensor.matmul(a, b) ?? []
+  let c_gpu = tensor.matmul_gpu(a, b) ?? []
+  let diff_gpu = max_diff_mat(c_cpu, c_gpu)
+  let gpu_ok = c_gpu.len() == 32 and c_gpu[0].len() == 32 and diff_gpu < 0.0001
+  let backend = tensor.gpu_backend()
+  print("matmul_gpu_ok", gpu_ok and not backend.is_empty())
+
+  var vec64: [f64] = []
+  for i in 0..64 {
+    vec64.push(math.sin(i.to_f64() * 0.25) * 1.5)
+  }
+  let q8 = gguf.quantize_q8_0(vec64)
+  let dq8 = gguf.dequantize_q8_0(q8, 64)
+  print("q8_quant_ok", q8.len() == 68 and max_diff_vec(vec64, dq8) < 0.02)
+
+  let q4 = gguf.quantize_q4_0(vec64)
+  let dq4 = gguf.dequantize_q4_0(q4, 64)
+  print("q4_quant_ok", q4.len() == 36 and max_diff_vec(vec64, dq4) < 0.25)
+
+  let rows: i64 = 4
+  let cols: i64 = 32
+  var w_flat: [f64] = []
+  for r in 0..rows {
+    for c in 0..cols {
+      w_flat.push(math.cos((r * cols + c).to_f64() * 0.17) * 0.8)
+    }
+  }
+  var x_vec: [f64] = []
+  for c in 0..cols {
+    x_vec.push(math.sin(c.to_f64() * 0.31))
+  }
+  let mv_ref = exact_matvec(w_flat, x_vec, rows, cols)
+  let mv_q8 = gguf.matvec_q8_0(gguf.quantize_q8_0(w_flat), x_vec, rows, cols)
+  let mv_q4 = gguf.matvec_q4_0(gguf.quantize_q4_0(w_flat), x_vec, rows, cols)
+  print("matvec_q8_ok", max_diff_vec(mv_ref, mv_q8) < 0.05)
+  print("matvec_q4_ok", max_diff_vec(mv_ref, mv_q4) < 0.6)
+
+  let kvs: [gguf.GgufKv] = [
+    gguf.GgufKv { key: "general.architecture", val: .Str("pranish-tiny") },
+    gguf.GgufKv { key: "general.alignment", val: .Uint32(32) },
+    gguf.GgufKv { key: "tiny.layers", val: .Int32(-4) },
+    gguf.GgufKv { key: "tiny.scale", val: .Float32(0.125) },
+    gguf.GgufKv { key: "tiny.flag", val: .Bool(true) },
+    gguf.GgufKv { key: "tiny.precise", val: .Float64(3.25) },
+  ]
+  let tensors: [gguf.GgufTensor] = [
+    gguf.GgufTensor { name: "w.f32", dims: [4], kind: gguf.TYPE_F32, data: gguf.encode_f32([1.0, -2.5, 0.25, 4.0]) },
+    gguf.GgufTensor { name: "w.q8", dims: [32, 2], kind: gguf.TYPE_Q8_0, data: q8.clone() },
+    gguf.GgufTensor { name: "w.q4", dims: [32, 2], kind: gguf.TYPE_Q4_0, data: q4.clone() },
+  ]
+  let raw_gguf = gguf.gguf_write(gguf.GgufFile { version: 3, kvs: kvs, tensors: tensors })
+  let magic_ok = raw_gguf.len() % 32 == 0 and raw_gguf[0] == 71 and raw_gguf[1] == 71 and raw_gguf[2] == 85 and raw_gguf[3] == 70
+  let parsed = gguf.gguf_read(raw_gguf) ?? gguf.GgufFile { version: 0, kvs: [], tensors: [] }
+  let arch_ok = match gguf.get_kv(parsed, "general.architecture") {
+    .Some(v) => match v {
+      .Str(s) => s == "pranish-tiny"
+      _ => false
+    }
+    .None => false
+  }
+  let f64_ok = match gguf.get_kv(parsed, "tiny.precise") {
+    .Some(v) => match v {
+      .Float64(x) => math.abs(x - 3.25) < 0.000000001
+      _ => false
+    }
+    .None => false
+  }
+  let f32_t = gguf.get_tensor(parsed, "w.f32") ?? gguf.GgufTensor { name: "", dims: [], kind: 0, data: [] }
+  let f32_vals = gguf.decode_f32(f32_t.data, 4)
+  let f32_ok = f32_vals.len() == 4 and max_diff_vec(f32_vals, [1.0, -2.5, 0.25, 4.0]) < 0.00001
+  print("gguf_roundtrip_ok", magic_ok and parsed.version == 3 and parsed.tensors.len() == 3 and arch_ok and f64_ok and f32_ok)
+
+  let rx = [1.0, 2.0, -2.0, 3.0]
+  let rw = [1.0, 1.0, 1.0, 1.0]
+  let rn = gguf.rms_norm(rx, rw, 0.00001)
+  var ss = 0.0
+  for v in rn { ss += v * v }
+  print("rms_norm_ok", math.abs(ss / 4.0 - 1.0) < 0.0001)
+
+  let sm = gguf.softmax([1.0, 2.0, 3.0])
+  let sm_sum = sm[0] + sm[1] + sm[2]
+  print("softmax_ok", math.abs(sm_sum - 1.0) < 0.0000001 and sm[0] < sm[1] and sm[1] < sm[2])
+
+  let sw = gguf.swiglu([0.0, 2.0], [3.0, 4.0])
+  let expected_sw1 = (2.0 / (1.0 + math.exp(-2.0))) * 4.0
+  print("swiglu_ok", math.abs(sw[0]) < 0.0000001 and math.abs(sw[1] - expected_sw1) < 0.0000001)
+
+  let rp_in = [1.0, 2.0, 3.0, 4.0]
+  let rp0 = gguf.apply_rope(rp_in, 0, 4, 10000.0)
+  let rp3 = gguf.apply_rope(rp_in, 3, 4, 10000.0)
+  var norm_in = 0.0
+  var norm_rp = 0.0
+  for i in 0..4 {
+    norm_in += rp_in[i] * rp_in[i]
+    norm_rp += rp3[i] * rp3[i]
+  }
+  print("rope_ok", max_diff_vec(rp_in, rp0) < 0.000000001 and math.abs(norm_in - norm_rp) < 0.0000001)
+
+  let q_h = [1.0, 0.0]
+  let kc: [[f64]] = [[1.0, 0.0], [0.0, 1.0]]
+  let vc: [[f64]] = [[2.0, 4.0], [6.0, 8.0]]
+  let attn = gguf.attention_head(q_h, kc, vc)
+  let w_hi = math.exp(1.0 / math.sqrt(2.0)) / (math.exp(1.0 / math.sqrt(2.0)) + 1.0)
+  let exp_a0 = w_hi * 2.0 + (1.0 - w_hi) * 6.0
+  print("attention_ok", math.abs(attn[0] - exp_a0) < 0.0000001)
+
+  var m1 = gguf.new_tiny_transformer(12345)
+  let m_bytes = gguf.tiny_to_gguf(m1)
+  var m2 = gguf.tiny_from_gguf(m_bytes) ?? gguf.new_tiny_transformer(1)
+  let toks = [3, 7, 11]
+  var logits_ok = true
+  var argmax_ok = true
+  for pos in 0..3 {
+    let l1 = gguf.forward_token(mut m1, toks[pos], pos)
+    let l2 = gguf.forward_token(mut m2, toks[pos], pos)
+    if l1.len() != 32 or l2.len() != 32 or max_diff_vec(l1, l2) > 0.000000000001 {
+      logits_ok = false
+    }
+    if gguf.argmax(l1) != gguf.argmax(l2) or gguf.argmax(l1) < 0 {
+      argmax_ok = false
+    }
+  }
+  print("tiny_gguf_logits_ok", logits_ok)
+  print("tiny_gguf_argmax_ok", argmax_ok)
+}

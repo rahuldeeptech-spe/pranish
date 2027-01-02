@@ -1,0 +1,49 @@
+import std.env
+import std.fs
+
+struct Count { word: str, times: i64 }
+
+fn count(text: str) -> Map<str, i64> {
+  var words: Map<str, i64> = Map.new()
+  var word = ""
+  for c in "${text.lower()} ".chars() {
+    if ".,;:!?()[]\"\n\t ".contains(c) {
+      if not word.is_empty() { words[word] = (words.get(word) ?? 0) + 1 }
+      word = ""
+    } else {
+      word = "${word}${c}"
+    }
+  }
+  return words
+}
+
+fn top(words: Map<str, i64>, n: i64) -> [Count] {
+  var best: [Count] = []
+  for w in words.keys() {
+    let times = words[w]
+    var at = best.len()
+    while at > 0 and best[at - 1].times < times { at -= 1 }
+    if at < n { best.insert(at, Count { word: w, times: times }) }
+    if best.len() > n { best.pop() }
+  }
+  return best
+}
+
+fn main() fails {
+  let args = env.args()
+  if args.is_empty() {
+    print("usage: words FILE")
+    return
+  }
+  for c in top(count(fs.read_text(args[0])?), 10) { print(c.times, c.word) }
+}
+
+test "counts words" {
+  let words = count("One two, two! three three THREE")
+  assert words.len() == 3
+  assert words["three"] == 3
+  let best = top(words, 2)
+  assert best.len() == 2
+  assert best[0].word == "three"
+  assert best[1].word == "two"
+}

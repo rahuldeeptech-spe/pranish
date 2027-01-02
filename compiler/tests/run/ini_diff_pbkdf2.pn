@@ -1,0 +1,47 @@
+import std.ini
+import std.diff
+import std.crypto
+
+fn str_bytes(s: str) -> [u8] {
+  var out: [u8] = []
+  var i: i64 = 0
+  while i < s.byte_len() {
+    out.push(s.byte_at(i))
+    i = i + 1
+  }
+  return out
+}
+
+fn to_hex(bs: [u8]) -> str {
+  let hx = "0123456789abcdef"
+  var out = ""
+  for b in bs {
+    let v = b as i64
+    let hi = hx.slice(v / 16, v / 16 + 1)
+    let lo = hx.slice(v % 16, v % 16 + 1)
+    out = "${out}${hi}${lo}"
+  }
+  return out
+}
+
+fn main() {
+  var cfg = ini.parse("[server]\nhost = 127.0.0.1\nport = 8080\n[db]\nengine = postgres\n")
+  ini.set(mut cfg, "server", "port", "9090")
+  let rt = ini.parse(ini.serialize(cfg))
+  let h = ini.get(rt, "server", "host")
+  let pt = ini.get(rt, "server", "port")
+  let eng = ini.get(rt, "db", "engine")
+  print("${h}:${pt}:${eng}")
+
+  let d = diff.diff_lines("a\nb\nc\nd", "a\nx\nc\nd\ne")
+  let st = diff.stats(d)
+  print("diff:${st.equal}:${st.added}:${st.deleted}")
+  let u = diff.unified("old.pn", "new.pn", "a\nb", "a\nc")
+  let uok = u.contains("-b\n") and u.contains("+c\n")
+  print("${uok}")
+
+  let dk1 = crypto.pbkdf2_hmac_sha256(str_bytes("password"), str_bytes("salt"), 1)
+  print(to_hex(dk1))
+  let dk2 = crypto.pbkdf2_hmac_sha256(str_bytes("password"), str_bytes("salt"), 2)
+  print(to_hex(dk2))
+}

@@ -1,0 +1,3545 @@
+import ir
+import words
+import lexer
+import parser
+
+pub const COND_EQ: i64 = 0
+pub const COND_NE: i64 = 1
+pub const COND_CS: i64 = 2
+pub const COND_CC: i64 = 3
+pub const COND_GE: i64 = 10
+pub const COND_LT: i64 = 11
+pub const COND_GT: i64 = 12
+pub const COND_LE: i64 = 13
+
+pub fn lsl_imm(rd: i64, rn: i64, shift: i64) -> i64 {
+  let immr = (64 - shift) & 63
+  let imms = 63 - (shift & 63)
+  return 0xD3400000 | (immr << 16) | (imms << 10) | ((rn & 31) << 5) | (rd & 31)
+}
+
+pub fn movz(rd: i64, imm16: i64, shift: i64) -> i64 {
+  let hw = (shift / 16) & 3
+  return 0xD2800000 | (hw << 21) | ((imm16 & 0xFFFF) << 5) | (rd & 31)
+}
+
+pub fn movk(rd: i64, imm16: i64, shift: i64) -> i64 {
+  let hw = (shift / 16) & 3
+  return 0xF2800000 | (hw << 21) | ((imm16 & 0xFFFF) << 5) | (rd & 31)
+}
+
+pub fn mov_reg(rd: i64, rm: i64) -> i64 {
+  if rd == 31 or rm == 31 {
+    return add_imm(rd, rm, 0)
+  }
+  return 0xAA0003E0 | ((rm & 31) << 16) | (rd & 31)
+}
+
+pub fn mov_imm64(rd: i64, val: i64) -> [i64] {
+  var out: [i64] = []
+  var first = true
+  for i in 0..4 {
+    let shift = i * 16
+    let chunk = (val >> shift) & 0xFFFF
+    if chunk != 0 {
+      if first {
+        out.push(movz(rd, chunk, shift))
+        first = false
+      } else {
+        out.push(movk(rd, chunk, shift))
+      }
+    }
+  }
+  if first {
+    out.push(movz(rd, 0, 0))
+  }
+  return out
+}
+
+pub fn add_reg(rd: i64, rn: i64, rm: i64) -> i64 {
+  return 0x8B000000 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31)
+}
+
+pub fn add_imm(rd: i64, rn: i64, imm12: i64) -> i64 {
+  return 0x91000000 | ((imm12 & 0xFFF) << 10) | ((rn & 31) << 5) | (rd & 31)
+}
+
+pub fn sub_reg(rd: i64, rn: i64, rm: i64) -> i64 {
+  return 0xCB000000 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31)
+}
+
+pub fn add_ext(rd: i64, rn: i64, rm: i64) -> i64 {
+  return 0x8B200000 | ((rm & 31) << 16) | (3 << 13) | ((rn & 31) << 5) | (rd & 31)
+}
+
+pub fn sub_ext(rd: i64, rn: i64, rm: i64) -> i64 {
+  return 0xCB200000 | ((rm & 31) << 16) | (3 << 13) | ((rn & 31) << 5) | (rd & 31)
+}
+
+pub fn sub_imm(rd: i64, rn: i64, imm12: i64) -> i64 {
+  return 0xD1000000 | ((imm12 & 0xFFF) << 10) | ((rn & 31) << 5) | (rd & 31)
+}
+
+pub fn mul(rd: i64, rn: i64, rm: i64) -> i64 {
+  return 0x9B007C00 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31)
+}
+
+pub fn sdiv(rd: i64, rn: i64, rm: i64) -> i64 {
+  return 0x9AC00C00 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31)
+}
+
+pub fn msub(rd: i64, rn: i64, rm: i64, ra: i64) -> i64 {
+  return 0x9B008000 | ((rm & 31) << 16) | ((ra & 31) << 10) | ((rn & 31) << 5) | (rd & 31)
+}
+
+pub fn cmp_reg(rn: i64, rm: i64) -> i64 {
+  return 0xEB00001F | ((rm & 31) << 16) | ((rn & 31) << 5)
+}
+
+pub fn cmp_imm(rn: i64, imm12: i64) -> i64 {
+  return 0xF100001F | ((imm12 & 0xFFF) << 10) | ((rn & 31) << 5)
+}
+
+pub fn cset(rd: i64, cond: i64) -> i64 {
+  let inv = (cond ^ 1) & 15
+  return 0x9A9F07E0 | (inv << 12) | (rd & 31)
+}
+
+pub fn stp_pre(rt: i64, rt2: i64, rn: i64, off: i64) -> i64 {
+  let imm7 = (off / 8) & 0x7F
+  return 0xA9800000 | (imm7 << 15) | ((rt2 & 31) << 10) | ((rn & 31) << 5) | (rt & 31)
+}
+
+pub fn ldp_post(rt: i64, rt2: i64, rn: i64, off: i64) -> i64 {
+  let imm7 = (off / 8) & 0x7F
+  return 0xA8C00000 | (imm7 << 15) | ((rt2 & 31) << 10) | ((rn & 31) << 5) | (rt & 31)
+}
+
+pub fn str_imm(rt: i64, rn: i64, off: i64) -> i64 {
+  if off >= 0 and (off & 7) == 0 and off < 32768 {
+    let imm12 = (off / 8) & 0xFFF
+    return 0xF9000000 | (imm12 << 10) | ((rn & 31) << 5) | (rt & 31)
+  }
+  return 0xF8000000 | ((off & 0x1FF) << 12) | ((rn & 31) << 5) | (rt & 31)
+}
+
+pub fn ldr_imm(rt: i64, rn: i64, off: i64) -> i64 {
+  if off >= 0 and (off & 7) == 0 and off < 32768 {
+    let imm12 = (off / 8) & 0xFFF
+    return 0xF9400000 | (imm12 << 10) | ((rn & 31) << 5) | (rt & 31)
+  }
+  return 0xF8400000 | ((off & 0x1FF) << 12) | ((rn & 31) << 5) | (rt & 31)
+}
+
+pub fn b(imm26: i64) -> i64 {
+  return 0x14000000 | (imm26 & 0x03FFFFFF)
+}
+
+pub fn b_cond(cond: i64, imm19: i64) -> i64 {
+  return 0x54000000 | ((imm19 & 0x7FFFF) << 5) | (cond & 15)
+}
+
+pub fn bl(imm26: i64) -> i64 {
+  return 0x94000000 | (imm26 & 0x03FFFFFF)
+}
+
+pub fn ret() -> i64 {
+  return 0xD65F03C0
+}
+
+pub fn svc(imm16: i64) -> i64 {
+  return 0xD4000001 | ((imm16 & 0xFFFF) << 5)
+}
+
+pub fn brk(imm16: i64) -> i64 {
+  return 0xD4200000 | ((imm16 & 0xFFFF) << 5)
+}
+
+fn fmov_to_d(dd: i64, xn: i64) -> i64 {
+  return 0x9E670000 | (xn << 5) | dd
+}
+
+fn fmov_from_d(xd: i64, dn: i64) -> i64 {
+  return 0x9E660000 | (dn << 5) | xd
+}
+
+fn fp_word(kind: str) -> i64 {
+  if kind == "+" { return 0x1E612800 }
+  if kind == "-" { return 0x1E613800 }
+  if kind == "*" { return 0x1E610800 }
+  if kind == "/" { return 0x1E611800 }
+  if kind == "neg" { return 0x1E614000 }
+  if kind == "sqrt" { return 0x1E61C000 }
+  if kind == "floor" { return 0x1E654000 }
+  if kind == "ceil" { return 0x1E64C000 }
+  if kind == "trunc" { return 0x1E65C000 }
+  if kind == "round" { return 0x1E664000 }
+  if kind == "abs" { return 0x1E60C000 }
+  if kind == "min" { return 0x1E617800 }
+  if kind == "max" { return 0x1E616800 }
+  return -1
+}
+
+fn fp_cond(kind: str) -> i64 {
+  if kind == "==" { return COND_EQ }
+  if kind == "!=" { return COND_NE }
+  if kind == "<" { return 4 }
+  if kind == "<=" { return 9 }
+  if kind == ">" { return COND_GT }
+  return COND_GE
+}
+
+fn emit_float(mut w: [i64], al: Alloc, dst: i64, kind: str, a: i64, b_op: i64) {
+  let ra = src_reg(mut w, al, a, 9)
+  let rb = src_reg(mut w, al, b_op, 10)
+  let rd = dst_reg(al, dst, 9)
+  if kind == "int" {
+    w.push(0x9E620000 | (ra << 5))
+    w.push(fmov_from_d(rd, 0))
+  } else if kind == "toint" {
+    w.push(fmov_to_d(0, ra))
+    w.push(0x9E780000 | rd)
+  } else {
+    w.push(fmov_to_d(0, ra))
+    w.push(fmov_to_d(1, rb))
+    let word = fp_word(kind)
+    if word >= 0 {
+      w.push(word)
+      w.push(fmov_from_d(rd, 0))
+    } else {
+      w.push(0x1E612000)
+      w.push(cset(rd, fp_cond(kind)))
+    }
+  }
+  dst_done(mut w, al, dst, rd)
+}
+
+fn udiv_reg(rd: i64, rn: i64, rm: i64) -> i64 {
+  return 0x9AC00800 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31)
+}
+
+fn strb_imm(rt: i64, rn: i64, off: i64) -> i64 {
+  return 0x39000000 | ((off & 0xFFF) << 10) | ((rn & 31) << 5) | (rt & 31)
+}
+
+fn cbz(rt: i64, imm19: i64) -> i64 {
+  return 0xB4000000 | ((imm19 & 0x7FFFF) << 5) | (rt & 31)
+}
+
+fn cbnz(rt: i64, imm19: i64) -> i64 {
+  return 0xB5000000 | ((imm19 & 0x7FFFF) << 5) | (rt & 31)
+}
+
+pub fn blr(rn: i64) -> i64 {
+  return 0xD63F0000 | ((rn & 31) << 5)
+}
+
+pub fn adr(rd: i64, byte_off: i64) -> i64 {
+  let immlo = byte_off & 3
+  let immhi = (byte_off >> 2) & 0x7FFFF
+  return 0x10000000 | (immlo << 29) | (immhi << 5) | (rd & 31)
+}
+
+pub fn adrp(rd: i64, page_delta: i64) -> i64 {
+  let immlo = page_delta & 3
+  let immhi = (page_delta >> 2) & 0x7FFFF
+  return 0x90000000 | (immlo << 29) | (immhi << 5) | (rd & 31)
+}
+
+fn and_reg(rd: i64, rn: i64, rm: i64) -> i64 {
+  return 0x8A000000 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31)
+}
+
+fn orr_reg(rd: i64, rn: i64, rm: i64) -> i64 {
+  return 0xAA000000 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31)
+}
+
+fn eor_reg(rd: i64, rn: i64, rm: i64) -> i64 {
+  return 0xCA000000 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31)
+}
+
+fn lsl_reg(rd: i64, rn: i64, rm: i64) -> i64 {
+  return 0x9AC02000 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31)
+}
+
+fn asr_reg(rd: i64, rn: i64, rm: i64) -> i64 {
+  return 0x9AC02800 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31)
+}
+
+fn add_lsl3(rd: i64, rn: i64, rm: i64) -> i64 {
+  return 0x8B000C00 | ((rm & 31) << 16) | ((rn & 31) << 5) | (rd & 31)
+}
+
+fn ldrb_imm(rt: i64, rn: i64, off: i64) -> i64 {
+  return 0x39400000 | ((off & 0xFFF) << 10) | ((rn & 31) << 5) | (rt & 31)
+}
+
+const MACHO_CODE_OFF: i64 = 464
+
+pub fn movn(rd: i64, imm16: i64, shift: i64) -> i64 {
+  let hw = (shift / 16) & 3
+  return 0x92800000 | (hw << 21) | ((imm16 & 0xFFFF) << 5) | (rd & 31)
+}
+
+const LINKED_CODE_OFF: i64 = 880
+
+fn ldar(rt: i64, rn: i64) -> i64 {
+  return 0xC8DFFC00 | (rn << 5) | rt
+}
+
+fn stlr(rt: i64, rn: i64) -> i64 {
+  return 0xC89FFC00 | (rn << 5) | rt
+}
+
+fn casal(rs: i64, rt: i64, rn: i64) -> i64 {
+  return 0xC8E0FC00 | (rs << 16) | (rn << 5) | rt
+}
+
+fn br(rn: i64) -> i64 {
+  return 0xD61F0000 | (rn << 5)
+}
+
+fn is_thread_helper(name: str) -> bool {
+  return name == "__atomic_load" or name == "__atomic_store" or name == "__atomic_cas" or name == "__job_globals" or name == "__thread_entry_addr" or name.starts_with("__m_") or name.starts_with("__x_")
+}
+
+fn emit_bridge_call(target: str, mut words_out: [i64], mut call_patches: [CallPatch]) {
+  call_patches.push(CallPatch { word_idx: words_out.len(), target: target })
+  words_out.push(bl(0))
+}
+
+fn emit_bridge_helper(name: str, mut words_out: [i64], mut call_patches: [CallPatch]) {
+  if name == "__x_f32_bits" {
+    words_out.push(fmov_to_d(0, 0))
+    words_out.push(0x1E624000)
+    words_out.push(0x1E260000)
+  } else if name == "__x_f32_widen" {
+    words_out.push(0x1E270000)
+    words_out.push(0x1E22C000)
+    words_out.push(fmov_from_d(0, 0))
+  } else {
+    words_out.push(stp_pre(29, 30, 31, -16))
+    if name == "__x_bind_double" {
+      words_out.push(fmov_to_d(0, 2))
+      emit_bridge_call("__c_sqlite3_bind_double", mut words_out, mut call_patches)
+    } else if name == "__x_fcntl" {
+      words_out.push(stp_pre(2, 2, 31, -16))
+      emit_bridge_call("__c_fcntl", mut words_out, mut call_patches)
+      words_out.push(ldp_post(3, 4, 31, 16))
+    } else if name == "__x_column_double" {
+      emit_bridge_call("__c_sqlite3_column_double", mut words_out, mut call_patches)
+      words_out.push(fmov_from_d(0, 0))
+    } else {
+      words_out.push(stp_pre(3, 3, 31, -16))
+      emit_bridge_call("__c_snprintf", mut words_out, mut call_patches)
+      words_out.push(ldp_post(3, 4, 31, 16))
+    }
+    words_out.push(ldp_post(29, 30, 31, 16))
+  }
+}
+
+fn emit_thread_helper(name: str, mut words_out: [i64], mut call_patches: [CallPatch]) {
+  if name.starts_with("__x_") {
+    emit_bridge_helper(name, mut words_out, mut call_patches)
+  } else if name.starts_with("__m_") {
+    words_out.push(stp_pre(29, 30, 31, -16))
+    words_out.push(fmov_to_d(0, 0))
+    words_out.push(fmov_to_d(1, 1))
+    call_patches.push(CallPatch { word_idx: words_out.len(), target: "__c_${name.slice(4, name.byte_len())}" })
+    words_out.push(bl(0))
+    words_out.push(fmov_from_d(0, 0))
+    words_out.push(ldp_post(29, 30, 31, 16))
+  } else if name == "__atomic_load" {
+    words_out.push(ldar(0, 0))
+  } else if name == "__atomic_store" {
+    words_out.push(stlr(1, 0))
+    words_out.push(movz(0, 0, 0))
+  } else if name == "__atomic_cas" {
+    words_out.push(casal(1, 2, 0))
+    words_out.push(mov_reg(0, 1))
+  } else if name == "__job_globals" {
+    words_out.push(str_imm(26, 0, 16))
+    words_out.push(str_imm(27, 0, 24))
+  } else {
+    words_out.push(adr(0, 8))
+    words_out.push(ret())
+    words_out.push(stp_pre(29, 30, 31, -16))
+    words_out.push(stp_pre(26, 27, 31, -16))
+    words_out.push(stp_pre(28, 0, 31, -16))
+    words_out.push(ldr_imm(26, 0, 16))
+    words_out.push(ldr_imm(27, 0, 24))
+    words_out.push(ldr_imm(28, 0, 72))
+    words_out.push(mov_reg(0, 28))
+    words_out.push(movz(9, 1, 16))
+    words_out.push(add_reg(28, 28, 9))
+    emit_bridge_call("__rt_altstack", mut words_out, mut call_patches)
+    words_out.push(ldr_imm(0, 31, 8))
+    call_patches.push(CallPatch { word_idx: words_out.len(), target: "__rt_task_body" })
+    words_out.push(bl(0))
+    words_out.push(ldr_imm(9, 31, 8))
+    words_out.push(str_imm(28, 9, 72))
+    words_out.push(ldp_post(28, 9, 31, 16))
+    words_out.push(ldp_post(26, 27, 31, 16))
+    words_out.push(movz(0, 0, 0))
+    words_out.push(ldp_post(29, 30, 31, 16))
+  }
+  words_out.push(ret())
+}
+
+fn emit_altstack_helper(mut words_out: [i64]) {
+  words_out.push(sub_imm(31, 31, 32))
+  words_out.push(str_imm(0, 31, 0))
+  words_out.push(movz(9, 1, 16))
+  words_out.push(str_imm(9, 31, 8))
+  words_out.push(str_imm(31, 31, 16))
+  words_out.push(add_imm(0, 31, 0))
+  words_out.push(movz(1, 0, 0))
+  words_out.push(movz(16, 53, 0))
+  words_out.push(svc(0x80))
+  words_out.push(add_imm(31, 31, 32))
+  words_out.push(ret())
+}
+
+fn push_text_words(mut words_out: [i64], text: str) {
+  var word = 0
+  for i in 0..text.byte_len() {
+    word = word | ((i64.from(text.byte_at(i)) ?? 0) << ((i % 4) * 8))
+    if i % 4 == 3 {
+      words_out.push(word)
+      word = 0
+    }
+  }
+  if text.byte_len() % 4 != 0 { words_out.push(word) }
+}
+
+fn emit_guard_helper(mut words_out: [i64], mut call_patches: [CallPatch]) {
+  words_out.push(stp_pre(29, 30, 31, -16))
+  words_out.push(movz(0, 0, 0))
+  words_out.push(movz(1, 1, 16))
+  words_out.push(movz(2, 3, 0))
+  words_out.push(movz(3, 0x1002, 0))
+  words_out.push(movn(4, 0, 0))
+  words_out.push(movz(5, 0, 0))
+  words_out.push(movz(16, 197, 0))
+  words_out.push(svc(0x80))
+  emit_bridge_call("__rt_altstack", mut words_out, mut call_patches)
+  words_out.push(sub_imm(31, 31, 32))
+  let handler_at = words_out.len()
+  words_out.push(0)
+  words_out.push(str_imm(9, 31, 0))
+  words_out.push(str_imm(9, 31, 8))
+  words_out.push(movz(9, 0x41, 32))
+  words_out.push(str_imm(9, 31, 16))
+  for sig in [11, 10] {
+    words_out.push(movz(0, sig, 0))
+    words_out.push(add_imm(1, 31, 0))
+    words_out.push(movz(2, 0, 0))
+    words_out.push(movz(16, 46, 0))
+    words_out.push(svc(0x80))
+  }
+  words_out.push(add_imm(31, 31, 32))
+  words_out.push(ldp_post(29, 30, 31, 16))
+  words_out.push(ret())
+
+  words_out[handler_at] = adr(9, (words_out.len() - handler_at) * 4)
+  let full = "panic: the stack is full; a function probably calls itself without end\n"
+  let wild = "panic: invalid memory access (this is a compiler bug, please report it)\n"
+  words_out.push(ldr_imm(9, 3, 24))
+  words_out.push(ldr_imm(10, 4, 48))
+  words_out.push(ldr_imm(10, 10, 264))
+  words_out.push(sub_reg(9, 9, 10))
+  words_out.push(movz(11, 16, 16))
+  words_out.push(add_reg(9, 9, 11))
+  words_out.push(movz(11, 32, 16))
+  words_out.push(cmp_reg(9, 11))
+  words_out.push(b_cond(2, 4))
+  let full_at = words_out.len()
+  words_out.push(0)
+  words_out.push(movz(2, full.byte_len(), 0))
+  words_out.push(b(3))
+  let wild_at = words_out.len()
+  words_out.push(0)
+  words_out.push(movz(2, wild.byte_len(), 0))
+  words_out.push(movz(0, 2, 0))
+  words_out.push(movz(16, 4, 0))
+  words_out.push(svc(0x80))
+  words_out.push(movz(0, 101, 0))
+  words_out.push(movz(16, 1, 0))
+  words_out.push(svc(0x80))
+  words_out[full_at] = adr(1, (words_out.len() - full_at) * 4)
+  push_text_words(mut words_out, full)
+  words_out[wild_at] = adr(1, (words_out.len() - wild_at) * 4)
+  push_text_words(mut words_out, wild)
+}
+
+struct StrPatch {
+  word_idx: i64
+  reg: i64
+  str_idx: i64
+}
+
+struct FuncLoc {
+  name: str
+  word_off: i64
+}
+
+struct CallPatch {
+  word_idx: i64
+  target: str
+}
+
+struct BranchPatch {
+  word_idx: i64
+  target_bb: i64
+  is_cond: bool
+  cond: i64
+}
+
+fn find_func(locs: [FuncLoc], name: str) -> i64 {
+  for loc in locs {
+    if loc.name == name {
+      return loc.word_off
+    }
+  }
+  return -1
+}
+
+fn emit_mov_imm64(mut words_out: [i64], rd: i64, val: i64) {
+  let seq = mov_imm64(rd, val)
+  for w in seq {
+    words_out.push(w)
+  }
+}
+
+fn emit_ldr_sp(mut words_out: [i64], rt: i64, off: i64) {
+  if off >= 0 and (off & 7) == 0 and off < 32768 {
+    words_out.push(ldr_imm(rt, 31, off))
+  } else {
+    emit_mov_imm64(mut words_out, 12, off)
+    words_out.push(add_ext(12, 31, 12))
+    words_out.push(ldr_imm(rt, 12, 0))
+  }
+}
+
+fn emit_str_sp(mut words_out: [i64], rt: i64, off: i64) {
+  if off >= 0 and (off & 7) == 0 and off < 32768 {
+    words_out.push(str_imm(rt, 31, off))
+  } else {
+    emit_mov_imm64(mut words_out, 12, off)
+    words_out.push(add_ext(12, 31, 12))
+    words_out.push(str_imm(rt, 12, 0))
+  }
+}
+
+fn emit_ldr_fp(mut words_out: [i64], rt: i64, off: i64) {
+  if off >= 0 and (off & 7) == 0 and off < 32768 {
+    words_out.push(ldr_imm(rt, 29, off))
+  } else {
+    emit_mov_imm64(mut words_out, 12, off)
+    words_out.push(add_reg(12, 29, 12))
+    words_out.push(ldr_imm(rt, 12, 0))
+  }
+}
+
+fn emit_adjust_sp(mut words_out: [i64], amount: i64, grow: bool) {
+  if amount <= 0 {
+    return
+  }
+  if amount < 4096 {
+    if grow {
+      words_out.push(sub_imm(31, 31, amount))
+    } else {
+      words_out.push(add_imm(31, 31, amount))
+    }
+    return
+  }
+  emit_mov_imm64(mut words_out, 11, amount)
+  if grow {
+    words_out.push(sub_ext(31, 31, 11))
+  } else {
+    words_out.push(add_ext(31, 31, 11))
+  }
+}
+
+fn max_ssa_val(f: ir.IrFunc) -> i64 {
+  var m = f.params.len() - 1
+  for blk in f.blocks {
+    for inst in blk.insts {
+      if inst.dst > m { m = inst.dst }
+    }
+  }
+  return m
+}
+
+fn emit_epilogue(mut words_out: [i64], frame_size: i64) {
+  emit_adjust_sp(mut words_out, frame_size, false)
+  words_out.push(ldp_post(29, 30, 31, 16))
+  words_out.push(ret())
+}
+
+fn emit_print_i64_helper(mut words_out: [i64]) {
+  words_out.push(sub_imm(31, 31, 48))
+  words_out.push(add_imm(9, 31, 47))
+  words_out.push(movz(10, 10, 0))
+  words_out.push(strb_imm(10, 9, 0))
+  words_out.push(movz(11, 1, 0))
+  words_out.push(movz(12, 0, 0))
+  words_out.push(cmp_imm(0, 0))
+  words_out.push(b_cond(COND_GE, 4))
+  words_out.push(movz(12, 1, 0))
+  words_out.push(sub_reg(0, 31, 0))
+  let _ = words_out.pop()
+  words_out.push(movz(13, 0, 0))
+  words_out.push(sub_reg(0, 13, 0))
+  words_out.push(movz(13, 10, 0))
+  let loop_idx = words_out.len()
+  words_out.push(udiv_reg(14, 0, 13))
+  words_out.push(msub(15, 14, 13, 0))
+  words_out.push(add_imm(15, 15, 48))
+  words_out.push(sub_imm(9, 9, 1))
+  words_out.push(strb_imm(15, 9, 0))
+  words_out.push(add_imm(11, 11, 1))
+  words_out.push(mov_reg(0, 14))
+  words_out.push(cbnz(0, loop_idx - words_out.len()))
+  words_out.push(cbz(12, 5))
+  words_out.push(movz(15, 45, 0))
+  words_out.push(sub_imm(9, 9, 1))
+  words_out.push(strb_imm(15, 9, 0))
+  words_out.push(add_imm(11, 11, 1))
+  words_out.push(movz(0, 1, 0))
+  words_out.push(mov_reg(1, 9))
+  words_out.push(mov_reg(2, 11))
+  words_out.push(movz(16, 4, 0))
+  words_out.push(svc(0x80))
+  words_out.push(add_imm(31, 31, 48))
+  words_out.push(ret())
+}
+
+fn emit_print_bool_helper(mut words_out: [i64]) {
+  words_out.push(sub_imm(31, 31, 16))
+  words_out.push(cmp_imm(0, 0))
+  let ne_idx = words_out.len()
+  words_out.push(b_cond(COND_NE, 0))
+  emit_mov_imm64(mut words_out, 9, 0x0a65736c6166)
+  words_out.push(movz(2, 6, 0))
+  let jmp_idx = words_out.len()
+  words_out.push(b(0))
+  let true_idx = words_out.len()
+  words_out[ne_idx] = b_cond(COND_NE, true_idx - ne_idx)
+  emit_mov_imm64(mut words_out, 9, 0x0a65757274)
+  words_out.push(movz(2, 5, 0))
+  let write_idx = words_out.len()
+  words_out[jmp_idx] = b(write_idx - jmp_idx)
+  words_out.push(str_imm(9, 31, 0))
+  words_out.push(movz(0, 1, 0))
+  words_out.push(mov_reg(1, 31))
+  words_out.push(movz(16, 4, 0))
+  words_out.push(svc(0x80))
+  words_out.push(add_imm(31, 31, 16))
+  words_out.push(ret())
+}
+
+fn emit_print_str_helper(mut words_out: [i64]) {
+  words_out.push(cmp_imm(1, 0))
+  words_out.push(b_cond(COND_GE, 3))
+  words_out.push(sub_imm(9, 0, 8))
+  words_out.push(ldr_imm(1, 9, 0))
+  words_out.push(mov_reg(2, 1))
+  words_out.push(mov_reg(1, 0))
+  words_out.push(movz(0, 1, 0))
+  words_out.push(movz(16, 4, 0))
+  words_out.push(svc(0x80))
+  words_out.push(sub_imm(31, 31, 16))
+  words_out.push(movz(9, 10, 0))
+  words_out.push(strb_imm(9, 31, 0))
+  words_out.push(movz(0, 1, 0))
+  words_out.push(mov_reg(1, 31))
+  words_out.push(movz(2, 1, 0))
+  words_out.push(movz(16, 4, 0))
+  words_out.push(svc(0x80))
+  words_out.push(add_imm(31, 31, 16))
+  words_out.push(ret())
+}
+
+fn emit_sys_err_helper(mut words_out: [i64]) {
+  words_out.push(mov_reg(2, 1))
+  words_out.push(mov_reg(1, 0))
+  words_out.push(movz(0, 2, 0))
+  words_out.push(movz(16, 4, 0))
+  words_out.push(svc(0x80))
+  words_out.push(ret())
+}
+
+fn emit_rt_read_file_helper(mut words_out: [i64]) {
+  words_out.push(mov_reg(9, 0))
+  words_out.push(movz(1, 0, 0))
+  words_out.push(movz(2, 0, 0))
+  words_out.push(movz(16, 5, 0))
+  words_out.push(svc(0x80))
+  let open_fail_idx = words_out.len()
+  words_out.push(b_cond(COND_CS, 0))
+  words_out.push(mov_reg(12, 0))
+  words_out.push(mov_reg(9, 28))
+  words_out.push(mov_reg(11, 9))
+  words_out.push(add_imm(11, 11, 8))
+  words_out.push(movz(10, 0, 0))
+  let loop_idx = words_out.len()
+  words_out.push(add_reg(1, 11, 10))
+  words_out.push(movz(2, 4096, 0))
+  words_out.push(mov_reg(0, 12))
+  words_out.push(movz(16, 3, 0))
+  words_out.push(svc(0x80))
+  words_out.push(cmp_imm(0, 0))
+  let le_idx = words_out.len()
+  words_out.push(b_cond(COND_LE, 0))
+  words_out.push(add_reg(10, 10, 0))
+  words_out.push(b(loop_idx - words_out.len()))
+  let exit_idx = words_out.len()
+  words_out[le_idx] = b_cond(COND_LE, exit_idx - le_idx)
+  words_out.push(mov_reg(0, 12))
+  words_out.push(movz(16, 6, 0))
+  words_out.push(svc(0x80))
+  let tail_idx = words_out.len()
+  words_out.push(str_imm(10, 9, 0))
+  words_out.push(mov_reg(11, 9))
+  words_out.push(add_imm(11, 11, 8))
+  words_out.push(add_reg(11, 11, 10))
+  words_out.push(movz(12, 0, 0))
+  words_out.push(strb_imm(12, 11, 0))
+  words_out.push(mov_reg(28, 9))
+  words_out.push(add_imm(28, 28, 8))
+  words_out.push(add_reg(28, 28, 10))
+  words_out.push(add_imm(28, 28, 7))
+  emit_mov_imm64(mut words_out, 11, -8)
+  words_out.push(0x8a000000 | (11 << 16) | (28 << 5) | 28)
+  words_out.push(mov_reg(0, 9))
+  words_out.push(add_imm(0, 0, 8))
+  words_out.push(ret())
+  let fail_idx = words_out.len()
+  words_out[open_fail_idx] = b_cond(COND_CS, fail_idx - open_fail_idx)
+  words_out.push(mov_reg(9, 28))
+  words_out.push(movz(10, 0, 0))
+  words_out.push(b(tail_idx - words_out.len()))
+}
+
+fn emit_rt_write_file_helper(mut words_out: [i64]) {
+  words_out.push(mov_reg(13, 1))
+  words_out.push(mov_reg(14, 0))
+  words_out.push(movz(16, 10, 0))
+  words_out.push(svc(0x80))
+  words_out.push(mov_reg(0, 14))
+  words_out.push(movz(1, 0x601, 0))
+  words_out.push(movz(2, 0x1ed, 0))
+  words_out.push(movz(16, 5, 0))
+  words_out.push(svc(0x80))
+  let open_fail_idx = words_out.len()
+  words_out.push(b_cond(COND_CS, 0))
+  words_out.push(mov_reg(12, 0))
+  words_out.push(ldr_imm(14, 13, 0))
+  words_out.push(mov_reg(9, 28))
+  words_out.push(movz(10, 0, 0))
+  words_out.push(mov_reg(15, 9))
+  words_out.push(ldr_imm(11, 13, 16))
+  words_out.push(add_imm(11, 11, 8))
+  let loop_idx = words_out.len()
+  words_out.push(cmp_reg(10, 14))
+  let ge_idx = words_out.len()
+  words_out.push(b_cond(COND_GE, 0))
+  words_out.push(ldr_imm(0, 11, 0))
+  words_out.push(strb_imm(0, 15, 0))
+  words_out.push(add_imm(11, 11, 8))
+  words_out.push(add_imm(15, 15, 1))
+  words_out.push(add_imm(10, 10, 1))
+  words_out.push(b(loop_idx - words_out.len()))
+  let exit_idx = words_out.len()
+  words_out[ge_idx] = b_cond(COND_GE, exit_idx - ge_idx)
+  words_out.push(mov_reg(0, 12))
+  words_out.push(mov_reg(1, 9))
+  words_out.push(mov_reg(2, 14))
+  words_out.push(movz(16, 4, 0))
+  words_out.push(svc(0x80))
+  words_out.push(mov_reg(0, 12))
+  words_out.push(movz(16, 6, 0))
+  words_out.push(svc(0x80))
+  words_out.push(mov_reg(28, 15))
+  words_out.push(add_imm(28, 28, 7))
+  emit_mov_imm64(mut words_out, 11, -8)
+  words_out.push(0x8a000000 | (11 << 16) | (28 << 5) | 28)
+  words_out.push(movz(0, 0, 0))
+  words_out.push(ret())
+  let fail_idx = words_out.len()
+  words_out[open_fail_idx] = b_cond(COND_CS, fail_idx - open_fail_idx)
+  words_out.push(movz(0, 1, 0))
+  words_out.push(ret())
+}
+
+fn emit_rt_file_exists_helper(mut words_out: [i64]) {
+  words_out.push(movz(1, 0, 0))
+  words_out.push(movz(16, 33, 0))
+  words_out.push(svc(0x80))
+  words_out.push(cmp_imm(0, 0))
+  words_out.push(cset(0, COND_EQ))
+  words_out.push(ret())
+}
+
+fn emit_rt_arg_count_helper(mut words_out: [i64]) {
+  words_out.push(mov_reg(0, 26))
+  words_out.push(ret())
+}
+
+fn emit_rt_arg_at_helper(mut words_out: [i64]) {
+  words_out.push(mov_reg(9, 0))
+  emit_mov_imm64(mut words_out, 10, 8)
+  words_out.push(mul(9, 9, 10))
+  words_out.push(ldr_imm(11, 27, 24))
+  words_out.push(add_reg(9, 11, 9))
+  words_out.push(ldr_imm(9, 9, 0))
+  words_out.push(mov_reg(12, 28))
+  words_out.push(mov_reg(13, 12))
+  words_out.push(add_imm(13, 13, 8))
+  words_out.push(mov_reg(15, 9))
+  words_out.push(movz(14, 0, 0))
+  let loop_idx = words_out.len()
+  words_out.push(0x39400000 | (15 << 5) | 0)
+  let cbz_idx = words_out.len()
+  words_out.push(cbz(0, 0))
+  words_out.push(strb_imm(0, 13, 0))
+  words_out.push(add_imm(15, 15, 1))
+  words_out.push(add_imm(13, 13, 1))
+  words_out.push(add_imm(14, 14, 1))
+  words_out.push(b(loop_idx - words_out.len()))
+  let exit_idx = words_out.len()
+  words_out[cbz_idx] = cbz(0, exit_idx - cbz_idx)
+  words_out.push(str_imm(14, 12, 0))
+  words_out.push(movz(0, 0, 0))
+  words_out.push(strb_imm(0, 13, 0))
+  words_out.push(mov_reg(28, 13))
+  words_out.push(add_imm(28, 28, 15))
+  emit_mov_imm64(mut words_out, 11, -8)
+  words_out.push(0x8a000000 | (11 << 16) | (28 << 5) | 28)
+  words_out.push(mov_reg(0, 12))
+  words_out.push(add_imm(0, 0, 8))
+  words_out.push(ret())
+}
+
+fn intern_str(mut str_lits: [str], s: str) -> i64 {
+  for i in 0..str_lits.len() {
+    if str_lits[i] == s {
+      return i
+    }
+  }
+  str_lits.push(s)
+  return str_lits.len() - 1
+}
+
+const RA_CALLER_LO: i64 = 13
+const RA_CALLER_HI: i64 = 15
+const RA_CALLEE_LO: i64 = 19
+const RA_CALLEE_HI: i64 = 25
+const RA_BITS: i64 = 60
+
+struct Live {
+  nvals: i64
+  nvars: i64
+  npos: i64
+  first: [i64]
+  last: [i64]
+  home: [i64]
+  multi: [i64]
+  weight: [i64]
+  crosses: [i64]
+  order: [i64]
+  bstart: [i64]
+  bend: [i64]
+  call_pos: [i64]
+  br_pos: [i64]
+  br_tgt: [i64]
+}
+
+struct Alloc {
+  nvals: i64
+  reg: [i64]
+  cell: [i64]
+  saved: [i64]
+  spills: i64
+}
+
+fn fill(n: i64, v: i64) -> [i64] {
+  var out: [i64] = []
+  for _ in 0..n {
+    out.push(v)
+  }
+  return out
+}
+
+fn pow8(d: i64) -> i64 {
+  var w = 1
+  for _ in 0..d {
+    w = w * 8
+  }
+  return w
+}
+
+fn val_total(f: ir.IrFunc) -> i64 {
+  let m = max_ssa_val(f)
+  if m >= 0 {
+    return m + 1
+  }
+  return 0
+}
+
+fn push2(mut u: [i64], a: i64, b_op: i64) {
+  u.push(a)
+  u.push(b_op)
+}
+
+fn op_uses(op: ir.IrOp) -> [i64] {
+  var u: [i64] = []
+  match op {
+    .Add(a, b_op) => { push2(mut u, a, b_op) }
+    .Sub(a, b_op) => { push2(mut u, a, b_op) }
+    .Mul(a, b_op) => { push2(mut u, a, b_op) }
+    .Div(a, b_op) => { push2(mut u, a, b_op) }
+    .Mod(a, b_op) => { push2(mut u, a, b_op) }
+    .CmpEq(a, b_op) => { push2(mut u, a, b_op) }
+    .CmpNe(a, b_op) => { push2(mut u, a, b_op) }
+    .CmpLt(a, b_op) => { push2(mut u, a, b_op) }
+    .CmpLe(a, b_op) => { push2(mut u, a, b_op) }
+    .CmpGt(a, b_op) => { push2(mut u, a, b_op) }
+    .CmpGe(a, b_op) => { push2(mut u, a, b_op) }
+    .BitAnd(a, b_op) => { push2(mut u, a, b_op) }
+    .BitOr(a, b_op) => { push2(mut u, a, b_op) }
+    .BitXor(a, b_op) => { push2(mut u, a, b_op) }
+    .Shl(a, b_op) => { push2(mut u, a, b_op) }
+    .Shr(a, b_op) => { push2(mut u, a, b_op) }
+    .IndexGet(a, b_op) => { push2(mut u, a, b_op) }
+    .ByteGet(a, b_op) => { push2(mut u, a, b_op) }
+    .Float(_, a, b_op) => { push2(mut u, a, b_op) }
+    .PrintStr(a, b_op) => { push2(mut u, a, b_op) }
+    .WriteFile(a, b_op) => { push2(mut u, a, b_op) }
+    .FieldSet(a, _, c) => { push2(mut u, a, c) }
+    .IndexSet(a, b_op, c) => {
+      push2(mut u, a, b_op)
+      u.push(c)
+    }
+    .ByteSet(a, b_op, c) => {
+      push2(mut u, a, b_op)
+      u.push(c)
+    }
+    .Store(_, v) => { u.push(v) }
+    .CondBr(c, _, _) => { u.push(c) }
+    .PrintI64(v) => { u.push(v) }
+    .PrintBool(v) => { u.push(v) }
+    .Exit(v) => { u.push(v) }
+    .AllocDyn(v) => { u.push(v) }
+    .ReadFile(v) => { u.push(v) }
+    .FileExists(v) => { u.push(v) }
+    .ArgAt(v) => { u.push(v) }
+    .FieldGet(p, _) => { u.push(p) }
+    .Ret(v) => {
+      if v >= 0 {
+        u.push(v)
+      }
+    }
+    .Call(_, args) => {
+      for a in args {
+        u.push(a)
+      }
+    }
+    .CallInd(code, args) => {
+      u.push(code)
+      for a in args {
+        u.push(a)
+      }
+    }
+    _ => {}
+  }
+  return u
+}
+
+fn op_load_slot(op: ir.IrOp) -> i64 {
+  match op {
+    .Load(s) => { return s }
+    _ => { return -1 }
+  }
+}
+
+fn op_store_slot(op: ir.IrOp) -> i64 {
+  match op {
+    .Store(s, _) => { return s }
+    _ => { return -1 }
+  }
+}
+
+fn op_is_call(op: ir.IrOp) -> bool {
+  match op {
+    .Call(_, _) => { return true }
+    .CallInd(_, _) => { return true }
+    .PrintI64(_) => { return true }
+    .PrintBool(_) => { return true }
+    .PrintStr(_, _) => { return true }
+    .ReadFile(_) => { return true }
+    .WriteFile(_, _) => { return true }
+    .FileExists(_) => { return true }
+    .ArgCount => { return true }
+    .ArgAt(_) => { return true }
+    _ => { return false }
+  }
+}
+
+fn op_is_term(op: ir.IrOp) -> bool {
+  match op {
+    .Br(_) => { return true }
+    .CondBr(_, _, _) => { return true }
+    .Ret(_) => { return true }
+    _ => { return false }
+  }
+}
+
+fn op_targets(op: ir.IrOp) -> [i64] {
+  var t: [i64] = []
+  match op {
+    .Br(x) => { t.push(x) }
+    .CondBr(_, x, y) => {
+      t.push(x)
+      t.push(y)
+    }
+    _ => {}
+  }
+  return t
+}
+
+fn new_live(nvals: i64, nvars: i64, nb: i64) -> Live {
+  let order: [i64] = []
+  let call_pos: [i64] = []
+  let br_pos: [i64] = []
+  let br_tgt: [i64] = []
+  return Live {
+    nvals: nvals,
+    nvars: nvars,
+    npos: 0,
+    first: fill(nvars, -1),
+    last: fill(nvars, -1),
+    home: fill(nvars, -1),
+    multi: fill(nvars, 0),
+    weight: fill(nvars, 0),
+    crosses: fill(nvars, 0),
+    order: order,
+    bstart: fill(nb, 0),
+    bend: fill(nb, -1),
+    call_pos: call_pos,
+    br_pos: br_pos,
+    br_tgt: br_tgt
+  }
+}
+
+fn touch(mut lv: Live, v: i64, pos: i64, bi: i64, is_def: bool) {
+  if lv.first[v] < 0 {
+    lv.first[v] = pos
+    lv.last[v] = pos
+    lv.home[v] = bi
+    if v < lv.nvals and not is_def {
+      lv.multi[v] = 1
+    }
+    return
+  }
+  if lv.home[v] != bi {
+    lv.multi[v] = 1
+  }
+  if pos < lv.first[v] {
+    lv.first[v] = pos
+  }
+  if pos > lv.last[v] {
+    lv.last[v] = pos
+  }
+}
+
+fn widen(mut lv: Live, v: i64, p: i64) {
+  if p < lv.first[v] {
+    lv.first[v] = p
+  }
+  if p > lv.last[v] {
+    lv.last[v] = p
+  }
+}
+
+fn mark_use(mut lv: Live, mut usebits: [i64], defbits: [i64], gid: [i64], nw: i64, bi: i64, v: i64, wt: i64) {
+  lv.weight[v] = lv.weight[v] + wt
+  let g = gid[v]
+  if g >= 0 {
+    let idx = bi * nw + g / RA_BITS
+    let bit = 1 << (g % RA_BITS)
+    if (defbits[idx] & bit) == 0 {
+      usebits[idx] = usebits[idx] | bit
+    }
+  }
+}
+
+fn mark_def(mut lv: Live, mut defbits: [i64], gid: [i64], nw: i64, bi: i64, v: i64, wt: i64) {
+  lv.weight[v] = lv.weight[v] + wt
+  let g = gid[v]
+  if g >= 0 {
+    let idx = bi * nw + g / RA_BITS
+    let bit = 1 << (g % RA_BITS)
+    defbits[idx] = defbits[idx] | bit
+  }
+}
+
+fn compute_live(f: ir.IrFunc) -> Live {
+  let nb = f.blocks.len()
+  let nv = val_total(f)
+  let nvars = nv + f.slots
+  var lv = new_live(nv, nvars, nb)
+  var idx_of = fill(nb, 0)
+
+  var pos = 1
+  var bi = 0
+  for blk in f.blocks {
+    idx_of[blk.id] = bi
+    lv.bstart[bi] = pos
+    for inst in blk.insts {
+      let us = op_uses(inst.op)
+      for u in us {
+        touch(mut lv, u, pos, bi, false)
+      }
+      let ls = op_load_slot(inst.op)
+      if ls >= 0 {
+        touch(mut lv, nv + ls, pos, bi, false)
+      }
+      if inst.dst >= 0 {
+        touch(mut lv, inst.dst, pos, bi, true)
+      }
+      let ss = op_store_slot(inst.op)
+      if ss >= 0 {
+        touch(mut lv, nv + ss, pos, bi, true)
+      }
+      if op_is_call(inst.op) {
+        lv.call_pos.push(pos)
+      }
+      let ts = op_targets(inst.op)
+      for t in ts {
+        lv.br_pos.push(pos)
+        lv.br_tgt.push(t)
+      }
+      pos += 1
+    }
+    lv.bend[bi] = pos - 1
+    bi += 1
+  }
+  lv.npos = pos
+
+  for pi in 0..f.params.len() {
+    if lv.first[pi] >= 0 {
+      lv.first[pi] = 0
+      lv.multi[pi] = 1
+    }
+  }
+
+  var diff = fill(pos + 2, 0)
+  var k = 0
+  while k < lv.br_pos.len() {
+    let tp = lv.bstart[idx_of[lv.br_tgt[k]]]
+    let bp = lv.br_pos[k]
+    if tp <= bp {
+      diff[tp] = diff[tp] + 1
+      diff[bp + 1] = diff[bp + 1] - 1
+    }
+    k += 1
+  }
+  var depth = fill(pos + 2, 0)
+  var run = 0
+  for p in 0..pos + 1 {
+    run = run + diff[p]
+    depth[p] = run
+  }
+
+  var gid = fill(nvars, -1)
+  var gvar: [i64] = []
+  for v in 0..nvars {
+    if lv.first[v] >= 0 and (lv.multi[v] == 1 or v >= nv) {
+      gid[v] = gvar.len()
+      gvar.push(v)
+    }
+  }
+  let ng = gvar.len()
+  let nw = (ng + RA_BITS - 1) / RA_BITS
+  var usebits = fill(nb * nw, 0)
+  var defbits = fill(nb * nw, 0)
+  var inb = fill(nb * nw, 0)
+  var outb = fill(nb * nw, 0)
+  var s1 = fill(nb, -1)
+  var s2 = fill(nb, -1)
+
+  pos = 1
+  bi = 0
+  for blk in f.blocks {
+    for inst in blk.insts {
+      var d = depth[pos]
+      if d > 4 {
+        d = 4
+      }
+      let wt = pow8(d)
+      let us = op_uses(inst.op)
+      for u in us {
+        mark_use(mut lv, mut usebits, defbits, gid, nw, bi, u, wt)
+      }
+      let ls = op_load_slot(inst.op)
+      if ls >= 0 {
+        mark_use(mut lv, mut usebits, defbits, gid, nw, bi, nv + ls, wt)
+      }
+      if inst.dst >= 0 {
+        mark_def(mut lv, mut defbits, gid, nw, bi, inst.dst, wt)
+      }
+      let ss = op_store_slot(inst.op)
+      if ss >= 0 {
+        mark_def(mut lv, mut defbits, gid, nw, bi, nv + ss, wt)
+      }
+      pos += 1
+    }
+    let n = blk.insts.len()
+    var term = false
+    if n > 0 {
+      if op_is_term(blk.insts[n - 1].op) {
+        term = true
+        let ts = op_targets(blk.insts[n - 1].op)
+        if ts.len() >= 1 {
+          s1[bi] = idx_of[ts[0]]
+        }
+        if ts.len() >= 2 {
+          s2[bi] = idx_of[ts[1]]
+        }
+      }
+    }
+    if not term and bi + 1 < nb {
+      s1[bi] = bi + 1
+    }
+    bi += 1
+  }
+
+  var changed = ng > 0
+  while changed {
+    changed = false
+    var b2 = nb - 1
+    while b2 >= 0 {
+      for w in 0..nw {
+        let at = b2 * nw + w
+        var o = 0
+        if s1[b2] >= 0 {
+          o = o | inb[s1[b2] * nw + w]
+        }
+        if s2[b2] >= 0 {
+          o = o | inb[s2[b2] * nw + w]
+        }
+        let ni = usebits[at] | (o & (defbits[at] ^ -1))
+        if o != outb[at] or ni != inb[at] {
+          outb[at] = o
+          inb[at] = ni
+          changed = true
+        }
+      }
+      b2 -= 1
+    }
+  }
+
+  for b3 in 0..nb {
+    for g in 0..ng {
+      let at = b3 * nw + g / RA_BITS
+      let bit = 1 << (g % RA_BITS)
+      if (inb[at] & bit) != 0 {
+        widen(mut lv, gvar[g], lv.bstart[b3] - 1)
+      }
+      if (outb[at] & bit) != 0 {
+        widen(mut lv, gvar[g], lv.bend[b3] + 1)
+      }
+    }
+  }
+
+  var cc = fill(pos + 2, 0)
+  for c in lv.call_pos {
+    cc[c] = cc[c] + 1
+  }
+  for p in 1..pos + 2 {
+    cc[p] = cc[p] + cc[p - 1]
+  }
+  for v in 0..nvars {
+    if lv.first[v] >= 0 and lv.last[v] - lv.first[v] >= 2 {
+      if cc[lv.last[v] - 1] - cc[lv.first[v]] > 0 {
+        lv.crosses[v] = 1
+      }
+    }
+  }
+
+  var head = fill(pos + 2, -1)
+  var nxt = fill(nvars, -1)
+  var vi = nvars - 1
+  while vi >= 0 {
+    if lv.first[vi] >= 0 {
+      nxt[vi] = head[lv.first[vi]]
+      head[lv.first[vi]] = vi
+    }
+    vi -= 1
+  }
+  for p in 0..pos + 2 {
+    var cur = head[p]
+    while cur >= 0 {
+      lv.order.push(cur)
+      cur = nxt[cur]
+    }
+  }
+  return lv
+}
+
+fn addressed_slots(f: ir.IrFunc) -> [i64] {
+  var taken = fill(f.slots, 0)
+  for blk in f.blocks {
+    for inst in blk.insts {
+      match inst.op {
+        .SlotAddr(s) => { taken[s] = 1 }
+        _ => {}
+      }
+    }
+  }
+  return taken
+}
+
+fn assign_regs(f: ir.IrFunc, lv: Live, use_regs: bool) -> Alloc {
+  let nv = lv.nvals
+  var reg = fill(lv.nvars, -1)
+  var cell = fill(lv.nvars, -1)
+  for s in 0..f.slots {
+    cell[nv + s] = s
+  }
+  if use_regs {
+    var free = fill(32, 0)
+    for x in RA_CALLER_LO..RA_CALLER_HI + 1 {
+      free[x] = 1
+    }
+    for x in RA_CALLEE_LO..RA_CALLEE_HI + 1 {
+      free[x] = 1
+    }
+    var active: [i64] = []
+    let taken = addressed_slots(f)
+    for v in lv.order {
+      if v >= nv and taken[v - nv] == 1 { continue }
+      let s = lv.first[v]
+      var keep = 0
+      var i = 0
+      while i < active.len() {
+        let a = active[i]
+        if lv.last[a] < s {
+          free[reg[a]] = 1
+        } else {
+          active[keep] = a
+          keep += 1
+        }
+        i += 1
+      }
+      while active.len() > keep {
+        let _ = active.pop()
+      }
+      var r = -1
+      for x in RA_CALLER_LO..RA_CALLEE_HI + 1 {
+        if r < 0 and free[x] == 1 and (lv.crosses[v] == 0 or x >= RA_CALLEE_LO) {
+          r = x
+        }
+      }
+      if r >= 0 {
+        reg[v] = r
+        free[r] = 0
+        active.push(v)
+      } else {
+        var victim = -1
+        var vslot = -1
+        for j in 0..active.len() {
+          let a = active[j]
+          if lv.crosses[v] == 0 or reg[a] >= RA_CALLEE_LO {
+            var better = victim < 0
+            if victim >= 0 {
+              if lv.weight[a] < lv.weight[victim] {
+                better = true
+              }
+              if lv.weight[a] == lv.weight[victim] and lv.last[a] > lv.last[victim] {
+                better = true
+              }
+            }
+            if better {
+              victim = a
+              vslot = j
+            }
+          }
+        }
+        if victim >= 0 {
+          var steal = lv.weight[victim] < lv.weight[v]
+          if lv.weight[victim] == lv.weight[v] and lv.last[victim] > lv.last[v] {
+            steal = true
+          }
+          if steal {
+            reg[v] = reg[victim]
+            reg[victim] = -1
+            active[vslot] = v
+          }
+        }
+      }
+    }
+  }
+  var spills = 0
+  for v in 0..nv {
+    if lv.first[v] >= 0 and reg[v] < 0 {
+      cell[v] = f.slots + spills
+      spills += 1
+    }
+  }
+  var used = fill(32, 0)
+  for v in 0..lv.nvars {
+    if reg[v] >= 0 {
+      used[reg[v]] = 1
+    }
+  }
+  var saved: [i64] = []
+  for x in RA_CALLEE_LO..RA_CALLEE_HI + 1 {
+    if used[x] == 1 {
+      saved.push(x)
+    }
+  }
+  return Alloc { nvals: nv, reg: reg, cell: cell, saved: saved, spills: spills }
+}
+
+fn alloc_consistent(lv: Live, al: Alloc) -> bool {
+  for a in lv.order {
+    for b_v in lv.order {
+      if a < b_v and al.reg[a] >= 0 and al.reg[a] == al.reg[b_v] {
+        if lv.first[a] <= lv.last[b_v] and lv.first[b_v] <= lv.last[a] {
+          return false
+        }
+      }
+    }
+    if al.reg[a] < 0 and al.cell[a] < 0 {
+      return false
+    }
+    if al.reg[a] >= RA_CALLER_LO and al.reg[a] <= RA_CALLER_HI and lv.crosses[a] == 1 {
+      return false
+    }
+  }
+  return true
+}
+
+fn src_reg(mut w: [i64], al: Alloc, v: i64, scratch: i64) -> i64 {
+  let r = al.reg[v]
+  if r >= 0 {
+    return r
+  }
+  emit_ldr_sp(mut w, scratch, al.cell[v] * 8)
+  return scratch
+}
+
+fn dst_reg(al: Alloc, v: i64, scratch: i64) -> i64 {
+  let r = al.reg[v]
+  if r >= 0 {
+    return r
+  }
+  return scratch
+}
+
+fn dst_done(mut w: [i64], al: Alloc, v: i64, r: i64) {
+  if al.reg[v] < 0 {
+    emit_str_sp(mut w, r, al.cell[v] * 8)
+  }
+}
+
+fn load_into(mut w: [i64], al: Alloc, v: i64, rd: i64) {
+  let r = al.reg[v]
+  if r >= 0 {
+    w.push(mov_reg(rd, r))
+  } else {
+    emit_ldr_sp(mut w, rd, al.cell[v] * 8)
+  }
+}
+
+fn def_from(mut w: [i64], al: Alloc, v: i64, rs: i64) {
+  let r = al.reg[v]
+  if r >= 0 {
+    w.push(mov_reg(r, rs))
+  } else {
+    emit_str_sp(mut w, rs, al.cell[v] * 8)
+  }
+}
+
+fn emit_save_regs(mut w: [i64], saved: [i64], off: i64, save: bool) {
+  for i in 0..saved.len() {
+    if save {
+      emit_str_sp(mut w, saved[i], off + i * 8)
+    } else {
+      emit_ldr_sp(mut w, saved[i], off + i * 8)
+    }
+  }
+}
+
+fn bin_word(kind: i64, rd: i64, ra: i64, rb: i64) -> i64 {
+  if kind == 0 {
+    return add_reg(rd, ra, rb)
+  }
+  if kind == 1 {
+    return sub_reg(rd, ra, rb)
+  }
+  if kind == 2 {
+    return mul(rd, ra, rb)
+  }
+  if kind == 3 {
+    return sdiv(rd, ra, rb)
+  }
+  if kind == 4 {
+    return and_reg(rd, ra, rb)
+  }
+  if kind == 5 {
+    return orr_reg(rd, ra, rb)
+  }
+  if kind == 6 {
+    return eor_reg(rd, ra, rb)
+  }
+  if kind == 7 {
+    return lsl_reg(rd, ra, rb)
+  }
+  return asr_reg(rd, ra, rb)
+}
+
+fn emit_bin(mut w: [i64], al: Alloc, dst: i64, a: i64, b_op: i64, kind: i64) {
+  let ra = src_reg(mut w, al, a, 9)
+  let rb = src_reg(mut w, al, b_op, 10)
+  let rd = dst_reg(al, dst, 9)
+  w.push(bin_word(kind, rd, ra, rb))
+  dst_done(mut w, al, dst, rd)
+}
+
+fn emit_cmp(mut w: [i64], al: Alloc, dst: i64, a: i64, b_op: i64, cond: i64) {
+  let ra = src_reg(mut w, al, a, 9)
+  let rb = src_reg(mut w, al, b_op, 10)
+  let rd = dst_reg(al, dst, 9)
+  w.push(cmp_reg(ra, rb))
+  w.push(cset(rd, cond))
+  dst_done(mut w, al, dst, rd)
+}
+
+fn log2_exact(v: i64) -> i64 {
+  if v < 2 or (v & (v - 1)) != 0 {
+    return -1
+  }
+  var shift = 0
+  var rest = v
+  while rest > 1 {
+    rest = rest >> 1
+    shift += 1
+  }
+  return shift
+}
+
+fn const_shifts(f: ir.IrFunc) -> [i64] {
+  let n = val_total(f)
+  var shifts = fill(n, -1)
+  var defs = fill(n, 0)
+  for pi in 0..f.params.len() {
+    defs[pi] = 1
+  }
+  for blk in f.blocks {
+    for inst in blk.insts {
+      if inst.dst >= 0 {
+        defs[inst.dst] = defs[inst.dst] + 1
+        match inst.op {
+          .ConstI64(v) => { shifts[inst.dst] = log2_exact(v) }
+          _ => {}
+        }
+      }
+    }
+  }
+  for v in 0..n {
+    if defs[v] != 1 {
+      shifts[v] = -1
+    }
+  }
+  return shifts
+}
+
+fn emit_mul(mut w: [i64], al: Alloc, shifts: [i64], dst: i64, a: i64, b_op: i64) {
+  var other = a
+  var shift = shifts[b_op]
+  if shift < 0 {
+    other = b_op
+    shift = shifts[a]
+  }
+  if shift < 0 {
+    emit_bin(mut w, al, dst, a, b_op, 2)
+    return
+  }
+  let rn = src_reg(mut w, al, other, 9)
+  let rd = dst_reg(al, dst, 9)
+  w.push(lsl_imm(rd, rn, shift))
+  dst_done(mut w, al, dst, rd)
+}
+
+fn is_noop_word(w: i64) -> bool {
+  let rd = w & 31
+  if (w & 0xFFE0FFE0) == 0xAA0003E0 {
+    return ((w >> 16) & 31) == rd
+  }
+  let op = w & 0xFFFFFC00
+  if op == 0x91000000 or op == 0xD1000000 {
+    return ((w >> 5) & 31) == rd
+  }
+  return false
+}
+
+fn is_frame_reload(prev: i64, w: i64) -> bool {
+  if (prev & 0xFFC00000) != 0xF9000000 {
+    return false
+  }
+  let base = (prev >> 5) & 31
+  if base != 29 and base != 31 {
+    return false
+  }
+  return w == (prev | 0x00400000)
+}
+
+fn peephole(code: [i64], block_starts: [i64], enabled: bool, mut out: [i64]) -> [i64] {
+  var leader = fill(code.len() + 1, 0)
+  for at in block_starts {
+    leader[at] = 1
+  }
+  var moved: [i64] = []
+  var prev = 0
+  for i in 0..code.len() {
+    if leader[i] == 1 {
+      prev = 0
+    }
+    moved.push(out.len())
+    let w = code[i]
+    if not enabled or not (is_noop_word(w) or is_frame_reload(prev, w)) {
+      out.push(w)
+      prev = w
+    }
+  }
+  moved.push(out.len())
+  return moved
+}
+
+fn compile_func(f: ir.IrFunc, mut words_out: [i64], mut call_patches: [CallPatch], mut str_lits: [str], mut str_patches: [StrPatch], use_regs: bool) {
+  var code: [i64] = []
+  var calls: [CallPatch] = []
+  var strs: [StrPatch] = []
+  var branches: [BranchPatch] = []
+  var bb_offs = fill(f.blocks.len(), 0)
+  emit_func(f, mut code, mut calls, mut str_lits, mut strs, mut branches, mut bb_offs, use_regs)
+
+  let moved = peephole(code, bb_offs, use_regs, mut words_out)
+  for cp in calls {
+    call_patches.push(CallPatch { word_idx: moved[cp.word_idx], target: cp.target })
+  }
+  for sp in strs {
+    str_patches.push(StrPatch { word_idx: moved[sp.word_idx], reg: sp.reg, str_idx: sp.str_idx })
+  }
+  for bp in branches {
+    let at = moved[bp.word_idx]
+    let delta = moved[bb_offs[bp.target_bb]] - at
+    if bp.is_cond {
+      words_out[at] = b_cond(bp.cond, delta)
+    } else {
+      words_out[at] = b(delta)
+    }
+  }
+}
+
+fn emit_call_args(mut words_out: [i64], al: Alloc, args: [i64]) -> i64 {
+  let arg_lim = if args.len() < 8 { args.len() } else { 8 }
+  for ai in 0..arg_lim {
+    load_into(mut words_out, al, args[ai], ai)
+  }
+  let extra_n = if args.len() > 8 { args.len() - 8 } else { 0 }
+  let extra_bytes = ((extra_n * 8 + 15) / 16) * 16
+  if extra_bytes > 0 {
+    emit_adjust_sp(mut words_out, extra_bytes, true)
+    for ai in 8..args.len() {
+      let av = args[ai]
+      if al.reg[av] >= 0 {
+        emit_str_sp(mut words_out, al.reg[av], (ai - 8) * 8)
+      } else {
+        emit_ldr_sp(mut words_out, 9, al.cell[av] * 8 + extra_bytes)
+        emit_str_sp(mut words_out, 9, (ai - 8) * 8)
+      }
+    }
+  }
+  return extra_bytes
+}
+
+fn emit_func(f: ir.IrFunc, mut words_out: [i64], mut call_patches: [CallPatch], mut str_lits: [str], mut str_patches: [StrPatch], mut b_patches: [BranchPatch], mut bb_offs: [i64], use_regs: bool) {
+  let slot_count = f.slots
+  let lv = compute_live(f)
+  let al = assign_regs(f, lv, use_regs)
+  let ncells = slot_count + al.spills
+  let save_off = ncells * 8
+  let raw_bytes = (ncells + al.saved.len()) * 8
+  let frame_size = ((raw_bytes + 15) / 16) * 16
+
+  words_out.push(stp_pre(29, 30, 31, -16))
+  words_out.push(mov_reg(29, 31))
+  emit_adjust_sp(mut words_out, frame_size, true)
+  emit_save_regs(mut words_out, al.saved, save_off, true)
+
+  let param_reg_limit = if f.params.len() < 8 { f.params.len() } else { 8 }
+  for pi in 0..param_reg_limit {
+    if al.reg[pi] >= 0 or al.cell[pi] >= 0 {
+      def_from(mut words_out, al, pi, pi)
+    }
+  }
+  for pi in param_reg_limit..f.params.len() {
+    if al.reg[pi] >= 0 {
+      emit_ldr_fp(mut words_out, al.reg[pi], 16 + (pi - 8) * 8)
+    } else if al.cell[pi] >= 0 {
+      emit_ldr_fp(mut words_out, 9, 16 + (pi - 8) * 8)
+      emit_str_sp(mut words_out, 9, al.cell[pi] * 8)
+    }
+  }
+
+  var shifts = fill(al.nvals, -1)
+  if use_regs {
+    shifts = const_shifts(f)
+  }
+
+  for blk in f.blocks {
+    bb_offs[blk.id] = words_out.len()
+    for inst in blk.insts {
+      match inst.op {
+        .ConstI64(v) => {
+          let rd = dst_reg(al, inst.dst, 9)
+          emit_mov_imm64(mut words_out, rd, v)
+          dst_done(mut words_out, al, inst.dst, rd)
+        }
+        .Add(a, b_op) => { emit_bin(mut words_out, al, inst.dst, a, b_op, 0) }
+        .Sub(a, b_op) => { emit_bin(mut words_out, al, inst.dst, a, b_op, 1) }
+        .Mul(a, b_op) => { emit_mul(mut words_out, al, shifts, inst.dst, a, b_op) }
+        .Div(a, b_op) => { emit_bin(mut words_out, al, inst.dst, a, b_op, 3) }
+        .BitAnd(a, b_op) => { emit_bin(mut words_out, al, inst.dst, a, b_op, 4) }
+        .BitOr(a, b_op) => { emit_bin(mut words_out, al, inst.dst, a, b_op, 5) }
+        .BitXor(a, b_op) => { emit_bin(mut words_out, al, inst.dst, a, b_op, 6) }
+        .Shl(a, b_op) => { emit_bin(mut words_out, al, inst.dst, a, b_op, 7) }
+        .Shr(a, b_op) => { emit_bin(mut words_out, al, inst.dst, a, b_op, 8) }
+        .Mod(a, b_op) => {
+          let ra = src_reg(mut words_out, al, a, 9)
+          let rb = src_reg(mut words_out, al, b_op, 10)
+          let rd = dst_reg(al, inst.dst, 9)
+          words_out.push(sdiv(11, ra, rb))
+          words_out.push(msub(rd, 11, rb, ra))
+          dst_done(mut words_out, al, inst.dst, rd)
+        }
+        .Float(kind, a, b_op) => { emit_float(mut words_out, al, inst.dst, kind, a, b_op) }
+        .CmpEq(a, b_op) => { emit_cmp(mut words_out, al, inst.dst, a, b_op, COND_EQ) }
+        .CmpNe(a, b_op) => { emit_cmp(mut words_out, al, inst.dst, a, b_op, COND_NE) }
+        .CmpLt(a, b_op) => { emit_cmp(mut words_out, al, inst.dst, a, b_op, COND_LT) }
+        .CmpLe(a, b_op) => { emit_cmp(mut words_out, al, inst.dst, a, b_op, COND_LE) }
+        .CmpGt(a, b_op) => { emit_cmp(mut words_out, al, inst.dst, a, b_op, COND_GT) }
+        .CmpGe(a, b_op) => { emit_cmp(mut words_out, al, inst.dst, a, b_op, COND_GE) }
+        .Load(slot) => {
+          let sv = al.nvals + slot
+          let rd = dst_reg(al, inst.dst, 9)
+          if al.reg[sv] >= 0 {
+            words_out.push(mov_reg(rd, al.reg[sv]))
+          } else {
+            emit_ldr_sp(mut words_out, rd, slot * 8)
+          }
+          dst_done(mut words_out, al, inst.dst, rd)
+        }
+        .Store(slot, val) => {
+          let sv = al.nvals + slot
+          if al.reg[sv] >= 0 {
+            load_into(mut words_out, al, val, al.reg[sv])
+          } else {
+            let rs = src_reg(mut words_out, al, val, 9)
+            emit_str_sp(mut words_out, rs, slot * 8)
+          }
+        }
+        .SlotAddr(slot) => {
+          let rd = dst_reg(al, inst.dst, 9)
+          emit_mov_imm64(mut words_out, 12, slot * 8)
+          words_out.push(add_ext(rd, 31, 12))
+          dst_done(mut words_out, al, inst.dst, rd)
+        }
+        .Call(name, args) => {
+          let extra_bytes = emit_call_args(mut words_out, al, args)
+          call_patches.push(CallPatch { word_idx: words_out.len(), target: name })
+          words_out.push(bl(0))
+          if extra_bytes > 0 {
+            emit_adjust_sp(mut words_out, extra_bytes, false)
+          }
+          if inst.dst >= 0 {
+            def_from(mut words_out, al, inst.dst, 0)
+          }
+        }
+        .CallInd(code, args) => {
+          load_into(mut words_out, al, code, 16)
+          let extra_bytes = emit_call_args(mut words_out, al, args)
+          words_out.push(blr(16))
+          if extra_bytes > 0 {
+            emit_adjust_sp(mut words_out, extra_bytes, false)
+          }
+          if inst.dst >= 0 {
+            def_from(mut words_out, al, inst.dst, 0)
+          }
+        }
+        .FuncAddr(name) => {
+          call_patches.push(CallPatch { word_idx: words_out.len(), target: "&${name}" })
+          words_out.push(0)
+          words_out.push(0)
+          let rd = dst_reg(al, inst.dst, 9)
+          words_out.push(mov_reg(rd, 17))
+          dst_done(mut words_out, al, inst.dst, rd)
+        }
+        .Br(tbb) => {
+          b_patches.push(BranchPatch { word_idx: words_out.len(), target_bb: tbb, is_cond: false, cond: 0 })
+          words_out.push(b(0))
+        }
+        .CondBr(cond_v, then_bb, else_bb) => {
+          let rc = src_reg(mut words_out, al, cond_v, 9)
+          words_out.push(cmp_imm(rc, 0))
+          words_out.push(b_cond(COND_EQ, 2))
+          b_patches.push(BranchPatch { word_idx: words_out.len(), target_bb: then_bb, is_cond: false, cond: 0 })
+          words_out.push(b(0))
+          b_patches.push(BranchPatch { word_idx: words_out.len(), target_bb: else_bb, is_cond: false, cond: 0 })
+          words_out.push(b(0))
+        }
+        .Ret(v) => {
+          if v >= 0 {
+            load_into(mut words_out, al, v, 0)
+          } else {
+            words_out.push(movz(0, 0, 0))
+          }
+          emit_save_regs(mut words_out, al.saved, save_off, false)
+          emit_epilogue(mut words_out, frame_size)
+        }
+        .PrintI64(v) => {
+          load_into(mut words_out, al, v, 0)
+          call_patches.push(CallPatch { word_idx: words_out.len(), target: "__print_i64" })
+          words_out.push(bl(0))
+        }
+        .PrintBool(v) => {
+          load_into(mut words_out, al, v, 0)
+          call_patches.push(CallPatch { word_idx: words_out.len(), target: "__print_bool" })
+          words_out.push(bl(0))
+        }
+        .Exit(v) => {
+          load_into(mut words_out, al, v, 0)
+          words_out.push(movz(16, 1, 0))
+          words_out.push(svc(0x80))
+        }
+        .ConstStr(s) => {
+          let sidx = intern_str(mut str_lits, s)
+          let rd = dst_reg(al, inst.dst, 9)
+          str_patches.push(StrPatch { word_idx: words_out.len(), reg: rd, str_idx: sidx })
+          words_out.push(0)
+          words_out.push(0)
+          dst_done(mut words_out, al, inst.dst, rd)
+        }
+        .Alloc(sz) => {
+          var asz = ((sz + 7) / 8) * 8
+          if asz < 8 { asz = 8 }
+          let rd = dst_reg(al, inst.dst, 9)
+          words_out.push(mov_reg(rd, 28))
+          if asz < 4096 {
+            words_out.push(add_imm(28, 28, asz))
+          } else {
+            emit_mov_imm64(mut words_out, 10, asz)
+            words_out.push(add_reg(28, 28, 10))
+          }
+          dst_done(mut words_out, al, inst.dst, rd)
+        }
+        .FieldGet(base_ptr, off) => {
+          let rb = src_reg(mut words_out, al, base_ptr, 9)
+          let rd = dst_reg(al, inst.dst, 9)
+          if off >= 0 and (off & 7) == 0 and off < 32768 {
+            words_out.push(ldr_imm(rd, rb, off))
+          } else {
+            emit_mov_imm64(mut words_out, 10, off)
+            words_out.push(add_reg(9, rb, 10))
+            words_out.push(ldr_imm(rd, 9, 0))
+          }
+          dst_done(mut words_out, al, inst.dst, rd)
+        }
+        .FieldSet(base_ptr, off, val) => {
+          let rb = src_reg(mut words_out, al, base_ptr, 9)
+          let rv = src_reg(mut words_out, al, val, 10)
+          if off >= 0 and (off & 7) == 0 and off < 32768 {
+            words_out.push(str_imm(rv, rb, off))
+          } else {
+            emit_mov_imm64(mut words_out, 11, off)
+            words_out.push(add_reg(9, rb, 11))
+            words_out.push(str_imm(rv, 9, 0))
+          }
+        }
+        .IndexGet(base_ptr, idx_v) => {
+          let rb = src_reg(mut words_out, al, base_ptr, 9)
+          let ri = src_reg(mut words_out, al, idx_v, 10)
+          let rd = dst_reg(al, inst.dst, 9)
+          words_out.push(add_lsl3(9, rb, ri))
+          words_out.push(ldr_imm(rd, 9, 8))
+          dst_done(mut words_out, al, inst.dst, rd)
+        }
+        .IndexSet(base_ptr, idx_v, val) => {
+          let rb = src_reg(mut words_out, al, base_ptr, 9)
+          let ri = src_reg(mut words_out, al, idx_v, 10)
+          let rv = src_reg(mut words_out, al, val, 11)
+          words_out.push(add_lsl3(9, rb, ri))
+          words_out.push(str_imm(rv, 9, 8))
+        }
+        .ByteGet(base_ptr, idx_v) => {
+          let rb = src_reg(mut words_out, al, base_ptr, 9)
+          let ri = src_reg(mut words_out, al, idx_v, 10)
+          let rd = dst_reg(al, inst.dst, 9)
+          words_out.push(add_reg(9, rb, ri))
+          words_out.push(ldrb_imm(rd, 9, 0))
+          dst_done(mut words_out, al, inst.dst, rd)
+        }
+        .ByteSet(base_ptr, idx_v, val_v) => {
+          let rb = src_reg(mut words_out, al, base_ptr, 9)
+          let ri = src_reg(mut words_out, al, idx_v, 10)
+          let rv = src_reg(mut words_out, al, val_v, 11)
+          words_out.push(add_reg(9, rb, ri))
+          words_out.push(strb_imm(rv, 9, 0))
+        }
+        .AllocDyn(sz_v) => {
+          let rs = src_reg(mut words_out, al, sz_v, 10)
+          words_out.push(add_imm(10, rs, 7))
+          words_out.push(movn(11, 7, 0))
+          words_out.push(and_reg(10, 10, 11))
+          let rd = dst_reg(al, inst.dst, 9)
+          words_out.push(mov_reg(rd, 28))
+          words_out.push(add_reg(28, 28, 10))
+          dst_done(mut words_out, al, inst.dst, rd)
+        }
+        .HeapBase => {
+          let rd = dst_reg(al, inst.dst, 9)
+          words_out.push(mov_reg(rd, 27))
+          dst_done(mut words_out, al, inst.dst, rd)
+        }
+        .PrintStr(ptr_v, len_v) => {
+          load_into(mut words_out, al, ptr_v, 0)
+          load_into(mut words_out, al, len_v, 1)
+          call_patches.push(CallPatch { word_idx: words_out.len(), target: "__print_str" })
+          words_out.push(bl(0))
+        }
+        .ReadFile(path_v) => {
+          load_into(mut words_out, al, path_v, 0)
+          call_patches.push(CallPatch { word_idx: words_out.len(), target: "__rt_read_file" })
+          words_out.push(bl(0))
+          def_from(mut words_out, al, inst.dst, 0)
+        }
+        .WriteFile(path_v, arr_v) => {
+          load_into(mut words_out, al, path_v, 0)
+          load_into(mut words_out, al, arr_v, 1)
+          call_patches.push(CallPatch { word_idx: words_out.len(), target: "__rt_write_file" })
+          words_out.push(bl(0))
+          if inst.dst >= 0 {
+            def_from(mut words_out, al, inst.dst, 0)
+          }
+        }
+        .FileExists(path_v) => {
+          load_into(mut words_out, al, path_v, 0)
+          call_patches.push(CallPatch { word_idx: words_out.len(), target: "__rt_file_exists" })
+          words_out.push(bl(0))
+          def_from(mut words_out, al, inst.dst, 0)
+        }
+        .ArgCount => {
+          call_patches.push(CallPatch { word_idx: words_out.len(), target: "__rt_arg_count" })
+          words_out.push(bl(0))
+          def_from(mut words_out, al, inst.dst, 0)
+        }
+        .ArgAt(idx_v) => {
+          load_into(mut words_out, al, idx_v, 0)
+          call_patches.push(CallPatch { word_idx: words_out.len(), target: "__rt_arg_at" })
+          words_out.push(bl(0))
+          def_from(mut words_out, al, inst.dst, 0)
+        }
+      }
+    }
+  }
+}
+
+pub fn compile_ir_to_arm64(m: ir.IrModule) -> [u8] {
+  return compile_module(m, true)
+}
+
+fn compile_module(m: ir.IrModule, use_regs: bool) -> [u8] {
+  var imports: [str] = []
+  var missing: [str] = []
+  return compile_image(m, use_regs, MACHO_CODE_OFF, mut imports, mut missing)
+}
+
+fn owner_of(func_locs: [FuncLoc], word: i64) -> i64 {
+  var low = 0
+  var high = func_locs.len()
+  while low < high {
+    let mid = (low + high) / 2
+    if func_locs[mid].word_off <= word { low = mid + 1 } else { high = mid }
+  }
+  return low - 1
+}
+
+fn called_but_missing(func_locs: [FuncLoc], call_patches: [CallPatch]) -> [str] {
+  var calls: [[str]] = []
+  for _ in 0..func_locs.len() { calls.push([]) }
+  var todo: [str] = []
+  if find_func(func_locs, "main") >= 0 { todo.push("main") }
+  for cp in call_patches {
+    let name = if cp.target.starts_with("&") { cp.target.slice(1, cp.target.byte_len()) } else { cp.target.clone() }
+    let owner = owner_of(func_locs, cp.word_idx)
+    if owner < 0 { todo.push(name.clone()) } else { calls[owner].push(name.clone()) }
+  }
+  var seen: Map<str, bool> = Map.new()
+  var missing: [str] = []
+  while true {
+    let name = todo.pop() else { break }
+    if seen.has(name) { continue }
+    seen.set(name.clone(), true)
+    let at = find_func(func_locs, name)
+    if at < 0 {
+      missing.push(name.clone())
+      continue
+    }
+    for next in calls[owner_of(func_locs, at)] { todo.push(next.clone()) }
+  }
+  return missing
+}
+
+fn compile_image(m: ir.IrModule, use_regs: bool, base: i64, mut imports: [str], mut missing: [str]) -> [u8] {
+  var words_out: [i64] = []
+  var func_locs: [FuncLoc] = []
+  var call_patches: [CallPatch] = []
+  var str_lits: [str] = []
+  var str_patches: [StrPatch] = []
+
+  var has_main = false
+  var need_heap = false
+  for f in m.funcs {
+    if f.name == "main" {
+      has_main = true
+    }
+    for blk in f.blocks {
+      for inst in blk.insts {
+        match inst.op {
+          .Alloc(_) => { need_heap = true }
+          .AllocDyn(_) => { need_heap = true }
+          .ReadFile(_) => { need_heap = true }
+          .WriteFile(_, _) => { need_heap = true }
+          .ArgAt(_) => { need_heap = true }
+          _ => {}
+        }
+      }
+    }
+  }
+
+  words_out.push(mov_reg(26, 0))
+  words_out.push(mov_reg(27, 1))
+
+  if need_heap {
+    words_out.push(movz(0, 0, 0))
+    words_out.push(movz(1, 2, 32))
+    words_out.push(movz(2, 3, 0))
+    words_out.push(movz(3, 0x1002, 0))
+    words_out.push(movn(4, 0, 0))
+    words_out.push(movz(5, 0, 0))
+    words_out.push(movz(16, 197, 0))
+    words_out.push(svc(0x80))
+    words_out.push(str_imm(27, 0, 24))
+    words_out.push(mov_reg(27, 0))
+    words_out.push(mov_reg(28, 0))
+    words_out.push(add_imm(28, 28, 64))
+  }
+
+  if has_main {
+    emit_bridge_call("__rt_guard", mut words_out, mut call_patches)
+    call_patches.push(CallPatch { word_idx: words_out.len(), target: "main" })
+    words_out.push(bl(0))
+  } else {
+    words_out.push(movz(0, 0, 0))
+  }
+  words_out.push(movz(16, 1, 0))
+  words_out.push(svc(0x80))
+
+  for f in m.funcs {
+    func_locs.push(FuncLoc { name: f.name, word_off: words_out.len() })
+    compile_func(f, mut words_out, mut call_patches, mut str_lits, mut str_patches, use_regs)
+  }
+
+  var need_print = false
+  var need_print_str = false
+  var need_print_bool = false
+  var need_rt_read_file = false
+  var need_rt_write_file = false
+  var need_rt_file_exists = false
+  var need_rt_arg_count = false
+  var need_rt_arg_at = false
+  for cp in call_patches {
+    if cp.target == "__print_i64" {
+      need_print = true
+    }
+    if cp.target == "__print_str" {
+      need_print_str = true
+    }
+    if cp.target == "__print_bool" {
+      need_print_bool = true
+    }
+    if cp.target == "__rt_read_file" {
+      need_rt_read_file = true
+    }
+    if cp.target == "__rt_write_file" {
+      need_rt_write_file = true
+    }
+    if cp.target == "__rt_file_exists" {
+      need_rt_file_exists = true
+    }
+    if cp.target == "__rt_arg_count" {
+      need_rt_arg_count = true
+    }
+    if cp.target == "__rt_arg_at" {
+      need_rt_arg_at = true
+    }
+  }
+  if need_print {
+    func_locs.push(FuncLoc { name: "__print_i64", word_off: words_out.len() })
+    emit_print_i64_helper(mut words_out)
+  }
+  if need_print_str {
+    func_locs.push(FuncLoc { name: "__print_str", word_off: words_out.len() })
+    emit_print_str_helper(mut words_out)
+  }
+  var need_sys_err = false
+  for cp in call_patches { if cp.target == "__sys_err" { need_sys_err = true } }
+  if need_sys_err {
+    func_locs.push(FuncLoc { name: "__sys_err", word_off: words_out.len() })
+    emit_sys_err_helper(mut words_out)
+  }
+  if need_print_bool {
+    func_locs.push(FuncLoc { name: "__print_bool", word_off: words_out.len() })
+    emit_print_bool_helper(mut words_out)
+  }
+  if need_rt_read_file {
+    func_locs.push(FuncLoc { name: "__rt_read_file", word_off: words_out.len() })
+    emit_rt_read_file_helper(mut words_out)
+  }
+  if need_rt_write_file {
+    func_locs.push(FuncLoc { name: "__rt_write_file", word_off: words_out.len() })
+    emit_rt_write_file_helper(mut words_out)
+  }
+  if need_rt_file_exists {
+    func_locs.push(FuncLoc { name: "__rt_file_exists", word_off: words_out.len() })
+    emit_rt_file_exists_helper(mut words_out)
+  }
+  if need_rt_arg_count {
+    func_locs.push(FuncLoc { name: "__rt_arg_count", word_off: words_out.len() })
+    emit_rt_arg_count_helper(mut words_out)
+  }
+  if need_rt_arg_at {
+    func_locs.push(FuncLoc { name: "__rt_arg_at", word_off: words_out.len() })
+    emit_rt_arg_at_helper(mut words_out)
+  }
+
+  for i in 0..call_patches.len() {
+    if call_patches[i].target == "__c_fcntl" {
+      call_patches[i] = CallPatch { word_idx: call_patches[i].word_idx, target: "__x_fcntl" }
+    }
+  }
+  var helpers: [str] = []
+  for cp in call_patches {
+    if is_thread_helper(cp.target) and find_func(func_locs, cp.target) < 0 {
+      var seen = false
+      for h in helpers { if h == cp.target { seen = true } }
+      if not seen { helpers.push(cp.target) }
+    }
+  }
+  for h in helpers {
+    func_locs.push(FuncLoc { name: h, word_off: words_out.len() })
+    emit_thread_helper(h, mut words_out, mut call_patches)
+  }
+  if has_main {
+    func_locs.push(FuncLoc { name: "__rt_guard", word_off: words_out.len() })
+    emit_guard_helper(mut words_out, mut call_patches)
+    func_locs.push(FuncLoc { name: "__rt_altstack", word_off: words_out.len() })
+    emit_altstack_helper(mut words_out)
+  }
+  var stub_offs: [i64] = []
+  for cp in call_patches {
+    if cp.target.starts_with("__c_") and find_func(func_locs, cp.target) < 0 {
+      func_locs.push(FuncLoc { name: cp.target, word_off: words_out.len() })
+      imports.push(import_symbol(cp.target.slice(4, cp.target.byte_len())))
+      stub_offs.push(words_out.len())
+      words_out.push(0)
+      words_out.push(0)
+      words_out.push(br(16))
+    }
+  }
+
+  for cp in call_patches {
+    if cp.target.starts_with("&") {
+      let at = find_func(func_locs, cp.target.slice(1, cp.target.byte_len()))
+      if at < 0 {
+        words_out[cp.word_idx] = brk(1)
+        continue
+      }
+      let target_abs = base + at * 4
+      let pc_abs = base + cp.word_idx * 4
+      words_out[cp.word_idx] = adrp(17, (target_abs >> 12) - (pc_abs >> 12))
+      words_out[cp.word_idx + 1] = add_imm(17, 17, target_abs & 4095)
+      continue
+    }
+    let t_off = find_func(func_locs, cp.target)
+    if t_off >= 0 {
+      let delta = t_off - cp.word_idx
+      words_out[cp.word_idx] = bl(delta)
+    } else {
+      words_out[cp.word_idx] = brk(1)
+    }
+  }
+  for name in called_but_missing(func_locs, call_patches) { missing.push(name.clone()) }
+
+  var str_data_offs: [i64] = []
+  var cur_byte_off = words_out.len() * 4
+  for s in str_lits {
+    let data_off = cur_byte_off + 8
+    str_data_offs.push(data_off)
+    cur_byte_off = align_up(data_off + s.byte_len() + 1, 4)
+  }
+
+  for sp in str_patches {
+    let target_byte_off = str_data_offs[sp.str_idx]
+    let adr_byte_off = sp.word_idx * 4
+    let target_abs = base + target_byte_off
+    let pc_abs = base + adr_byte_off
+    let page_delta = (target_abs >> 12) - (pc_abs >> 12)
+    words_out[sp.word_idx] = adrp(sp.reg, page_delta)
+    words_out[sp.word_idx + 1] = add_imm(sp.reg, sp.reg, target_abs & 4095)
+  }
+
+  let got_abs = align_up(base + cur_byte_off, 16384)
+  for i in 0..stub_offs.len() {
+    let at = stub_offs[i]
+    let slot_abs = got_abs + i * 8
+    let pc_abs = base + at * 4
+    words_out[at] = adrp(16, (slot_abs >> 12) - (pc_abs >> 12))
+    words_out[at + 1] = ldr_imm(16, 16, slot_abs & 4095)
+  }
+
+  var bytes: [u8] = []
+  for w in words_out {
+    bytes.push(u8.from(w & 255) ?? 0)
+    bytes.push(u8.from((w >> 8) & 255) ?? 0)
+    bytes.push(u8.from((w >> 16) & 255) ?? 0)
+    bytes.push(u8.from((w >> 24) & 255) ?? 0)
+  }
+  for s in str_lits {
+    push_u64_le(mut bytes, s.byte_len())
+    for i in 0..s.byte_len() {
+      bytes.push(s.byte_at(i))
+    }
+    bytes.push(0)
+    while (bytes.len() % 4) != 0 {
+      bytes.push(0)
+    }
+  }
+  return bytes
+}
+
+fn push_u32_le(mut out: [u8], v: i64) {
+  out.push(u8.from(v & 255) ?? 0)
+  out.push(u8.from((v >> 8) & 255) ?? 0)
+  out.push(u8.from((v >> 16) & 255) ?? 0)
+  out.push(u8.from((v >> 24) & 255) ?? 0)
+}
+
+fn push_u64_le(mut out: [u8], v: i64) {
+  push_u32_le(mut out, v & 0xFFFFFFFF)
+  push_u32_le(mut out, (v >> 32) & 0xFFFFFFFF)
+}
+
+fn push_u32_be(mut out: [u8], v: i64) {
+  out.push(u8.from((v >> 24) & 255) ?? 0)
+  out.push(u8.from((v >> 16) & 255) ?? 0)
+  out.push(u8.from((v >> 8) & 255) ?? 0)
+  out.push(u8.from(v & 255) ?? 0)
+}
+
+fn push_u64_be(mut out: [u8], v: i64) {
+  push_u32_be(mut out, (v >> 32) & 0xFFFFFFFF)
+  push_u32_be(mut out, v & 0xFFFFFFFF)
+}
+
+fn push_fixed_str(mut out: [u8], s: str, width: i64) {
+  let n = s.byte_len()
+  let take_n = if n < width { n } else { width }
+  for i in 0..take_n {
+    out.push(s.byte_at(i))
+  }
+  for _ in take_n..width {
+    out.push(0)
+  }
+}
+
+fn rotr32(x: i64, n: i64) -> i64 {
+  let ux = x & 0xFFFFFFFF
+  return ((ux >> n) | (ux << (32 - n))) & 0xFFFFFFFF
+}
+
+fn sha256_bytes(data: [u8], start: i64, end_idx: i64) -> [u8] {
+  let k: [i64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+  ]
+  var h0 = 0x6a09e667
+  var h1 = 0xbb67ae85
+  var h2 = 0x3c6ef372
+  var h3 = 0xa54ff53a
+  var h4 = 0x510e527f
+  var h5 = 0x9b05688c
+  var h6 = 0x1f83d9ab
+  var h7 = 0x5be0cd19
+
+  var msg: [u8] = []
+  for i in start..end_idx {
+    msg.push(data[i])
+  }
+  let msg_len = msg.len()
+  let bit_len = msg_len * 8
+  msg.push(0x80)
+  while (msg.len() % 64) != 56 {
+    msg.push(0)
+  }
+  push_u64_be(mut msg, bit_len)
+
+  var w: [i64] = []
+  for _ in 0..64 {
+    w.push(0)
+  }
+
+  var blk_off = 0
+  while blk_off < msg.len() {
+    for i in 0..16 {
+      let b0 = msg[blk_off + i * 4] as i64
+      let b1 = msg[blk_off + i * 4 + 1] as i64
+      let b2 = msg[blk_off + i * 4 + 2] as i64
+      let b3 = msg[blk_off + i * 4 + 3] as i64
+      w[i] = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+    }
+    for i in 16..64 {
+      let s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3)
+      let s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10)
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) & 0xFFFFFFFF
+    }
+    var a = h0
+    var b_v = h1
+    var c = h2
+    var d = h3
+    var e = h4
+    var f = h5
+    var g = h6
+    var h = h7
+    for i in 0..64 {
+      let big_s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)
+      let ch = (e & f) ^ ((e ^ 0xFFFFFFFF) & g)
+      let temp1 = (h + big_s1 + ch + k[i] + w[i]) & 0xFFFFFFFF
+      let big_s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)
+      let maj = (a & b_v) ^ (a & c) ^ (b_v & c)
+      let temp2 = (big_s0 + maj) & 0xFFFFFFFF
+      h = g
+      g = f
+      f = e
+      e = (d + temp1) & 0xFFFFFFFF
+      d = c
+      c = b_v
+      b_v = a
+      a = (temp1 + temp2) & 0xFFFFFFFF
+    }
+    h0 = (h0 + a) & 0xFFFFFFFF
+    h1 = (h1 + b_v) & 0xFFFFFFFF
+    h2 = (h2 + c) & 0xFFFFFFFF
+    h3 = (h3 + d) & 0xFFFFFFFF
+    h4 = (h4 + e) & 0xFFFFFFFF
+    h5 = (h5 + f) & 0xFFFFFFFF
+    h6 = (h6 + g) & 0xFFFFFFFF
+    h7 = (h7 + h) & 0xFFFFFFFF
+    blk_off += 64
+  }
+
+  var digest: [u8] = []
+  push_u32_be(mut digest, h0)
+  push_u32_be(mut digest, h1)
+  push_u32_be(mut digest, h2)
+  push_u32_be(mut digest, h3)
+  push_u32_be(mut digest, h4)
+  push_u32_be(mut digest, h5)
+  push_u32_be(mut digest, h6)
+  push_u32_be(mut digest, h7)
+  return digest
+}
+
+fn align_up(v: i64, a: i64) -> i64 {
+  return ((v + a - 1) / a) * a
+}
+
+fn signature_len(limit: i64) -> i64 {
+  let n_code_slots = (limit + 4095) / 4096
+  return 20 + 88 + 6 + n_code_slots * 32
+}
+
+fn push_signature(mut out: [u8], limit: i64, text_end: i64) {
+  let cs_page_sz = 4096
+  let n_code_slots = (limit + cs_page_sz - 1) / cs_page_sz
+  let cd_hdr_sz = 88
+  let ident = "a.out"
+  let ident_len = ident.byte_len() + 1
+  let hash_off = cd_hdr_sz + ident_len
+  let cd_len = hash_off + n_code_slots * 32
+  let superblob_hdr_sz = 20
+  let sig_len = superblob_hdr_sz + cd_len
+
+  push_u32_be(mut out, 0xFADE0CC0)
+  push_u32_be(mut out, sig_len)
+  push_u32_be(mut out, 1)
+  push_u32_be(mut out, 0)
+  push_u32_be(mut out, superblob_hdr_sz)
+
+  push_u32_be(mut out, 0xFADE0C02)
+  push_u32_be(mut out, cd_len)
+  push_u32_be(mut out, 0x00020400)
+  push_u32_be(mut out, 0x00000002)
+  push_u32_be(mut out, hash_off)
+  push_u32_be(mut out, cd_hdr_sz)
+  push_u32_be(mut out, 0)
+  push_u32_be(mut out, n_code_slots)
+  push_u32_be(mut out, limit)
+  out.push(32)
+  out.push(2)
+  out.push(0)
+  out.push(12)
+  push_u32_be(mut out, 0)
+  push_u32_be(mut out, 0)
+  push_u32_be(mut out, 0)
+  push_u32_be(mut out, 0)
+  push_u64_be(mut out, 0)
+  push_u64_be(mut out, 0)
+  push_u64_be(mut out, text_end)
+  push_u64_be(mut out, 1)
+
+  push_fixed_str(mut out, ident, ident_len)
+
+  for slot_i in 0..n_code_slots {
+    let s_off = slot_i * cs_page_sz
+    let raw_end = s_off + cs_page_sz
+    let e_off = if raw_end < limit { raw_end } else { limit }
+    let digest = sha256_bytes(out, s_off, e_off)
+    for db in digest {
+      out.push(db)
+    }
+  }
+}
+
+fn push_uleb(mut out: [u8], v: i64) {
+  var rest = v
+  while true {
+    let low = rest & 127
+    rest = rest >> 7
+    if rest == 0 {
+      out.push(u8.from(low) ?? 0)
+      break
+    }
+    out.push(u8.from(low | 128) ?? 0)
+  }
+}
+
+fn push_name(mut out: [u8], s: str) {
+  for i in 0..s.byte_len() { out.push(s.byte_at(i)) }
+  out.push(0)
+}
+
+fn push_segment(mut out: [u8], name: str, addr: i64, vmsize: i64, off: i64, size: i64, prot: i64, nsects: i64) {
+  push_u32_le(mut out, 0x19)
+  push_u32_le(mut out, 72 + nsects * 80)
+  push_fixed_str(mut out, name, 16)
+  push_u64_le(mut out, addr)
+  push_u64_le(mut out, vmsize)
+  push_u64_le(mut out, off)
+  push_u64_le(mut out, size)
+  push_u32_le(mut out, prot)
+  push_u32_le(mut out, prot)
+  push_u32_le(mut out, nsects)
+  push_u32_le(mut out, 0)
+}
+
+fn import_symbol(name: str) -> str {
+  if name == "sel_register_name" { return "sel_registerName" }
+  if name == "objc_msg_send" { return "objc_msgSend" }
+  if name == "objc_get_class" { return "objc_getClass" }
+  if name == "objc_pool_push" { return "objc_autoreleasePoolPush" }
+  if name == "objc_pool_pop" { return "objc_autoreleasePoolPop" }
+  if name == "mtl_default_device" { return "MTLCreateSystemDefaultDevice" }
+  return name
+}
+
+fn import_library(name: str) -> str {
+  if name.starts_with("sqlite3_") { return "/usr/lib/libsqlite3.dylib" }
+  if name.starts_with("objc_") or name.starts_with("sel_") { return "/usr/lib/libobjc.A.dylib" }
+  if name.starts_with("MTL") { return "/System/Library/Frameworks/Metal.framework/Metal" }
+  return "/usr/lib/libSystem.B.dylib"
+}
+
+fn library_cmd_size(path: str) -> i64 {
+  return 24 + align_up(path.byte_len() + 1, 8)
+}
+
+fn emit_macho_linked(code: [u8], imports: [str]) -> [u8] {
+  let page_size = 16384
+  let code_off = LINKED_CODE_OFF
+  let text_end = align_up(code_off + code.len(), page_size)
+  let data_size = align_up(imports.len() * 8, page_size)
+  let link_off = text_end + data_size
+
+  var libraries: [str] = ["/usr/lib/libSystem.B.dylib"]
+  var ordinals: [i64] = []
+  for name in imports {
+    let path = import_library(name)
+    var at = 0
+    while at < libraries.len() and libraries[at] != path { at += 1 }
+    if at == libraries.len() { libraries.push(path) }
+    ordinals.push(at + 1)
+  }
+
+  var bind: [u8] = []
+  for i in 0..imports.len() {
+    bind.push(u8.from(0x10 + ordinals[i]) ?? 0)
+    bind.push(0x40)
+    push_name(mut bind, "_${imports[i]}")
+    bind.push(0x51)
+    bind.push(0x72)
+    push_uleb(mut bind, i * 8)
+    bind.push(0x90)
+  }
+  bind.push(0)
+  while bind.len() % 8 != 0 { bind.push(0) }
+
+  var syms: [u8] = []
+  var strings: [u8] = [0]
+  for i, name in imports {
+    push_u32_le(mut syms, strings.len())
+    syms.push(0x01)
+    syms.push(0)
+    syms.push(0)
+    syms.push(u8.from(ordinals[i]) ?? 0)
+    push_u64_le(mut syms, 0)
+    push_name(mut strings, "_${name}")
+  }
+  while strings.len() % 8 != 0 { strings.push(0) }
+
+  let sym_off = link_off + bind.len()
+  let str_off = sym_off + syms.len()
+  let sig_off = align_up(str_off + strings.len(), 16)
+  let sig_len = signature_len(sig_off)
+  let link_size = sig_off + sig_len - link_off
+  let ncmds = 10 + libraries.len()
+  var sizeofcmds = 72 + 152 + 72 + 72 + 32 + 24 + 16 + 48 + 24 + 80
+  for path in libraries { sizeofcmds += library_cmd_size(path) }
+
+  var out: [u8] = []
+  push_u32_le(mut out, 0xFEEDFACF)
+  push_u32_le(mut out, 0x0100000C)
+  push_u32_le(mut out, 0)
+  push_u32_le(mut out, 2)
+  push_u32_le(mut out, ncmds)
+  push_u32_le(mut out, sizeofcmds)
+  push_u32_le(mut out, 0x00200085)
+  push_u32_le(mut out, 0)
+
+  push_segment(mut out, "__PAGEZERO", 0, 0x100000000, 0, 0, 0, 0)
+  push_segment(mut out, "__TEXT", 0x100000000, text_end, 0, text_end, 5, 1)
+  push_fixed_str(mut out, "__text", 16)
+  push_fixed_str(mut out, "__TEXT", 16)
+  push_u64_le(mut out, 0x100000000 + code_off)
+  push_u64_le(mut out, code.len())
+  push_u32_le(mut out, code_off)
+  push_u32_le(mut out, 2)
+  push_u32_le(mut out, 0)
+  push_u32_le(mut out, 0)
+  push_u32_le(mut out, 0x80000400)
+  push_u32_le(mut out, 0)
+  push_u32_le(mut out, 0)
+  push_u32_le(mut out, 0)
+  push_segment(mut out, "__DATA", 0x100000000 + text_end, data_size, text_end, data_size, 3, 0)
+  push_segment(mut out, "__LINKEDIT", 0x100000000 + link_off, align_up(link_size, page_size), link_off, link_size, 1, 0)
+
+  push_u32_le(mut out, 0x0E)
+  push_u32_le(mut out, 32)
+  push_u32_le(mut out, 12)
+  push_fixed_str(mut out, "/usr/lib/dyld", 20)
+
+  for path in libraries {
+    push_u32_le(mut out, 0x0C)
+    push_u32_le(mut out, library_cmd_size(path))
+    push_u32_le(mut out, 24)
+    push_u32_le(mut out, 0)
+    push_u32_le(mut out, 0x05280000)
+    push_u32_le(mut out, 0x00010000)
+    push_fixed_str(mut out, path, library_cmd_size(path) - 24)
+  }
+
+  push_u32_le(mut out, 0x80000028)
+  push_u32_le(mut out, 24)
+  push_u64_le(mut out, code_off)
+  push_u64_le(mut out, 0)
+
+  push_u32_le(mut out, 0x1D)
+  push_u32_le(mut out, 16)
+  push_u32_le(mut out, sig_off)
+  push_u32_le(mut out, sig_len)
+
+  push_u32_le(mut out, 0x80000022)
+  push_u32_le(mut out, 48)
+  push_u32_le(mut out, 0)
+  push_u32_le(mut out, 0)
+  push_u32_le(mut out, link_off)
+  push_u32_le(mut out, bind.len())
+  for _ in 0..6 { push_u32_le(mut out, 0) }
+
+  push_u32_le(mut out, 0x02)
+  push_u32_le(mut out, 24)
+  push_u32_le(mut out, sym_off)
+  push_u32_le(mut out, imports.len())
+  push_u32_le(mut out, str_off)
+  push_u32_le(mut out, strings.len())
+
+  push_u32_le(mut out, 0x0B)
+  push_u32_le(mut out, 80)
+  for _ in 0..5 { push_u32_le(mut out, 0) }
+  push_u32_le(mut out, imports.len())
+  for _ in 0..12 { push_u32_le(mut out, 0) }
+
+  while out.len() < code_off { out.push(0) }
+  for b_byte in code { out.push(b_byte) }
+  while out.len() < link_off { out.push(0) }
+  for b_byte in bind { out.push(b_byte) }
+  for b_byte in syms { out.push(b_byte) }
+  for b_byte in strings { out.push(b_byte) }
+  while out.len() < sig_off { out.push(0) }
+  push_signature(mut out, sig_off, text_end)
+  return out
+}
+
+fn calls_prefix(m: ir.IrModule, prefix: str) -> bool {
+  for f in m.funcs {
+    for blk in f.blocks {
+      for inst in blk.insts {
+        match inst.op {
+          .Call(name, _) => {
+            if name.starts_with(prefix) { return true }
+          }
+          _ => {}
+        }
+      }
+    }
+  }
+  return false
+}
+
+pub fn emit_macho(m: ir.IrModule) -> [u8] {
+  var missing: [str] = []
+  return emit_macho_reporting(m, mut missing)
+}
+
+pub fn emit_macho_reporting(m: ir.IrModule, mut missing: [str]) -> [u8] {
+  var imports: [str] = []
+  if ir.uses_libc(m) or calls_prefix(m, "__m_") {
+    let code = compile_image(m, true, LINKED_CODE_OFF, mut imports, mut missing)
+    return emit_macho_linked(code, imports)
+  }
+  return emit_macho_arm64(compile_image(m, true, MACHO_CODE_OFF, mut imports, mut missing))
+}
+
+pub fn emit_macho_arm64(code: [u8]) -> [u8] {
+  let page_size = 16384
+  let header_size = 32
+  let seg_pagezero_sz = 72
+  let seg_text_sz = 72 + 80
+  let seg_linkedit_sz = 72
+  let lc_dylinker_sz = 32
+  let lc_dylib_sz = 56
+  let lc_main_sz = 24
+  let lc_codesig_sz = 16
+  let sizeofcmds = seg_pagezero_sz + seg_text_sz + seg_linkedit_sz + lc_dylinker_sz + lc_dylib_sz + lc_main_sz + lc_codesig_sz
+  let ncmds = 7
+
+  let code_off = align_up(header_size + sizeofcmds, 16)
+  let text_end = align_up(code_off + code.len(), page_size)
+
+  let cs_page_sz = 4096
+  let n_code_slots = (text_end + cs_page_sz - 1) / cs_page_sz
+  let cd_hdr_sz = 88
+  let ident = "a.out"
+  let ident_len = ident.byte_len() + 1
+  let hash_off = cd_hdr_sz + ident_len
+  let cd_len = hash_off + n_code_slots * 32
+  let superblob_hdr_sz = 20
+  let sig_len = superblob_hdr_sz + cd_len
+  let linkedit_vmsize = align_up(sig_len, page_size)
+
+  var out: [u8] = []
+
+  push_u32_le(mut out, 0xFEEDFACF)
+  push_u32_le(mut out, 0x0100000C)
+  push_u32_le(mut out, 0)
+  push_u32_le(mut out, 2)
+  push_u32_le(mut out, ncmds)
+  push_u32_le(mut out, sizeofcmds)
+  push_u32_le(mut out, 0x00200085)
+  push_u32_le(mut out, 0)
+
+  push_u32_le(mut out, 0x19)
+  push_u32_le(mut out, seg_pagezero_sz)
+  push_fixed_str(mut out, "__PAGEZERO", 16)
+  push_u64_le(mut out, 0)
+  push_u64_le(mut out, 0x100000000)
+  push_u64_le(mut out, 0)
+  push_u64_le(mut out, 0)
+  push_u32_le(mut out, 0)
+  push_u32_le(mut out, 0)
+  push_u32_le(mut out, 0)
+  push_u32_le(mut out, 0)
+
+  push_u32_le(mut out, 0x19)
+  push_u32_le(mut out, seg_text_sz)
+  push_fixed_str(mut out, "__TEXT", 16)
+  push_u64_le(mut out, 0x100000000)
+  push_u64_le(mut out, text_end)
+  push_u64_le(mut out, 0)
+  push_u64_le(mut out, text_end)
+  push_u32_le(mut out, 5)
+  push_u32_le(mut out, 5)
+  push_u32_le(mut out, 1)
+  push_u32_le(mut out, 0)
+
+  push_fixed_str(mut out, "__text", 16)
+  push_fixed_str(mut out, "__TEXT", 16)
+  push_u64_le(mut out, 0x100000000 + code_off)
+  push_u64_le(mut out, code.len())
+  push_u32_le(mut out, code_off)
+  push_u32_le(mut out, 2)
+  push_u32_le(mut out, 0)
+  push_u32_le(mut out, 0)
+  push_u32_le(mut out, 0x80000400)
+  push_u32_le(mut out, 0)
+  push_u32_le(mut out, 0)
+  push_u32_le(mut out, 0)
+
+  push_u32_le(mut out, 0x19)
+  push_u32_le(mut out, seg_linkedit_sz)
+  push_fixed_str(mut out, "__LINKEDIT", 16)
+  push_u64_le(mut out, 0x100000000 + text_end)
+  push_u64_le(mut out, linkedit_vmsize)
+  push_u64_le(mut out, text_end)
+  push_u64_le(mut out, sig_len)
+  push_u32_le(mut out, 1)
+  push_u32_le(mut out, 1)
+  push_u32_le(mut out, 0)
+  push_u32_le(mut out, 0)
+
+  push_u32_le(mut out, 0x0E)
+  push_u32_le(mut out, lc_dylinker_sz)
+  push_u32_le(mut out, 12)
+  push_fixed_str(mut out, "/usr/lib/dyld", 20)
+
+  push_u32_le(mut out, 0x0C)
+  push_u32_le(mut out, lc_dylib_sz)
+  push_u32_le(mut out, 24)
+  push_u32_le(mut out, 0)
+  push_u32_le(mut out, 0x05280000)
+  push_u32_le(mut out, 0x00010000)
+  push_fixed_str(mut out, "/usr/lib/libSystem.B.dylib", 32)
+
+  push_u32_le(mut out, 0x80000028)
+  push_u32_le(mut out, lc_main_sz)
+  push_u64_le(mut out, code_off)
+  push_u64_le(mut out, 0)
+
+  push_u32_le(mut out, 0x1D)
+  push_u32_le(mut out, lc_codesig_sz)
+  push_u32_le(mut out, text_end)
+  push_u32_le(mut out, sig_len)
+
+  while out.len() < code_off {
+    out.push(0)
+  }
+  for b_byte in code {
+    out.push(b_byte)
+  }
+  while out.len() < text_end {
+    out.push(0)
+  }
+
+  push_signature(mut out, text_end, text_end)
+
+  return out
+}
+
+test "exact aarch64 instruction encodings" {
+  assert ret() == 0xD65F03C0
+  assert svc(0x80) == 0xD4001001
+  assert add_reg(0, 1, 2) == 0x8B020020
+  assert add_ext(0, 1, 2) == 0x8B226020
+  assert add_ext(31, 31, 11) == 0x8B2B63FF
+  assert add_imm(0, 1, 42) == 0x9100A820
+  assert sub_reg(0, 1, 2) == 0xCB020020
+  assert sub_ext(0, 1, 2) == 0xCB226020
+  assert sub_ext(31, 31, 11) == 0xCB2B63FF
+  assert sub_imm(31, 31, 16) == 0xD10043FF
+  assert mul(0, 1, 2) == 0x9B027C20
+  assert sdiv(0, 1, 2) == 0x9AC20C20
+  assert msub(0, 1, 2, 3) == 0x9B028C20
+  assert movz(16, 1, 0) == 0xD2800030
+  assert movz(0, 42, 0) == 0xD2800540
+  assert movk(0, 0x1234, 16) == 0xF2A24680
+  assert mov_reg(29, 31) == 0x910003FD
+  assert mov_reg(0, 1) == 0xAA0103E0
+  assert mov_imm64(0, 0).len() == 1
+  assert mov_imm64(0, 0x123456789ABCDEF0).len() == 4
+  assert stp_pre(29, 30, 31, -16) == 0xA9BF7BFD
+  assert ldp_post(29, 30, 31, 16) == 0xA8C17BFD
+  assert str_imm(9, 31, 16) == 0xF9000BE9
+  assert ldr_imm(9, 31, 16) == 0xF9400BE9
+  assert cmp_reg(9, 10) == 0xEB0A013F
+  assert cmp_imm(9, 0) == 0xF100013F
+  assert cset(9, COND_EQ) == 0x9A9F17E9
+  assert b(0) == 0x14000000
+  assert b_cond(COND_NE, 2) == 0x54000041
+  assert bl(1) == 0x94000001
+}
+
+test "compile ir to macho arm64 executable" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "fn add(a: i64, b: i64) -> i64 { return a + b }\nfn main() -> i64 { return add(19, 23) }\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.lower_program(tree)
+  let code = compile_ir_to_arm64(m)
+  assert code.len() >= 12
+  let macho = emit_macho_arm64(code)
+  assert macho.len() > 16384
+  assert macho[0] == 0xCF and macho[1] == 0xFA and macho[2] == 0xED and macho[3] == 0xFE
+}
+
+test "compile structs and strings to macho arm64" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "struct Pair { a: i64, b: i64 }\nfn main() -> i64 {\n  let p = Pair { a: 19, b: 23 }\n  print(\"ok\")\n  print(p.a)\n  return p.a + p.b\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.lower_program(tree)
+  let code = compile_ir_to_arm64(m)
+  let macho = emit_macho_arm64(code)
+  assert macho.len() > 16384
+  assert macho[0] == 0xCF and macho[1] == 0xFA and macho[2] == 0xED and macho[3] == 0xFE
+}
+
+test "compile native arrays to macho arm64" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "fn main() -> i64 {\n  var arr: [i64] = [1, 2, 3, 4]\n  var i = 0\n  var sum = 0\n  while i < arr.len() {\n    arr[i] = arr[i] + 1\n    sum = sum + arr[i]\n    i = i + 1\n  }\n  print(sum)\n  return sum\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.lower_program(tree)
+  let code = compile_ir_to_arm64(m)
+  assert code.len() >= 12
+  let macho = emit_macho_arm64(code)
+  assert macho.len() > 16384
+  assert macho[0] == 0xCF and macho[1] == 0xFA and macho[2] == 0xED and macho[3] == 0xFE
+}
+
+test "compile array mutation and while sum to macho arm64" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "fn main() -> i64 {\n  var arr: [i64] = [10, 20, 30]\n  var i: i64 = 0\n  var total: i64 = 0\n  while i < arr.len() {\n    arr[i] = arr[i] * 2\n    total = total + arr[i]\n    i = i + 1\n  }\n  return total + arr.len()\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.lower_program(tree)
+  let code = compile_ir_to_arm64(m)
+  assert code.len() >= 12
+  let macho = emit_macho_arm64(code)
+  assert macho.len() > 16384
+  assert macho[0] == 0xCF and macho[1] == 0xFA and macho[2] == 0xED and macho[3] == 0xFE
+}
+
+test "arm64 large frame and ten arg call compile to macho" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  var src = "fn sum10(a1: i64, a2: i64, a3: i64, a4: i64, a5: i64, a6: i64, a7: i64, a8: i64, a9: i64, a10: i64) -> i64 {\n  return a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10\n}\nfn big(n: i64) -> i64 {\n  var x = n\n"
+  for _ in 0..2200 {
+    src = "${src}  x = x + 1\n"
+  }
+  src = "${src}  return x\n}\nfn main() -> i64 {\n  return sum10(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) + big(0)\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.lower_program(tree)
+  let code = compile_module(m, false)
+  assert code.len() > 40000
+  let macho = emit_macho_arm64(code)
+  assert macho.len() > 16384
+  assert macho[0] == 0xCF and macho[1] == 0xFA and macho[2] == 0xED and macho[3] == 0xFE
+  let fast = compile_ir_to_arm64(m)
+  assert fast.len() > 4000
+  assert fast.len() < code.len()
+  let macho_fast = emit_macho_arm64(fast)
+  assert macho_fast[0] == 0xCF and macho_fast[1] == 0xFA and macho_fast[2] == 0xED and macho_fast[3] == 0xFE
+}
+
+test "arm64 large sp adjust and conditional branch encoding" {
+  var w: [i64] = []
+  emit_adjust_sp(mut w, 4095, true)
+  assert w.len() == 1 and w[0] == sub_imm(31, 31, 4095)
+  var w2: [i64] = []
+  emit_adjust_sp(mut w2, 4096, true)
+  assert w2.len() == 2 and w2[0] == movz(11, 4096, 0) and w2[1] == sub_ext(31, 31, 11)
+  var w3: [i64] = []
+  emit_adjust_sp(mut w3, 70000, false)
+  assert w3.len() == 3 and w3[2] == add_ext(31, 31, 11)
+  var w4: [i64] = []
+  emit_ldr_sp(mut w4, 9, 40000)
+  assert w4.len() == 3 and w4[1] == add_ext(12, 31, 12) and w4[2] == ldr_imm(9, 12, 0)
+  var w5: [i64] = []
+  emit_str_sp(mut w5, 9, 40000)
+  assert w5.len() == 3 and w5[1] == add_ext(12, 31, 12) and w5[2] == str_imm(9, 12, 0)
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let tree = parser.parse("fn main() -> i64 {\n  var x = 0\n  if x == 0 { x = 7 } else { x = 9 }\n  return x\n}\n", 0, wm, mut ds)
+  assert ds.is_empty()
+  let code = compile_ir_to_arm64(ir.lower_program(tree))
+  let want = b_cond(COND_EQ, 2)
+  let b0 = want & 255
+  let b1 = (want >> 8) & 255
+  let b2 = (want >> 16) & 255
+  let b3 = (want >> 24) & 255
+  var found = false
+  for i in 0..code.len() - 3 {
+    if code[i] == u8.from(b0) ?? 0 and code[i + 1] == u8.from(b1) ?? 0 and code[i + 2] == u8.from(b2) ?? 0 and code[i + 3] == u8.from(b3) ?? 0 {
+      found = true
+    }
+  }
+  assert found
+}
+
+test "arm64 print bool helper and trap on unresolved call" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let tree = parser.parse("fn main() {\n  print(1 < 2)\n  print(false)\n}\n", 0, wm, mut ds)
+  assert ds.is_empty()
+  let code = compile_ir_to_arm64(ir.lower_program(tree))
+  let want_true = movz(9, 0x7274, 0)
+  let want_false = movz(9, 0x6166, 0)
+  var found_true = false
+  var found_false = false
+  var i = 0
+  while i + 3 < code.len() {
+    let w = (code[i] as i64) | ((code[i + 1] as i64) << 8) | ((code[i + 2] as i64) << 16) | ((code[i + 3] as i64) << 24)
+    if w == want_true { found_true = true }
+    if w == want_false { found_false = true }
+    i += 4
+  }
+  assert found_true and found_false
+  var ds2: [lexer.Diag] = []
+  let tree2 = parser.parse("fn main() {\n  nope()\n}\n", 0, wm, mut ds2)
+  assert ds2.is_empty()
+  let code2 = compile_ir_to_arm64(ir.lower_program(tree2))
+  var trap = false
+  var j = 0
+  while j + 3 < code2.len() {
+    let w2 = (code2[j] as i64) | ((code2[j + 1] as i64) << 8) | ((code2[j + 2] as i64) << 16) | ((code2[j + 3] as i64) << 24)
+    if w2 == brk(1) { trap = true }
+    j += 4
+  }
+  assert trap
+}
+
+test "arm64 env args and write text compile to macho" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "import std.env\nimport std.fs\nfn main() {\n  let args = env.args()\n  print(args.len())\n  print(args[0])\n  fs.write_text(\"/tmp/o\", \"hi\")\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let code = compile_ir_to_arm64(ir.lower_program(tree))
+  let macho = emit_macho_arm64(code)
+  assert macho.len() > code.len()
+  assert macho[0] == 0xCF and macho[1] == 0xFA and macho[2] == 0xED and macho[3] == 0xFE
+  var trap = false
+  var i = 0
+  while i + 3 < code.len() {
+    let w = (code[i] as i64) | ((code[i + 1] as i64) << 8) | ((code[i + 2] as i64) << 16) | ((code[i + 3] as i64) << 24)
+    if w == brk(1) { trap = true }
+    i += 4
+  }
+  assert not trap
+}
+
+test "arm64 libm call links libSystem and imports sin" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "import std.math\nfn main() {\n  print(math.sin(1.0))\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let macho = emit_macho(ir.lower_program(tree))
+  assert macho.len() > 32
+  assert macho[16] == 11 and macho[17] == 0 and macho[18] == 0 and macho[19] == 0
+  var found = false
+  var i = 0
+  while i + 4 < macho.len() {
+    if macho[i] == 95 and macho[i + 1] == 115 and macho[i + 2] == 105 and macho[i + 3] == 110 and macho[i + 4] == 0 {
+      found = true
+    }
+    i += 1
+  }
+  assert found
+}
+
+fn mk_inst(dst: i64, take op: ir.IrOp) -> ir.IrInst {
+  return ir.IrInst { dst: dst, ty: .Int64, op: op }
+}
+
+fn mk_block(id: i64, take insts: [ir.IrInst]) -> ir.IrBlock {
+  return ir.IrBlock { id: id, label: "bb", insts: insts }
+}
+
+fn mk_func(slots: i64, params: [ir.IrParam], take blocks: [ir.IrBlock]) -> ir.IrFunc {
+  return ir.IrFunc { name: "k", params: params.clone(), ret: .Int64, slots: slots, blocks: blocks }
+}
+
+fn mk_loop_func() -> ir.IrFunc {
+  var b0: [ir.IrInst] = []
+  b0.push(mk_inst(0, .ConstI64(5)))
+  b0.push(mk_inst(1, .ConstI64(0)))
+  b0.push(mk_inst(-1, .Store(0, 1)))
+  b0.push(mk_inst(-1, .Br(1)))
+  var b1: [ir.IrInst] = []
+  b1.push(mk_inst(2, .Load(0)))
+  b1.push(mk_inst(3, .ConstI64(10)))
+  b1.push(mk_inst(4, .CmpLt(2, 3)))
+  b1.push(mk_inst(-1, .CondBr(4, 2, 3)))
+  var b2: [ir.IrInst] = []
+  b2.push(mk_inst(5, .Load(0)))
+  b2.push(mk_inst(6, .Add(5, 0)))
+  b2.push(mk_inst(-1, .Store(0, 6)))
+  b2.push(mk_inst(-1, .Br(1)))
+  var b3: [ir.IrInst] = []
+  b3.push(mk_inst(7, .Load(0)))
+  b3.push(mk_inst(-1, .Ret(7)))
+  var blocks: [ir.IrBlock] = []
+  blocks.push(mk_block(0, take b0))
+  blocks.push(mk_block(1, take b1))
+  blocks.push(mk_block(2, take b2))
+  blocks.push(mk_block(3, take b3))
+  let no_params: [ir.IrParam] = []
+  return mk_func(1, no_params, take blocks)
+}
+
+fn count_stack_ops(code: [u8]) -> i64 {
+  var n = 0
+  var i = 0
+  while i + 3 < code.len() {
+    let w = (code[i] as i64) | ((code[i + 1] as i64) << 8) | ((code[i + 2] as i64) << 16) | ((code[i + 3] as i64) << 24)
+    if (w & 0xFFC003E0) == 0xF94003E0 or (w & 0xFFC003E0) == 0xF90003E0 {
+      n += 1
+    }
+    i += 4
+  }
+  return n
+}
+
+test "arm64 register allocator instruction encodings" {
+  assert and_reg(0, 1, 2) == 0x8A020020
+  assert orr_reg(0, 1, 2) == 0xAA020020
+  assert eor_reg(0, 1, 2) == 0xCA020020
+  assert lsl_reg(0, 1, 2) == 0x9AC22020
+  assert asr_reg(0, 1, 2) == 0x9AC22820
+  assert add_lsl3(0, 1, 2) == 0x8B020C20
+  assert ldrb_imm(0, 1, 0) == 0x39400020
+  assert ldrb_imm(9, 9, 5) == 0x39401529
+  assert movn(11, 7, 0) == 0x928000EB
+}
+
+test "arm64 live intervals cover loops and back edges" {
+  let f = mk_loop_func()
+  let lv = compute_live(f)
+  assert lv.nvals == 8
+  assert lv.nvars == 9
+  assert lv.npos == 15
+  assert lv.first[0] == 1
+  assert lv.last[0] >= 12
+  assert lv.first[2] == 5 and lv.last[2] == 7
+  assert lv.first[5] == 9 and lv.last[5] == 10
+  assert lv.first[6] == 10 and lv.last[6] == 11
+  let sv = lv.nvals
+  assert lv.first[sv] <= 3
+  assert lv.last[sv] >= 13
+  assert lv.bstart[1] == 5 and lv.bend[1] == 8
+  assert lv.bstart[2] == 9 and lv.bend[2] == 12
+  var prev = -1
+  for v in lv.order {
+    assert lv.first[v] >= prev
+    prev = lv.first[v]
+  }
+  for v in 0..lv.nvars {
+    assert lv.crosses[v] == 0
+  }
+  assert lv.weight[sv] > lv.weight[7]
+  assert lv.weight[0] >= 9
+}
+
+test "arm64 loop carried values keep distinct registers" {
+  let f = mk_loop_func()
+  let lv = compute_live(f)
+  let al = assign_regs(f, lv, true)
+  assert alloc_consistent(lv, al)
+  assert al.spills == 0
+  for v in 0..lv.nvars {
+    assert al.reg[v] >= 0
+  }
+  assert al.reg[0] != al.reg[lv.nvals]
+  assert al.reg[0] != al.reg[2]
+  assert al.reg[0] != al.reg[5]
+  assert al.reg[0] != al.reg[6]
+  assert al.reg[lv.nvals] != al.reg[2]
+  assert al.reg[lv.nvals] != al.reg[5]
+  assert al.reg[lv.nvals] != al.reg[6]
+}
+
+test "arm64 values live across calls use callee saved registers" {
+  var b0: [ir.IrInst] = []
+  let no_args: [i64] = []
+  b0.push(mk_inst(0, .ConstI64(1)))
+  b0.push(mk_inst(1, .Call("foo", no_args)))
+  b0.push(mk_inst(2, .Add(0, 1)))
+  b0.push(mk_inst(-1, .Ret(2)))
+  var blocks: [ir.IrBlock] = []
+  blocks.push(mk_block(0, take b0))
+  let no_params: [ir.IrParam] = []
+  let f = mk_func(0, no_params, take blocks)
+  let lv = compute_live(f)
+  assert lv.crosses[0] == 1
+  assert lv.crosses[1] == 0
+  assert lv.crosses[2] == 0
+  let al = assign_regs(f, lv, true)
+  assert alloc_consistent(lv, al)
+  assert al.reg[0] >= RA_CALLEE_LO and al.reg[0] <= RA_CALLEE_HI
+  assert al.reg[1] >= RA_CALLER_LO and al.reg[1] <= RA_CALLER_HI
+  assert al.reg[2] >= RA_CALLER_LO and al.reg[2] <= RA_CALLER_HI
+  assert al.saved.len() == 1 and al.saved[0] == al.reg[0]
+  var w: [i64] = []
+  var cp: [CallPatch] = []
+  var sl: [str] = []
+  var sp: [StrPatch] = []
+  compile_func(f, mut w, mut cp, mut sl, mut sp, true)
+  assert w[0] == stp_pre(29, 30, 31, -16)
+  assert w[3] == str_imm(al.reg[0], 31, 0)
+  assert w.len() < 14
+}
+
+test "arm64 register pressure spills cleanly and stays consistent" {
+  var b0: [ir.IrInst] = []
+  for i in 0..14 {
+    b0.push(mk_inst(i, .ConstI64(i + 1)))
+  }
+  var acc = 0
+  b0.push(mk_inst(14, .Add(0, 1)))
+  acc = 14
+  for i in 2..14 {
+    b0.push(mk_inst(acc + 1, .Add(acc, i)))
+    acc += 1
+  }
+  b0.push(mk_inst(-1, .Ret(acc)))
+  var blocks: [ir.IrBlock] = []
+  blocks.push(mk_block(0, take b0))
+  let no_params: [ir.IrParam] = []
+  let f = mk_func(0, no_params, take blocks)
+  let lv = compute_live(f)
+  let al = assign_regs(f, lv, true)
+  assert alloc_consistent(lv, al)
+  assert al.spills >= 4
+  var in_reg = 0
+  var in_mem = 0
+  for v in 0..lv.nvars {
+    if lv.first[v] >= 0 {
+      if al.reg[v] >= 0 {
+        in_reg += 1
+      } else {
+        in_mem += 1
+        assert al.cell[v] >= f.slots
+      }
+    }
+  }
+  assert in_reg >= 10
+  assert in_mem == al.spills
+  var w: [i64] = []
+  var cp: [CallPatch] = []
+  var sl: [str] = []
+  var sp: [StrPatch] = []
+  compile_func(f, mut w, mut cp, mut sl, mut sp, true)
+  assert w[0] == stp_pre(29, 30, 31, -16)
+  assert w[2] == sub_imm(31, 31, ((al.spills + al.saved.len()) * 8 + 15) / 16 * 16)
+  let off_save = al.spills * 8
+  assert w[3] == str_imm(al.saved[0], 31, off_save)
+}
+
+test "arm64 spill choice keeps hot loop variables in registers" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  var src = "fn hot(n: i64) -> i64 {\n"
+  for i in 0..12 {
+    src = "${src}  var c${i} = ${i + 1}\n"
+  }
+  src = "${src}  var i = 0\n  var acc = 0\n  while i < n {\n    acc = acc + i * 3 + i % 7\n    i = i + 1\n  }\n"
+  src = "${src}  return acc + c0 + c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 + c9 + c10 + c11\n}\nfn main() -> i64 {\n  return hot(10)\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.lower_program(tree)
+  var found = false
+  for f in m.funcs {
+    if f.name == "hot" {
+      found = true
+      let lv = compute_live(f)
+      let al = assign_regs(f, lv, true)
+      assert alloc_consistent(lv, al)
+      var spilled = 0
+      for v in 0..lv.nvars {
+        if lv.first[v] >= 0 and al.reg[v] < 0 {
+          spilled += 1
+        }
+      }
+      assert spilled >= 1
+      var hot_in_reg = 0
+      var cold_spilled = 0
+      for s in 0..f.slots {
+        let sv = lv.nvals + s
+        if lv.first[sv] >= 0 and lv.weight[sv] >= 16 {
+          assert al.reg[sv] >= 0
+          hot_in_reg += 1
+        }
+        if lv.first[sv] >= 0 and lv.weight[sv] <= 2 and al.reg[sv] < 0 {
+          cold_spilled += 1
+        }
+      }
+      assert hot_in_reg >= 2
+      assert cold_spilled >= 1
+    }
+  }
+  assert found
+}
+
+test "arm64 allocator cuts stack loads and stores on arithmetic and loop kernels" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "fn kernel(n: i64) -> i64 {\n  var i = 0\n  var acc = 0\n  while i < n {\n    acc = acc + i * i - (i % 3) + (i << 2)\n    i = i + 1\n  }\n  return acc\n}\nfn main() -> i64 {\n  return kernel(100)\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.lower_program(tree)
+  let base = compile_module(m, false)
+  let fast = compile_module(m, true)
+  let base_ops = count_stack_ops(base)
+  let fast_ops = count_stack_ops(fast)
+  assert base_ops > 40
+  assert fast_ops * 3 < base_ops
+  assert fast.len() < base.len()
+  let macho = emit_macho_arm64(fast)
+  assert macho[0] == 0xCF and macho[1] == 0xFA and macho[2] == 0xED and macho[3] == 0xFE
+}
+
+test "arm64 allocator keeps frames 16 byte aligned and spills many arguments" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "fn many(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64, j: i64, k: i64) -> i64 {\n  return a * b + c * d + e * f + g * h + i * j + k\n}\nfn main() -> i64 {\n  return many(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.lower_program(tree)
+  for f in m.funcs {
+    let lv = compute_live(f)
+    let al = assign_regs(f, lv, true)
+    assert alloc_consistent(lv, al)
+    var w: [i64] = []
+    var cp: [CallPatch] = []
+    var sl: [str] = []
+    var sp: [StrPatch] = []
+    compile_func(f, mut w, mut cp, mut sl, mut sp, true)
+    assert w[0] == stp_pre(29, 30, 31, -16)
+    assert w[1] == mov_reg(29, 31)
+    let cells = f.slots + al.spills + al.saved.len()
+    let frame = ((cells * 8 + 15) / 16) * 16
+    if frame > 0 {
+      assert w[2] == sub_imm(31, 31, frame)
+    }
+    assert frame % 16 == 0
+  }
+  let code = compile_ir_to_arm64(m)
+  assert code.len() > 12
+  assert code.len() % 4 == 0
+}
+
+test "arm64 lsl immediate encoding and exact power of two detection" {
+  assert lsl_imm(0, 1, 1) == 0xD37FF820
+  assert lsl_imm(9, 10, 3) == 0xD37DF149
+  assert lsl_imm(0, 1, 62) == 0xD3420420
+  assert log2_exact(2) == 1
+  assert log2_exact(4) == 2
+  assert log2_exact(16) == 4
+  assert log2_exact(1 << 62) == 62
+  assert log2_exact(1) == -1
+  assert log2_exact(0) == -1
+  assert log2_exact(6) == -1
+  assert log2_exact(-8) == -1
+  assert log2_exact(-9223372036854775807 - 1) == -1
+}
+
+test "arm64 peephole drops self moves and zero add or sub" {
+  assert is_noop_word(mov_reg(5, 5))
+  assert is_noop_word(add_imm(3, 3, 0))
+  assert is_noop_word(sub_imm(3, 3, 0))
+  assert is_noop_word(add_imm(31, 31, 0))
+  assert not is_noop_word(mov_reg(0, 1))
+  assert not is_noop_word(mov_reg(29, 31))
+  assert not is_noop_word(add_imm(1, 2, 0))
+  assert not is_noop_word(add_imm(3, 3, 1))
+  assert not is_noop_word(sub_imm(31, 31, 16))
+  assert not is_noop_word(add_reg(3, 3, 0))
+  var code: [i64] = []
+  code.push(mov_reg(13, 13))
+  code.push(add_imm(14, 14, 0))
+  code.push(ret())
+  var out: [i64] = []
+  let no_blocks: [i64] = []
+  let moved = peephole(code, no_blocks, true, mut out)
+  assert out.len() == 1 and out[0] == ret()
+  assert moved.len() == 4 and moved[2] == 0 and moved[3] == 1
+}
+
+test "arm64 peephole drops only the reload of the same register and cell" {
+  assert is_frame_reload(str_imm(9, 31, 16), ldr_imm(9, 31, 16))
+  assert is_frame_reload(str_imm(9, 29, 16), ldr_imm(9, 29, 16))
+  assert not is_frame_reload(str_imm(9, 31, 16), ldr_imm(10, 31, 16))
+  assert not is_frame_reload(str_imm(9, 31, 16), ldr_imm(9, 31, 24))
+  assert not is_frame_reload(str_imm(9, 31, 16), ldr_imm(9, 29, 16))
+  assert not is_frame_reload(str_imm(9, 12, 0), ldr_imm(9, 12, 0))
+  assert not is_frame_reload(ldr_imm(9, 31, 16), ldr_imm(9, 31, 16))
+  var code: [i64] = []
+  code.push(str_imm(9, 31, 8))
+  code.push(ldr_imm(9, 31, 8))
+  code.push(str_imm(10, 31, 16))
+  code.push(ldr_imm(10, 31, 16))
+  var starts: [i64] = []
+  starts.push(3)
+  var out: [i64] = []
+  let _ = peephole(code, starts, true, mut out)
+  assert out.len() == 3 and out[2] == ldr_imm(10, 31, 16)
+  var raw: [i64] = []
+  let _ = peephole(code, starts, false, mut raw)
+  assert raw.len() == 4
+}
+
+fn mk_mul_func(factor: i64, const_left: bool) -> ir.IrFunc {
+  var b0: [ir.IrInst] = []
+  b0.push(mk_inst(0, .ConstI64(7)))
+  b0.push(mk_inst(1, .ConstI64(factor)))
+  if const_left {
+    b0.push(mk_inst(2, .Mul(1, 0)))
+  } else {
+    b0.push(mk_inst(2, .Mul(0, 1)))
+  }
+  b0.push(mk_inst(-1, .Ret(2)))
+  var blocks: [ir.IrBlock] = []
+  blocks.push(mk_block(0, take b0))
+  let no_params: [ir.IrParam] = []
+  return mk_func(0, no_params, take blocks)
+}
+
+fn func_words(f: ir.IrFunc, use_regs: bool) -> [i64] {
+  var w: [i64] = []
+  var cp: [CallPatch] = []
+  var sl: [str] = []
+  var sp: [StrPatch] = []
+  compile_func(f, mut w, mut cp, mut sl, mut sp, use_regs)
+  return w
+}
+
+fn has_mul(words_in: [i64]) -> bool {
+  for w in words_in {
+    if (w & 0xFFE0FC00) == 0x9B007C00 {
+      return true
+    }
+  }
+  return false
+}
+
+fn has_lsl_by(words_in: [i64], shift: i64) -> bool {
+  for w in words_in {
+    if (w & 0xFFFFFC00) == lsl_imm(0, 0, shift) {
+      return true
+    }
+  }
+  return false
+}
+
+test "arm64 multiply by power of two becomes a shift" {
+  let right = func_words(mk_mul_func(8, false), true)
+  assert has_lsl_by(right, 3) and not has_mul(right)
+  let left = func_words(mk_mul_func(2, true), true)
+  assert has_lsl_by(left, 1) and not has_mul(left)
+  assert has_mul(func_words(mk_mul_func(6, false), true))
+  assert has_mul(func_words(mk_mul_func(1, false), true))
+  assert has_mul(func_words(mk_mul_func(-4, false), true))
+  assert has_mul(func_words(mk_mul_func(8, false), false))
+}
+
+test "arm64 peephole keeps branch and call patches on their targets" {
+  var b0: [ir.IrInst] = []
+  let no_args: [i64] = []
+  for i in 0..11 {
+    b0.push(mk_inst(i, .ConstI64(i + 1)))
+  }
+  var acc = 11
+  b0.push(mk_inst(acc, .Add(10, 0)))
+  for _ in 0..2 {
+    for i in 0..10 {
+      b0.push(mk_inst(acc + 1, .Add(acc, i)))
+      acc += 1
+    }
+  }
+  b0.push(mk_inst(-1, .Br(1)))
+  var b1: [ir.IrInst] = []
+  b1.push(mk_inst(acc + 1, .Call("foo", no_args)))
+  b1.push(mk_inst(-1, .Ret(acc)))
+  var blocks: [ir.IrBlock] = []
+  blocks.push(mk_block(0, take b0))
+  blocks.push(mk_block(1, take b1))
+  let no_params: [ir.IrParam] = []
+  let f = mk_func(0, no_params, take blocks)
+  var raw: [i64] = []
+  var raw_calls: [CallPatch] = []
+  var raw_strs: [StrPatch] = []
+  var raw_branches: [BranchPatch] = []
+  var raw_offs = fill(2, 0)
+  var sl: [str] = []
+  emit_func(f, mut raw, mut raw_calls, mut sl, mut raw_strs, mut raw_branches, mut raw_offs, true)
+  var w: [i64] = []
+  var cp: [CallPatch] = []
+  var sp: [StrPatch] = []
+  compile_func(f, mut w, mut cp, mut sl, mut sp, true)
+  let dropped = raw.len() - w.len()
+  assert dropped > 0
+  assert cp.len() == 1 and w[cp[0].word_idx] == bl(0)
+  assert cp[0].word_idx == raw_calls[0].word_idx - dropped
+  assert raw_branches.len() == 1
+  let at = raw_branches[0].word_idx - dropped
+  assert w[at] == b(1)
+}
+
+fn words_of(src: str, use_regs: bool) -> [i64] {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.lower_program(tree)
+  return func_words(m.funcs[0].clone(), use_regs)
+}
+
+fn count_op(code: [i64], mask: i64, want: i64) -> i64 {
+  var n: i64 = 0
+  for w in code {
+    if (w & mask) == want { n += 1 }
+  }
+  return n
+}
+
+test "arm64 bitwise operators pick one instruction each and shift right keeps the sign" {
+  let src = "fn f(a: i64, b: i64) -> i64 {\n  return (a & b) + (a | b) + (a ^ b) + (a << b) + (a >> b)\n}\n"
+  for use_regs in [true, false] {
+    let code = words_of(src, use_regs)
+    assert count_op(code, 0xFFE0FC00, 0x8A000000) == 1
+    assert count_op(code, 0xFFE0FC00, 0xCA000000) == 1
+    assert count_op(code, 0xFFE0FC00, 0x9AC02000) == 1
+    assert count_op(code, 0xFFE0FC00, 0x9AC02800) == 1
+    assert count_op(code, 0xFFE0FC00, 0x9AC02400) == 0
+    var ors: i64 = 0
+    for w in code {
+      if (w & 0xFFE0FC00) == 0xAA000000 and ((w >> 5) & 31) != 31 { ors += 1 }
+    }
+    assert ors == 1
+  }
+}
+
+test "arm64 division and remainder are signed" {
+  let src = "fn f(a: i64, b: i64) -> i64 {\n  return a / b + a % b\n}\n"
+  for use_regs in [true, false] {
+    let code = words_of(src, use_regs)
+    assert count_op(code, 0xFFE0FC00, 0x9AC00C00) == 2
+    assert count_op(code, 0xFFE0FC00, 0x9AC00800) == 0
+    assert count_op(code, 0xFFE08000, 0x9B008000) == 1
+  }
+}
+
+test "arm64 nested match branches at every level" {
+  let flat = words_of("fn f(a: i64, b: i64) -> i64 {\n  return match a {\n    0 => 1\n    _ => 2\n  }\n}\n", true)
+  let deep = words_of("fn f(a: i64, b: i64) -> i64 {\n  return match a {\n    0 => match b {\n      0 => match a + b {\n        0 => 3\n        _ => 4\n      }\n      _ => 5\n    }\n    _ => 2\n  }\n}\n", true)
+  let branches = count_op(flat, 0xFF000000, 0x54000000) + count_op(flat, 0x7E000000, 0x34000000)
+  assert branches > 0
+  assert count_op(deep, 0xFF000000, 0x54000000) + count_op(deep, 0x7E000000, 0x34000000) == 3 * branches
+}
+
+test "arm64 struct field mutation stores at the field offset" {
+  let src = "struct Pt { a: i64, b: i64, c: i64 }\nfn f(mut p: Pt) {\n  p.c = p.a + 1\n}\n"
+  let code = words_of(src, true)
+  var at_c: i64 = 0
+  for w in code {
+    if (w & 0xFFFFFC00) == str_imm(0, 0, 16) and ((w >> 5) & 31) != 31 and ((w >> 5) & 31) != 29 { at_c += 1 }
+  }
+  assert at_c == 1
+}
+
+test "arm64 float operators use the floating point registers" {
+  let code = words_of("fn f(a: f64, b: f64) -> bool { return a + b - a * b / a < -b }\nfn main() { print(f(1.5, 2)) }\n", true)
+  assert count_op(code, 4294967295, 509683712) == 1
+  assert count_op(code, 4294967295, 509687808) == 1
+  assert count_op(code, 4294967295, 509675520) == 1
+  assert count_op(code, 4294967295, 509679616) == 1
+  assert count_op(code, 4294967295, 509689856) == 1
+  assert count_op(code, 4294967295, 509681664) == 1
+  let converted = words_of("fn f() -> f64 { return 3 }\nfn main() { print(f()) }\n", true)
+  assert count_op(converted, 4294966272, 2657222656) == 1
+  assert fmov_to_d(1, 10) == 2657550657
+  assert fmov_from_d(9, 0) == 2657484809
+}
+
+test "arm64 indirect call branches through x16 and a function address is patched" {
+  var ds: [lexer.Diag] = []
+  let tree = parser.parse("fn double(x: i64) -> i64 { return x * 2 }\nfn main() {\n  let f = double\n  print(f(21))\n}\n", 0, words.build_word_map(), mut ds)
+  let code = compile_ir_to_arm64(ir.lower_program(tree))
+  var found = false
+  var i = 0
+  while i + 3 < code.len() {
+    if code[i] == 0 and code[i + 1] == 2 and code[i + 2] == 63 and code[i + 3] == 214 { found = true }
+    i += 4
+  }
+  assert found
+}
+
+test "thread helper encodings" {
+  assert ldar(0, 0) == 0xC8DFFC00
+  assert stlr(1, 0) == 0xC89FFC01
+  assert casal(1, 2, 0) == 0xC8E1FC02
+  assert br(16) == 0xD61F0200
+}
+
+test "linked code offset matches the load commands" {
+  var sizeofcmds = 72 + 152 + 72 + 72 + 32 + 24 + 16 + 48 + 24 + 80
+  for name in ["write", "sqlite3_open", "objc_msgSend", "MTLCreateSystemDefaultDevice"] { sizeofcmds += library_cmd_size(import_library(name)) }
+  assert align_up(32 + sizeofcmds, 16) == LINKED_CODE_OFF
+}

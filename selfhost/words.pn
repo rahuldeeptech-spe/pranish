@@ -1,0 +1,362 @@
+pub struct WordRow {
+  pub en: str
+  pub hi: str
+  pub sa: str
+}
+
+pub fn all_words() -> [WordRow] {
+  return [
+    WordRow { en: "import", hi: "लाओ", sa: "आनय" },
+    WordRow { en: "as", hi: "जैसे", sa: "इव" },
+    WordRow { en: "pub", hi: "खुला", sa: "प्रकट" },
+    WordRow { en: "const", hi: "स्थिर", sa: "नित्य" },
+    WordRow { en: "comptime", hi: "संकलनकाल", sa: "सङ्कलनकाल" },
+    WordRow { en: "type", hi: "प्रकार", sa: "प्रकारः" },
+    WordRow { en: "struct", hi: "ढाँचा", sa: "रचना" },
+    WordRow { en: "enum", hi: "विकल्प", sa: "विकल्प" },
+    WordRow { en: "interface", hi: "अनुबंध", sa: "सन्धि" },
+    WordRow { en: "impl", hi: "लागू", sa: "साधय" },
+    WordRow { en: "for", hi: "हर", sa: "प्रति" },
+    WordRow { en: "extern", hi: "बाहरी", sa: "बाह्य" },
+    WordRow { en: "fn", hi: "फलन", sa: "विधि" },
+    WordRow { en: "test", hi: "जाँच", sa: "परीक्षा" },
+    WordRow { en: "fails", hi: "विफलता", sa: "स्खलति" },
+    WordRow { en: "needs", hi: "ज़रूरत", sa: "अपेक्षा" },
+    WordRow { en: "let", hi: "मान", sa: "अस्तु" },
+    WordRow { en: "var", hi: "चर", sa: "चल" },
+    WordRow { en: "catch", hi: "पकड़ो", sa: "गृहाण" },
+    WordRow { en: "else", hi: "वरना", sa: "अन्यथा" },
+    WordRow { en: "return", hi: "लौटाओ", sa: "प्रतिदेहि" },
+    WordRow { en: "fail", hi: "विफल", sa: "स्खल" },
+    WordRow { en: "break", hi: "रुको", sa: "विरम" },
+    WordRow { en: "continue", hi: "आगे", sa: "अनुवर्त" },
+    WordRow { en: "if", hi: "अगर", sa: "यदि" },
+    WordRow { en: "in", hi: "में", sa: "अन्तः" },
+    WordRow { en: "while", hi: "जबतक", sa: "यावत्" },
+    WordRow { en: "scope", hi: "दायरा", sa: "क्षेत्र" },
+    WordRow { en: "arena", hi: "अखाड़ा", sa: "रङ्ग" },
+    WordRow { en: "unsafe", hi: "कच्चा", sa: "असुरक्षित" },
+    WordRow { en: "defer", hi: "बादमें", sa: "पश्चात्" },
+    WordRow { en: "assert", hi: "पक्का", sa: "प्रतिज्ञा" },
+    WordRow { en: "spawn", hi: "शुरू", sa: "सृज" },
+    WordRow { en: "match", hi: "मिलाओ", sa: "अन्वय" },
+    WordRow { en: "and", hi: "और", sa: "तथा" },
+    WordRow { en: "or", hi: "या", sa: "अथवा" },
+    WordRow { en: "not", hi: "नहीं", sa: "नहि" },
+    WordRow { en: "true", hi: "सही", sa: "सत्य" },
+    WordRow { en: "false", hi: "गलत", sa: "असत्य" },
+    WordRow { en: "self", hi: "खुद", sa: "स्व" },
+    WordRow { en: "mut", hi: "बदल", sa: "विकार्य" },
+    WordRow { en: "take", hi: "सौंपो", sa: "आदान" },
+    WordRow { en: "print", hi: "लिखो", sa: "मुद्रय" },
+    WordRow { en: "panic", hi: "घबराओ", sa: "त्रस्य" },
+    WordRow { en: "new", hi: "नया", sa: "नव" },
+    WordRow { en: "i8", hi: "पूर्ण8", sa: "अङ्क8" },
+    WordRow { en: "i16", hi: "पूर्ण16", sa: "अङ्क16" },
+    WordRow { en: "i32", hi: "पूर्ण32", sa: "अङ्क32" },
+    WordRow { en: "i64", hi: "पूर्णांक", sa: "पूर्णाङ्क" },
+    WordRow { en: "u8", hi: "धन8", sa: "धनाङ्क8" },
+    WordRow { en: "u16", hi: "धन16", sa: "धनाङ्क16" },
+    WordRow { en: "u32", hi: "धन32", sa: "धनाङ्क32" },
+    WordRow { en: "u64", hi: "धन64", sa: "धनाङ्क64" },
+    WordRow { en: "usize", hi: "सूचकांक", sa: "सूचकाङ्क" },
+    WordRow { en: "f32", hi: "दशमलव32", sa: "दशांश32" },
+    WordRow { en: "f64", hi: "दशमलव", sa: "दशांश" },
+    WordRow { en: "bool", hi: "तर्क", sa: "तार्किक" },
+    WordRow { en: "str", hi: "पाठ", sa: "वाक्य" },
+    WordRow { en: "Map", hi: "कोश", sa: "कोश" },
+    WordRow { en: "Self", hi: "खुदप्रकार", sa: "स्वप्रकार" },
+    WordRow { en: "None", hi: "कुछनहीं", sa: "रिक्त" },
+    WordRow { en: "Some", hi: "कुछ", sa: "किञ्चित्" },
+    WordRow { en: "Ord", hi: "क्रमयोग्य", sa: "क्रमार्ह" },
+    WordRow { en: "Key", hi: "कुंजीयोग्य", sa: "कुञ्चिकार्ह" }
+  ]
+}
+
+pub fn utf8_len(s: str, i: i64) -> i64 {
+  let b = s.byte_at(i) as i64
+  if b < 128 { return 1 }
+  if b < 224 { return 2 }
+  if b < 240 { return 3 }
+  return 4
+}
+
+pub fn utf8_cp(s: str, i: i64) -> i64 {
+  let b0 = s.byte_at(i) as i64
+  if b0 < 128 { return b0 }
+  if b0 < 224 {
+    let b1 = s.byte_at(i + 1) as i64
+    return ((b0 & 31) << 6) | (b1 & 63)
+  }
+  if b0 < 240 {
+    let b1 = s.byte_at(i + 1) as i64
+    let b2 = s.byte_at(i + 2) as i64
+    return ((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63)
+  }
+  let b1 = s.byte_at(i + 1) as i64
+  let b2 = s.byte_at(i + 2) as i64
+  let b3 = s.byte_at(i + 3) as i64
+  return ((b0 & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63)
+}
+
+pub fn starts(cp: i64) -> bool {
+  if cp >= 0x0904 and cp <= 0x0939 { return true }
+  if cp == 0x093D or cp == 0x0950 { return true }
+  if cp >= 0x0958 and cp <= 0x0961 { return true }
+  return cp >= 0x0972 and cp <= 0x097F
+}
+
+pub fn mark(cp: i64) -> bool {
+  if cp >= 0x0900 and cp <= 0x0902 { return true }
+  if cp == 0x093A or cp == 0x093C { return true }
+  if cp >= 0x0941 and cp <= 0x0948 { return true }
+  if cp == 0x094D { return true }
+  if cp >= 0x0951 and cp <= 0x0957 { return true }
+  if cp == 0x0962 or cp == 0x0963 { return true }
+  if cp == 0x093B { return true }
+  if cp >= 0x093E and cp <= 0x0940 { return true }
+  if cp >= 0x0949 and cp <= 0x094C { return true }
+  return cp == 0x094E or cp == 0x094F
+}
+
+pub fn digit_str(cp: i64) -> str? {
+  if cp >= 0x0966 and cp <= 0x096F {
+    let d = cp - 0x0966
+    let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+    return digits[d]
+  }
+  return .None
+}
+
+pub fn goes_on(cp: i64) -> bool {
+  if starts(cp) or mark(cp) { return true }
+  if cp == 0x0903 or (cp >= 0x0966 and cp <= 0x096F) { return true }
+  if cp == 0x200C or cp == 0x200D { return true }
+  if cp == 95 { return true }
+  return cp >= 48 and cp <= 57
+}
+
+pub fn native(word: str) -> bool {
+  if word.is_empty() { return false }
+  return starts(utf8_cp(word, 0))
+}
+
+pub fn plain(word: str) -> str {
+  var parts: [str] = []
+  let nukta_bases = ["क", "ख", "ग", "ज", "ड", "ढ", "फ", "य"]
+  let nukta = "़"
+  var i = 0
+  let n = word.byte_len()
+  while i < n {
+    let k = utf8_len(word, i)
+    let cp = utf8_cp(word, i)
+    if cp >= 0x0958 and cp <= 0x095F {
+      parts.push(nukta_bases[cp - 0x0958])
+      parts.push(nukta)
+    } else if cp >= 0x0966 and cp <= 0x096F {
+      let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+      parts.push(digits[cp - 0x0966])
+    } else {
+      parts.push(word.slice(i, i + k))
+    }
+    i += k
+  }
+  return parts.join("")
+}
+
+pub struct Synonym {
+  pub word: str
+  pub en: str
+}
+
+pub fn synonyms() -> [Synonym] {
+  return [
+    Synonym { word: "आयात", en: "import" },
+    Synonym { word: "बतौर", en: "as" },
+    Synonym { word: "सार्वजनिक", en: "pub" },
+    Synonym { word: "अचर", en: "const" },
+    Synonym { word: "किस्म", en: "type" },
+    Synonym { word: "संरचना", en: "struct" },
+    Synonym { word: "समझौता", en: "interface" },
+    Synonym { word: "कार्यान्वयन", en: "impl" },
+    Synonym { word: "प्रत्येक", en: "for" },
+    Synonym { word: "फ़ंक्शन", en: "fn" },
+    Synonym { word: "परीक्षण", en: "test" },
+    Synonym { word: "परख", en: "test" },
+    Synonym { word: "असफलता", en: "fails" },
+    Synonym { word: "आवश्यकता", en: "needs" },
+    Synonym { word: "पकड़", en: "catch" },
+    Synonym { word: "वापस", en: "return" },
+    Synonym { word: "लौटा", en: "return" },
+    Synonym { word: "चूक", en: "fail" },
+    Synonym { word: "असफल", en: "fail" },
+    Synonym { word: "बस", en: "break" },
+    Synonym { word: "रोक", en: "break" },
+    Synonym { word: "अगला", en: "continue" },
+    Synonym { word: "जारी", en: "continue" },
+    Synonym { word: "जो", en: "if" },
+    Synonym { word: "भीतर", en: "in" },
+    Synonym { word: "सुनिश्चित", en: "assert" },
+    Synonym { word: "आरंभ", en: "spawn" },
+    Synonym { word: "मिलान", en: "match" },
+    Synonym { word: "एवं", en: "and" },
+    Synonym { word: "सच", en: "true" },
+    Synonym { word: "झूठ", en: "false" },
+    Synonym { word: "स्वयं", en: "self" },
+    Synonym { word: "छापो", en: "print" },
+    Synonym { word: "बताओ", en: "print" },
+    Synonym { word: "नवीन", en: "new" }
+  ]
+}
+
+pub fn homorganic(nasal: i64, next: i64) -> bool {
+  if nasal == 0x0919 { return next == 0x0915 or next == 0x0916 or next == 0x0917 or next == 0x0918 }
+  if nasal == 0x091E { return next == 0x091A or next == 0x091B or next == 0x091C or next == 0x091D }
+  if nasal == 0x0923 { return next == 0x091F or next == 0x0920 or next == 0x0921 or next == 0x0922 }
+  if nasal == 0x0928 { return next == 0x0924 or next == 0x0925 or next == 0x0926 or next == 0x0927 }
+  if nasal == 0x092E { return next == 0x092A or next == 0x092B or next == 0x092C or next == 0x092D }
+  return false
+}
+
+pub fn fold(word: str) -> str {
+  let p = plain(word)
+  if p == "जांच" { return p }
+  var parts: [str] = []
+  var i = 0
+  let n = p.byte_len()
+  while i < n {
+    let k = utf8_len(p, i)
+    let cp = utf8_cp(p, i)
+    if cp == 0x200C or cp == 0x200D or cp == 0x093C {
+      i += k
+      continue
+    }
+    if cp == 0x0901 {
+      parts.push("ं")
+      i += k
+      continue
+    }
+    if i + k < n {
+      let k2 = utf8_len(p, i + k)
+      let cp2 = utf8_cp(p, i + k)
+      if cp2 == 0x094D and i + k + k2 < n {
+        let cp3 = utf8_cp(p, i + k + k2)
+        if homorganic(cp, cp3) {
+          parts.push("ं")
+          i += k + k2
+          continue
+        }
+      }
+    }
+    parts.push(p.slice(i, i + k))
+    i += k
+  }
+  return parts.join("")
+}
+
+pub struct WordMap {
+  pub to_en: Map<str, str>
+  pub kws: Map<str, bool>
+}
+
+pub fn build_word_map() -> WordMap {
+  var to_en: Map<str, str> = Map.new()
+  for r in all_words() {
+    to_en.set(plain(r.en), r.en)
+    to_en.set(plain(r.hi), r.en)
+    to_en.set(plain(r.sa), r.en)
+  }
+  for r in all_words() {
+    if fold(r.en) != "जांच" { to_en.set(fold(r.en), r.en) }
+    if fold(r.hi) != "जांच" { to_en.set(fold(r.hi), r.en) }
+    if fold(r.sa) != "जांच" { to_en.set(fold(r.sa), r.en) }
+  }
+  for sy in synonyms() {
+    to_en.set(plain(sy.word), sy.en)
+    if fold(sy.word) != "जांच" { to_en.set(fold(sy.word), sy.en) }
+  }
+  var kws: Map<str, bool> = Map.new()
+  let kw_list = [
+    "import", "as", "pub", "const", "comptime", "struct", "enum", "interface", "impl", "for", "extern",
+    "fn", "test", "fails", "let", "var", "catch", "else", "return", "fail",
+    "break", "continue", "if", "in", "while", "scope", "arena", "unsafe", "defer", "assert",
+    "spawn", "match", "and", "or", "not", "true", "false", "self", "mut", "take"
+  ]
+  for k in kw_list {
+    kws.set(k, true)
+  }
+  return WordMap { to_en: to_en, kws: kws }
+}
+
+pub fn lookup_en(wm: WordMap, word: str) -> str? {
+  let w = plain(word)
+  let direct = wm.to_en.get(w)
+  if direct != .None { return direct }
+  if w == "जांच" { return .None }
+  return wm.to_en.get(fold(word))
+}
+
+pub fn is_keyword(wm: WordMap, en: str) -> bool {
+  return wm.kws.has(en)
+}
+
+test "words plain and lookup" {
+  let wm = build_word_map()
+  assert plain("०१२३") == "0123"
+  assert lookup_en(wm, "फलन") ?? "" == "fn"
+  assert lookup_en(wm, "विधि") ?? "" == "fn"
+  assert lookup_en(wm, "पूर्णांक") ?? "" == "i64"
+  assert is_keyword(wm, "fn")
+  assert not is_keyword(wm, "i64")
+  assert native("फलन")
+  assert not native("fn")
+}
+
+test "words synonyms and spelling variants" {
+  let wm = build_word_map()
+  assert lookup_en(wm, "जो") ?? "" == "if"
+  assert lookup_en(wm, "छापो") ?? "" == "print"
+  assert lookup_en(wm, "बताओ") ?? "" == "print"
+  assert lookup_en(wm, "वापस") ?? "" == "return"
+  assert lookup_en(wm, "लौटा") ?? "" == "return"
+  assert lookup_en(wm, "सच") ?? "" == "true"
+  assert lookup_en(wm, "झूठ") ?? "" == "false"
+  assert lookup_en(wm, "बस") ?? "" == "break"
+  assert lookup_en(wm, "अगला") ?? "" == "continue"
+  assert lookup_en(wm, "ढांचा") ?? "" == "struct"
+  assert lookup_en(wm, "जरूरत") ?? "" == "needs"
+  assert lookup_en(wm, "पूर्णाँक") ?? "" == "i64"
+  assert lookup_en(wm, "फंक्शन") ?? "" == "fn"
+  assert lookup_en(wm, "जांच") ?? "" == ""
+  assert lookup_en(wm, "जाँच") ?? "" == "test"
+  assert lookup_en(wm, "दिखाओ") ?? "" == ""
+  assert fold("सङ्कलनकाल") == fold("संकलनकाल")
+  assert fold("ढाँचा") == "ढांचा"
+}
+
+test "words no synonym belongs to two keywords" {
+  var owner: Map<str, str> = Map.new()
+  var clashes = 0
+  for r in all_words() {
+    for w in [r.en, r.hi, r.sa] {
+      let f = fold(w)
+      let prev = owner.get(f)
+      if prev == .None {
+        owner.set(f, r.en)
+      } else if (prev ?? "") != r.en {
+        clashes += 1
+      }
+    }
+  }
+  for sy in synonyms() {
+    let f = fold(sy.word)
+    let prev = owner.get(f)
+    if prev == .None {
+      owner.set(f, sy.en)
+    } else if (prev ?? "") != sy.en {
+      clashes += 1
+    }
+  }
+  assert clashes == 0
+  assert synonyms().len() >= 30
+}

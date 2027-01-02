@@ -1,0 +1,228 @@
+import std.sys
+
+pub const EV_READ: i64 = 1
+pub const EV_WRITE: i64 = 2
+
+fn pow2_cap(n: u64) -> u64 {
+  var c: u64 = 2
+  if n <= 2 { return 2 }
+  while c < n {
+    if c >= 1073741824 { return c }
+    c = c * 2
+  }
+  return c
+}
+
+fn behind(seq: u64, pos: u64) -> bool {
+  if seq == pos { return false }
+  if seq < pos {
+    return (pos - seq) < 9223372036854775808
+  }
+  return (seq - pos) >= 9223372036854775808
+}
+
+pub struct SpscQueue {
+  mem: u64
+  cap: u64
+  mask: u64
+}
+
+impl SpscQueue {
+  pub fn new(requested: u64) -> SpscQueue {
+    let cap = pow2_cap(requested)
+    unsafe {
+      let mem = alloc_bytes(16 + cap * 8)
+      atomic_store_u64(mem, 0, "relaxed")
+      atomic_store_u64(mem + 8, 0, "relaxed")
+      return SpscQueue { mem: mem, cap: cap, mask: cap - 1 }
+    }
+  }
+
+  pub fn capacity(self) -> u64 {
+    return self.cap
+  }
+
+  pub fn len(self) -> u64 {
+    unsafe {
+      let tail = atomic_load_u64(self.mem + 8, "acquire")
+      let head = atomic_load_u64(self.mem, "acquire")
+      if tail < head { return 0 }
+      return tail - head
+    }
+  }
+
+  pub fn is_empty(self) -> bool {
+    return self.len() == 0
+  }
+
+  pub fn is_full(self) -> bool {
+    return self.len() >= self.cap
+  }
+
+  pub fn try_push(self, value: u64) -> bool {
+    unsafe {
+      let tail = atomic_load_u64(self.mem + 8, "relaxed")
+      let head = atomic_load_u64(self.mem, "acquire")
+      if tail - head >= self.cap { return false }
+      let slot = self.mem + 16 + (tail & self.mask) * 8
+      atomic_store_u64(slot, value, "relaxed")
+      atomic_store_u64(self.mem + 8, tail + 1, "release")
+      return true
+    }
+  }
+
+  pub fn try_pop(self) -> u64? {
+    unsafe {
+      let head = atomic_load_u64(self.mem, "relaxed")
+      let tail = atomic_load_u64(self.mem + 8, "acquire")
+      if head == tail { return .None }
+      let slot = self.mem + 16 + (head & self.mask) * 8
+      let value = atomic_load_u64(slot, "relaxed")
+      atomic_store_u64(self.mem, head + 1, "release")
+      return .Some(value)
+    }
+  }
+
+  pub fn free(self) {
+    unsafe { free_bytes(self.mem) }
+  }
+}
+
+pub struct MpscQueue {
+  mem: u64
+  cap: u64
+  mask: u64
+}
+
+impl MpscQueue {
+  pub fn new(requested: u64) -> MpscQueue {
+    let cap = pow2_cap(requested)
+    unsafe {
+      let mem = alloc_bytes(16 + cap * 16)
+      atomic_store_u64(mem, 0, "relaxed")
+      atomic_store_u64(mem + 8, 0, "relaxed")
+      var i: u64 = 0
+      while i < cap {
+        let seq_at = mem + 16 + i * 16
+        atomic_store_u64(seq_at, i, "release")
+        atomic_store_u64(seq_at + 8, 0, "relaxed")
+        i += 1
+      }
+      return MpscQueue { mem: mem, cap: cap, mask: cap - 1 }
+    }
+  }
+
+  pub fn capacity(self) -> u64 {
+    return self.cap
+  }
+
+  pub fn len(self) -> u64 {
+    unsafe {
+      let enq = atomic_load_u64(self.mem, "acquire")
+      let deq = atomic_load_u64(self.mem + 8, "acquire")
+      if enq < deq { return 0 }
+      return enq - deq
+    }
+  }
+
+  pub fn is_empty(self) -> bool {
+    return self.len() == 0
+  }
+
+  pub fn is_full(self) -> bool {
+    return self.len() >= self.cap
+  }
+
+  pub fn try_push(self, value: u64) -> bool {
+    unsafe {
+      var pos = atomic_load_u64(self.mem, "relaxed")
+      while true {
+        let seq_at = self.mem + 16 + (pos & self.mask) * 16
+        let seq = atomic_load_u64(seq_at, "acquire")
+        if seq == pos {
+          if atomic_cas_u64(self.mem, pos, pos + 1, "relaxed") {
+            atomic_store_u64(seq_at + 8, value, "relaxed")
+            atomic_store_u64(seq_at, pos + 1, "release")
+            return true
+          }
+          pos = atomic_load_u64(self.mem, "relaxed")
+        } else if behind(seq, pos) {
+          return false
+        } else {
+          pos = atomic_load_u64(self.mem, "relaxed")
+        }
+      }
+    }
+  }
+
+  pub fn try_pop(self) -> u64? {
+    unsafe {
+      let pos = atomic_load_u64(self.mem + 8, "relaxed")
+      let seq_at = self.mem + 16 + (pos & self.mask) * 16
+      let seq = atomic_load_u64(seq_at, "acquire")
+      if seq != pos + 1 { return .None }
+      let value = atomic_load_u64(seq_at + 8, "relaxed")
+      atomic_store_u64(seq_at, pos + self.mask + 1, "release")
+      atomic_store_u64(self.mem + 8, pos + 1, "relaxed")
+      return .Some(value)
+    }
+  }
+
+  pub fn free(self) {
+    unsafe { free_bytes(self.mem) }
+  }
+}
+
+pub struct EvEvent {
+  pub tag: i64
+  pub events: i64
+}
+
+pub struct EventLoop {
+  fd: i64
+}
+
+impl EventLoop {
+  pub fn new() -> EventLoop {
+    return EventLoop { fd: sys.ev_create() }
+  }
+
+  pub fn register_read(self, fd: i64, tag: i64) -> i64 {
+    return sys.ev_add(self.fd, fd, EV_READ, tag)
+  }
+
+  pub fn register_write(self, fd: i64, tag: i64) -> i64 {
+    return sys.ev_add(self.fd, fd, EV_WRITE, tag)
+  }
+
+  pub fn unregister(self, fd: i64) -> i64 {
+    return sys.ev_del(self.fd, fd)
+  }
+
+  pub fn poll(self, timeout_ms: i64) -> [EvEvent] {
+    let raw = sys.ev_wait(self.fd, timeout_ms)
+    var out: [EvEvent] = []
+    var i = 0
+    while i + 1 < raw.len() {
+      out.push(EvEvent { tag: raw[i], events: raw[i + 1] })
+      i += 2
+    }
+    return out
+  }
+
+  pub fn close(self) {
+    sys.ev_close(self.fd)
+  }
+}
+
+pub fn pipe_pair() -> [i64] {
+  return sys.pipe_pair()
+}
+
+pub fn fd_write_u8(fd: i64, b: u8) -> i64 {
+  return sys.fd_write_u8(fd, b)
+}
+
+pub fn fd_read_u8(fd: i64) -> i64 {
+  return sys.fd_read_u8(fd)
+}

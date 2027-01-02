@@ -1,0 +1,13 @@
+fn bump(mut n: i64) {
+  n += 1
+}
+
+fn main() {
+  var x = 0
+  scope {
+    spawn {
+      bump(mut x)
+    }
+  }
+  print(x)
+}

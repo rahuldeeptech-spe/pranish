@@ -1,0 +1,37 @@
+import std.regex
+
+fn show(pattern: str, text: str) fails regex.RegexError {
+  let r = regex.compile(pattern)?
+  print(r.matches(text), r.find(text) ?? "-", r.find_all(text).join("~"))
+}
+
+fn refused(pattern: str) -> bool {
+  let _r = regex.compile(pattern) catch _e {
+    return true
+  }
+  return false
+}
+
+fn main() fails {
+  show("a+b", "aaab")?
+  show("a+b", "xaaby ab")?
+  show("colou?r", "colour color")?
+  show("(cat|dog)s?", "cats and dog")?
+  show("[0-9]+", "a1b22c")?
+  show("[^a-z ]+", "ab 12 cd!")?
+  show("\\d+\\.\\d+", "pi 3.14 e 2.7")?
+  show("^ab", "abab")?
+  show("ab$", "abab")?
+  show("न.", "नम नम")?
+  show("x*", "ab")?
+  show("\\w*$", ".")?
+  show("\\s+", "a \tb")?
+  print(regex.compile("(a*)*b")?.matches("a".repeat(2000)))
+  print(refused("("), refused(")"), refused("["), refused("*a"), refused("a{2}"), refused("[z-a]"), refused("\\"), refused("a+b"))
+}
+
+test "a pattern is checked and matched" {
+  assert regex.compile("h(i|ey)")?.matches("hey")
+  assert (regex.compile("[aeiou]+")?.find("street") ?? "") == "ee"
+  assert refused("(")
+}

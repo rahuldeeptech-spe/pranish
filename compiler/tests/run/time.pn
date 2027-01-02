@@ -1,0 +1,85 @@
+import std.time
+
+fn bad_parse(text: str) -> bool {
+  let _t = time.parse(text) catch _e {
+    return true
+  }
+  return false
+}
+
+fn bad_parts(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64) -> bool {
+  let _t = time.from_parts(year, month, day, hour, minute, second) catch _e {
+    return true
+  }
+  return false
+}
+
+fn main() fails {
+  let epoch = time.from_unix(0)
+  print(epoch.format(), epoch.weekday, epoch.weekday.number(), epoch.weekday.short_name())
+
+  let before = time.from_unix(-1)
+  print(before.format(), before.weekday, before.unix())
+
+  let sample = time.parse("2026-12-30 14:05:09")?
+  print(sample.year, sample.month, sample.day, sample.hour, sample.minute, sample.second, sample.weekday)
+  print(sample.format(), sample.format_date(), sample.format_time(), sample.unix())
+
+  let y2000 = time.parse("2000-02-29 12:34:56")?
+  print(y2000.format(), y2000.weekday, y2000.unix(), y2000.add_days(1).format(), y2000.add_days(-1).format())
+
+  let y2024 = time.parse("2024-02-29 00:00:00")?
+  print(y2024.format(), y2024.weekday, y2024.unix(), y2024.add_seconds(86400).format())
+
+  let y2100 = time.parse("2100-02-28 23:59:59")?
+  let y2100_next = y2100.add_seconds(1)
+  print(y2100.format(), y2100.weekday, y2100.unix())
+  print(y2100_next.format(), y2100_next.weekday, y2100_next.unix())
+
+  print(time.is_leap_year(2000), time.is_leap_year(2024), time.is_leap_year(2100), time.is_leap_year(2026))
+  print(time.days_in_month(2000, 2), time.days_in_month(2024, 2), time.days_in_month(2100, 2), time.days_in_month(2026, 2))
+
+  let later = sample.add_seconds(3661)
+  print(later.format(), later.diff_seconds(sample), sample.diff_seconds(later), time.diff_seconds(y2100_next, y2100))
+
+  let shifted = time.DateTime.parse("2024-02-28 10:20:30")?.add_days(2)
+  print(shifted.format(), shifted.weekday)
+
+  let ms_dt = time.from_unix_ms(1798639509999)
+  print(ms_dt.format())
+
+  let neg_ms = time.from_unix_ms(-1)
+  print(neg_ms.format())
+
+  print(bad_parse("2100-02-29 00:00:00"), bad_parse("2023-02-29 00:00:00"), bad_parse("2026-13-01 00:00:00"), bad_parse("2026-04-31 00:00:00"))
+  print(bad_parse("2026-12-30 24:00:00"), bad_parse("2026-12-30 14:60:00"), bad_parse("2026-12-30 14:05:60"), bad_parse("2026-12-30T14:05:09"))
+  print(bad_parse("bad"), bad_parse("2026-12-30 14:05:099"), bad_parts(2100, 2, 29, 0, 0, 0), bad_parts(2026, 0, 10, 0, 0, 0))
+
+  let cur = time.now()
+  let cur_ms = time.now_ms()
+  print(cur_ms > 0, cur.month >= 1, cur.month <= 12, cur.day >= 1, cur.day <= 31, cur.format().byte_len() == 19)
+
+  var sw = time.Clock.start()
+  let m1 = time.monotonic_ns()
+  let m1_ms = time.monotonic_ms()
+  time.sleep_ms(5)
+  let m2 = time.monotonic_ns()
+  let m2_ms = time.monotonic_ms()
+  let e_ns = sw.elapsed_ns()
+  let e_ms = sw.elapsed_ms()
+  let e_sec = sw.elapsed_seconds()
+  sw.reset()
+  let after_reset = sw.elapsed_ns()
+  print(m2 >= m1, m2_ms >= m1_ms, e_ns >= 0, e_ms >= 0, e_sec >= 0.0, after_reset >= 0)
+}
+
+test "fixed timestamps and leap years" {
+  let a = time.from_unix(1798639509)
+  assert a.format() == "2026-12-30 14:05:09"
+  assert a.weekday == .Wednesday
+  assert time.parse("2026-12-30 14:05:09")?.unix() == 1798639509
+  assert time.parse("2000-02-29 00:00:00")?.add_days(1).format() == "2000-03-01 00:00:00"
+  assert time.parse("2024-02-28 23:59:59")?.add_seconds(1).format() == "2024-02-29 00:00:00"
+  assert time.parse("2100-02-28 23:59:59")?.add_seconds(1).format() == "2100-03-01 00:00:00"
+  assert time.parse("2100-02-29 00:00:00") fails .Invalid("2100-02-29 00:00:00")
+}

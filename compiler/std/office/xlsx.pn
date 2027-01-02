@@ -1,0 +1,232 @@
+import std.zip
+import std.filetype
+
+pub enum XlsxError {
+  InvalidFormat
+  MissingPart
+  ZipFailed
+}
+
+pub struct Cell {
+  pub row: i64
+  pub col: i64
+  pub kind: str
+  pub text: str
+  pub num: f64
+  pub formula: str
+  pub num_fmt: i64
+}
+
+pub struct ChartSpec {
+  pub title: str
+  pub cat_range: str
+  pub val_range: str
+}
+
+pub struct Sheet {
+  pub name: str
+  pub cells: [Cell]
+  pub has_chart: bool
+  pub chart: ChartSpec
+}
+
+pub struct Workbook {
+  pub sheets: [Sheet]
+}
+
+fn xml_esc(s: str) -> str {
+  var out = s.replace("&", "&amp;")
+  out = out.replace("<", "&lt;")
+  out = out.replace(">", "&gt;")
+  out = out.replace("\"", "&quot;")
+  out = out.replace("'", "&apos;")
+  return out
+}
+
+pub fn col_letter(col: i64) -> str {
+  let letters = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z"]
+  var n = col
+  if n <= 0 { return "A" }
+  var rev: [str] = []
+  while n > 0 {
+    let rem = (n - 1) % 26
+    rev.push(letters[rem])
+    n = (n - 1) / 26
+  }
+  var out: [str] = []
+  var i = rev.len() - 1
+  while i >= 0 {
+    out.push(rev[i])
+    i -= 1
+  }
+  return out.join("")
+}
+
+pub fn new() -> Workbook {
+  return Workbook { sheets: [] }
+}
+
+pub fn add_sheet(mut wb: Workbook, name: str) -> i64 {
+  let idx = wb.sheets.len()
+  wb.sheets.push(Sheet {
+    name: name,
+    cells: [],
+    has_chart: false,
+    chart: ChartSpec { title: "", cat_range: "", val_range: "" }
+  })
+  return idx
+}
+
+pub fn set_str(mut wb: Workbook, sheet_idx: i64, row: i64, col: i64, val: str) {
+  if sheet_idx < 0 or sheet_idx >= wb.sheets.len() { return }
+  wb.sheets[sheet_idx].cells.push(Cell { row: row, col: col, kind: "str", text: val, num: 0.0, formula: "", num_fmt: 0 })
+}
+
+pub fn set_num(mut wb: Workbook, sheet_idx: i64, row: i64, col: i64, val: f64) {
+  if sheet_idx < 0 or sheet_idx >= wb.sheets.len() { return }
+  wb.sheets[sheet_idx].cells.push(Cell { row: row, col: col, kind: "num", text: "", num: val, formula: "", num_fmt: 0 })
+}
+
+pub fn set_num_fmt(mut wb: Workbook, sheet_idx: i64, row: i64, col: i64, val: f64, fmt_id: i64) {
+  if sheet_idx < 0 or sheet_idx >= wb.sheets.len() { return }
+  let fid = if fmt_id < 0 or fmt_id > 4 { 0 } else { fmt_id }
+  wb.sheets[sheet_idx].cells.push(Cell { row: row, col: col, kind: "num", text: "", num: val, formula: "", num_fmt: fid })
+}
+
+pub fn set_formula(mut wb: Workbook, sheet_idx: i64, row: i64, col: i64, formula: str, cached_val: f64) {
+  if sheet_idx < 0 or sheet_idx >= wb.sheets.len() { return }
+  wb.sheets[sheet_idx].cells.push(Cell { row: row, col: col, kind: "formula", text: "", num: cached_val, formula: formula, num_fmt: 0 })
+}
+
+pub fn add_bar_chart(mut wb: Workbook, sheet_idx: i64, title: str, cat_range: str, val_range: str) {
+  if sheet_idx < 0 or sheet_idx >= wb.sheets.len() { return }
+  wb.sheets[sheet_idx].has_chart = true
+  wb.sheets[sheet_idx].chart = ChartSpec { title: title, cat_range: cat_range, val_range: val_range }
+}
+
+fn max_row_of(cells: [Cell]) -> i64 {
+  var m = 0
+  for c in cells {
+    if c.row > m { m = c.row }
+  }
+  return m
+}
+
+fn build_sheet_xml(sh: Sheet, has_drawing: bool) -> str {
+  var parts: [str] = []
+  parts.push("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+  parts.push("<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheetData>")
+  let max_r = max_row_of(sh.cells)
+  var r = 1
+  while r <= max_r {
+    var row_cells: [Cell] = []
+    for c in sh.cells {
+      if c.row == r { row_cells.push(c.clone()) }
+    }
+    if row_cells.len() > 0 {
+      parts.push("<row r=\"${r}\">")
+      for c in row_cells {
+        let cref = "${col_letter(c.col)}${c.row}"
+        let style_attr = if c.num_fmt > 0 { " s=\"${c.num_fmt}\"" } else { "" }
+        if c.kind == "str" {
+          parts.push("<c r=\"${cref}\" t=\"inlineStr\"><is><t>${xml_esc(c.text)}</t></is></c>")
+        } else if c.kind == "formula" {
+          parts.push("<c r=\"${cref}\"${style_attr}><f>${xml_esc(c.formula)}</f><v>${c.num}</v></c>")
+        } else {
+          parts.push("<c r=\"${cref}\"${style_attr}><v>${c.num}</v></c>")
+        }
+      }
+      parts.push("</row>")
+    }
+    r += 1
+  }
+  parts.push("</sheetData>")
+  if has_drawing {
+    parts.push("<drawing r:id=\"rId1\"/>")
+  }
+  parts.push("</worksheet>")
+  return parts.join("")
+}
+
+fn build_chart_xml(spec: ChartSpec) -> str {
+  let title = xml_esc(spec.title)
+  let cat = xml_esc(spec.cat_range)
+  let val = xml_esc(spec.val_range)
+  return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>${title}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val=\"0\"/></c:title><c:plotArea><c:layout/><c:barChart><c:barDir val=\"col\"/><c:grouping val=\"clustered\"/><c:ser><c:idx val=\"0\"/><c:order val=\"0\"/><c:cat><c:strRef><c:f>${cat}</c:f></c:strRef></c:cat><c:val><c:numRef><c:f>${val}</c:f></c:numRef></c:val></c:ser><c:axId val=\"100\"/><c:axId val=\"200\"/></c:barChart><c:catAx><c:axId val=\"100\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"b\"/><c:crossAx val=\"200\"/></c:catAx><c:valAx><c:axId val=\"200\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"l\"/><c:crossAx val=\"100\"/></c:valAx></c:plotArea><c:legend><c:legendPos val=\"r\"/></c:legend></c:chart></c:chartSpace>"
+}
+
+fn build_drawing_xml() -> str {
+  return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><xdr:wsDr xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><xdr:twoCellAnchor><xdr:from><xdr:col>4</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>11</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>16</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr><xdr:cNvPr id=\"2\" name=\"Chart 1\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/></xdr:xfrm><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" r:id=\"rId1\"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>"
+}
+
+fn build_styles_xml() -> str {
+  return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><numFmts count=\"1\"><numFmt numFmtId=\"164\" formatCode=\"#,##0.00\"/></numFmts><fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills><borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs><cellXfs count=\"5\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/><xf numFmtId=\"3\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/><xf numFmtId=\"4\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/><xf numFmtId=\"10\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/><xf numFmtId=\"164\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/></cellXfs></styleSheet>"
+}
+
+pub fn to_bytes(wb: Workbook) -> [u8] {
+  var entries: [zip.ZipEntry] = []
+  var ct_parts: [str] = []
+  ct_parts.push("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>")
+  var wb_sheets: [str] = []
+  var wb_rels: [str] = []
+  wb_rels.push("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">")
+  var chart_num = 0
+  var i = 0
+  while i < wb.sheets.len() {
+    let sh = wb.sheets[i].clone()
+    let n = i + 1
+    ct_parts.push("<Override PartName=\"/xl/worksheets/sheet${n}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>")
+    wb_sheets.push("<sheet name=\"${xml_esc(sh.name)}\" sheetId=\"${n}\" r:id=\"rId${n}\"/>")
+    wb_rels.push("<Relationship Id=\"rId${n}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet${n}.xml\"/>")
+    if sh.has_chart {
+      chart_num += 1
+      entries.push(zip.entry_str("xl/worksheets/sheet${n}.xml", build_sheet_xml(sh, true), true))
+      entries.push(zip.entry_str("xl/worksheets/_rels/sheet${n}.xml.rels", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing\" Target=\"../drawings/drawing${chart_num}.xml\"/></Relationships>", true))
+      entries.push(zip.entry_str("xl/drawings/drawing${chart_num}.xml", build_drawing_xml(), true))
+      entries.push(zip.entry_str("xl/drawings/_rels/drawing${chart_num}.xml.rels", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart\" Target=\"../charts/chart${chart_num}.xml\"/></Relationships>", true))
+      entries.push(zip.entry_str("xl/charts/chart${chart_num}.xml", build_chart_xml(sh.chart), true))
+      ct_parts.push("<Override PartName=\"/xl/drawings/drawing${chart_num}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.drawing+xml\"/>")
+      ct_parts.push("<Override PartName=\"/xl/charts/chart${chart_num}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.drawingml.chart+xml\"/>")
+    } else {
+      entries.push(zip.entry_str("xl/worksheets/sheet${n}.xml", build_sheet_xml(sh, false), true))
+    }
+    i += 1
+  }
+  let style_rid = wb.sheets.len() + 1
+  wb_rels.push("<Relationship Id=\"rId${style_rid}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>")
+  ct_parts.push("</Types>")
+  let root_rels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"
+  let wb_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets>${wb_sheets.join("")}</sheets></workbook>"
+  entries.push(zip.entry_str("[Content_Types].xml", ct_parts.join(""), true))
+  entries.push(zip.entry_str("_rels/.rels", root_rels, true))
+  entries.push(zip.entry_str("xl/workbook.xml", wb_xml, true))
+  entries.push(zip.entry_str("xl/_rels/workbook.xml.rels", wb_rels.join(""), true))
+  entries.push(zip.entry_str("xl/styles.xml", build_styles_xml(), true))
+  return zip.write_zip(entries)
+}
+
+pub fn open_bytes(bytes: [u8]) -> [str] fails XlsxError {
+  let ft = filetype.detect(bytes)
+  match ft.kind {
+    .Xlsx => {}
+    _ => { fail .InvalidFormat }
+  }
+  let entries = zip.read_zip(bytes) catch _e { fail .ZipFailed }
+  let wb_xml = zip.find_entry_str(entries, "xl/workbook.xml") ?? ""
+  if wb_xml.len() == 0 { fail .MissingPart }
+  var names: [str] = []
+  let chunks = wb_xml.split("<sheet ")
+  var i = 1
+  while i < chunks.len() {
+    let c = chunks[i]
+    let p = c.split("name=\"")
+    if p.len() >= 2 {
+      let q = p[1].split("\"")
+      if q.len() >= 1 and q[0].len() > 0 {
+        names.push(q[0])
+      }
+    }
+    i += 1
+  }
+  return names
+}

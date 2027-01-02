@@ -1,0 +1,13 @@
+matmul_gpu_ok true
+q8_quant_ok true
+q4_quant_ok true
+matvec_q8_ok true
+matvec_q4_ok true
+gguf_roundtrip_ok true
+rms_norm_ok true
+softmax_ok true
+swiglu_ok true
+rope_ok true
+attention_ok true
+tiny_gguf_logits_ok true
+tiny_gguf_argmax_ok true

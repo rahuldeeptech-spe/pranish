@@ -1,0 +1,5 @@
+fn main() {
+  let n = 2
+  let w = if n > 1 { "many" }
+  print(w)
+}

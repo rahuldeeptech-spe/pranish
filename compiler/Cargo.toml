@@ -1,0 +1,14 @@
+[package]
+name = "pranish"
+version = "0.2.0"
+edition = "2021"
+description = "The Pranish (.pn) compiler"
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "pranish"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+panic = "unwind"

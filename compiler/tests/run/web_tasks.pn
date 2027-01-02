@@ -1,0 +1,67 @@
+import std.http
+import std.net
+
+fn serve(server: http.Server, served: Mutex<i64>) {
+  while true {
+    let req = server.next() catch _e {
+      return
+    }
+    if req.path == "/stop" {
+      req.text(200, "bye")
+      return
+    }
+    served.with(fn(mut n) => { n += 1 })
+    req.text(200, "page ${req.path}")
+  }
+}
+
+fn get(port: i64, path: str) -> str fails IoError {
+  let conn = net.connect("127.0.0.1", port)?
+  conn.send("GET ${path} HTTP/1.1\r\nHost: localhost\r\n\r\n")?
+  let all = conn.receive_all()?
+  conn.close()
+  let parts = all.split("\r\n\r\n")
+  return parts[parts.len() - 1]
+}
+
+fn ask(port: i64, path: str, answers: Channel<str>) {
+  answers.send(get(port, path) ?? "no answer")
+}
+
+fn run() fails IoError {
+  let server = http.listen("127.0.0.1", 0)?
+  let served = Mutex.new(0)
+  let answers: Channel<str> = Channel.new(100)
+  scope {
+    for _ in 0..4 {
+      spawn serve(server, served)
+    }
+    let slow = net.connect("127.0.0.1", server.port)?
+    scope {
+      for i in 0..40 {
+        spawn ask(server.port, "/${i}", answers)
+      }
+    }
+    let quick = served.get()
+    print("answered while one client says nothing:", quick)
+    slow.close()
+    for _ in 0..4 {
+      print(get(server.port, "/stop")?)
+    }
+  }
+  server.close()
+  answers.close()
+  var all: [str] = []
+  while true {
+    let a = answers.recv() else { break }
+    all.push(a)
+  }
+  all.sort()
+  print(all.len(), all[0], all[1], all[39])
+}
+
+fn main() {
+  run() catch e {
+    print("failed: ${e}")
+  }
+}

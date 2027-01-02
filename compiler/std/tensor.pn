@@ -1,0 +1,455 @@
+import std.linear
+import std.math
+import std.stats
+import std.sys
+
+const MODULUS: i64 = 2147483647
+const MULTIPLIER: i64 = 48271
+
+fn rectangular(a: [[f64]]) -> bool {
+  if a.is_empty() { return true }
+  let columns = a[0].len()
+  for row in a {
+    if row.len() != columns { return false }
+  }
+  return true
+}
+
+pub fn create(rows: [[f64]]) -> [[f64]]? {
+  if not rectangular(rows) { return .None }
+  return rows.clone()
+}
+
+pub fn zeros(rows: i64, cols: i64) -> [[f64]]? {
+  if rows < 0 or cols < 0 { return .None }
+  var out: [[f64]] = []
+  for _r in 0..rows {
+    var line: [f64] = []
+    for _c in 0..cols { line.push(0.0) }
+    out.push(take line)
+  }
+  return out
+}
+
+pub fn random(rows: i64, cols: i64, seed: i64) -> [[f64]]? {
+  if rows < 0 or cols < 0 { return .None }
+  var state = seed % MODULUS
+  if state < 0 { state += MODULUS }
+  if state == 0 { state = 1 }
+  var out: [[f64]] = []
+  for _r in 0..rows {
+    var line: [f64] = []
+    for _c in 0..cols {
+      state = (state * MULTIPLIER) % MODULUS
+      line.push(state.to_f64() / MODULUS.to_f64())
+    }
+    out.push(take line)
+  }
+  return out
+}
+
+pub fn matmul(a: [[f64]], b: [[f64]]) -> [[f64]]? {
+  return linear.multiply(a, b)
+}
+
+pub fn transpose(a: [[f64]]) -> [[f64]]? {
+  return linear.transpose(a)
+}
+
+fn combine(a: [[f64]], b: [[f64]], mode: i64) -> [[f64]]? {
+  if not rectangular(a) or not rectangular(b) { return .None }
+  if a.len() != b.len() { return .None }
+  if a.is_empty() {
+    var empty: [[f64]] = []
+    return empty
+  }
+  if a[0].len() != b[0].len() { return .None }
+  var out: [[f64]] = []
+  for i in 0..a.len() {
+    var line: [f64] = []
+    for j in 0..a[i].len() {
+      let x = a[i][j]
+      let y = b[i][j]
+      let v = if mode == 0 { x + y } else { if mode == 1 { x - y } else { x * y } }
+      line.push(v)
+    }
+    out.push(take line)
+  }
+  return out
+}
+
+pub fn add(a: [[f64]], b: [[f64]]) -> [[f64]]? {
+  return combine(a, b, 0)
+}
+
+pub fn subtract(a: [[f64]], b: [[f64]]) -> [[f64]]? {
+  return combine(a, b, 1)
+}
+
+pub fn multiply(a: [[f64]], b: [[f64]]) -> [[f64]]? {
+  return combine(a, b, 2)
+}
+
+pub fn scale(a: [[f64]], k: f64) -> [[f64]]? {
+  if not rectangular(a) { return .None }
+  var out: [[f64]] = []
+  for i in 0..a.len() {
+    var line: [f64] = []
+    for j in 0..a[i].len() { line.push(a[i][j] * k) }
+    out.push(take line)
+  }
+  return out
+}
+
+pub fn sum(a: [[f64]]) -> f64? {
+  if not rectangular(a) { return .None }
+  var parts: [f64] = []
+  for row in a { parts.push(stats.sum(row)) }
+  return stats.sum(parts)
+}
+
+fn sig(x: f64) -> f64 {
+  if x >= 0.0 { return 1.0 / (1.0 + math.exp(0.0 - x)) }
+  let e = math.exp(x)
+  return e / (1.0 + e)
+}
+
+fn apply(a: [[f64]], kind: i64) -> [[f64]]? {
+  if not rectangular(a) { return .None }
+  var out: [[f64]] = []
+  for i in 0..a.len() {
+    var line: [f64] = []
+    for j in 0..a[i].len() {
+      let x = a[i][j]
+      let v = if kind == 0 { math.max(0.0, x) } else { if kind == 1 { sig(x) } else { math.tanh(x) } }
+      line.push(v)
+    }
+    out.push(take line)
+  }
+  return out
+}
+
+pub fn relu(a: [[f64]]) -> [[f64]]? {
+  return apply(a, 0)
+}
+
+pub fn sigmoid(a: [[f64]]) -> [[f64]]? {
+  return apply(a, 1)
+}
+
+pub fn tanh(a: [[f64]]) -> [[f64]]? {
+  return apply(a, 2)
+}
+
+pub fn softmax(a: [[f64]]) -> [[f64]]? {
+  if not rectangular(a) { return .None }
+  if a.is_empty() {
+    var empty: [[f64]] = []
+    return empty
+  }
+  if a[0].is_empty() { return .None }
+  var out: [[f64]] = []
+  for i in 0..a.len() {
+    var peak = a[i][0]
+    for j in 0..a[i].len() { peak = math.max(peak, a[i][j]) }
+    var total = 0.0
+    var exps: [f64] = []
+    for j in 0..a[i].len() {
+      let e = math.exp(a[i][j] - peak)
+      total += e
+      exps.push(e)
+    }
+    var line: [f64] = []
+    for e in exps { line.push(e / total) }
+    out.push(take line)
+  }
+  return out
+}
+
+const MATMUL_TILE: i64 = 16
+
+fn matmul_valid(a: [[f64]], b: [[f64]]) -> bool {
+  if not rectangular(a) or not rectangular(b) { return false }
+  if a.is_empty() or b.is_empty() { return false }
+  if a[0].is_empty() or b[0].is_empty() { return false }
+  return a[0].len() == b.len()
+}
+
+fn matmul_range(a: [[f64]], b: [[f64]], row_start: i64, row_end: i64) -> [[f64]] {
+  let m_rows = row_end - row_start
+  let k = a[0].len()
+  let n = b[0].len()
+  var out: [[f64]] = []
+  for _r in 0..m_rows {
+    var line: [f64] = []
+    for _c in 0..n { line.push(0.0) }
+    out.push(take line)
+  }
+  var ii = row_start
+  while ii < row_end {
+    let i_end = if ii + MATMUL_TILE < row_end { ii + MATMUL_TILE } else { row_end }
+    var kk = 0
+    while kk < k {
+      let k_end = if kk + MATMUL_TILE < k { kk + MATMUL_TILE } else { k }
+      var jj = 0
+      while jj < n {
+        let j_end = if jj + MATMUL_TILE < n { jj + MATMUL_TILE } else { n }
+        for i in ii..i_end {
+          let out_i = i - row_start
+          for p in kk..k_end {
+            let aik = a[i][p]
+            for j in jj..j_end {
+              out[out_i][j] += aik * b[p][j]
+            }
+          }
+        }
+        jj += MATMUL_TILE
+      }
+      kk += MATMUL_TILE
+    }
+    ii += MATMUL_TILE
+  }
+  return out
+}
+
+pub fn matmul_tiled(a: [[f64]], b: [[f64]]) -> [[f64]]? {
+  if not matmul_valid(a, b) { return .None }
+  return matmul_range(a, b, 0, a.len())
+}
+
+pub fn matmul_parallel(a: [[f64]], b: [[f64]]) -> [[f64]]? {
+  if not matmul_valid(a, b) { return .None }
+  let m = a.len()
+  if m < 4 { return matmul_range(a, b, 0, m) }
+  let q1 = m / 4
+  let q2 = m / 2
+  let q3 = (m * 3) / 4
+  var out: [[f64]] = []
+  scope {
+    let t0 = spawn matmul_range(a, b, 0, q1)
+    let t1 = spawn matmul_range(a, b, q1, q2)
+    let t2 = spawn matmul_range(a, b, q2, q3)
+    let t3 = spawn matmul_range(a, b, q3, m)
+    for row in t0.wait() { out.push(row.clone()) }
+    for row in t1.wait() { out.push(row.clone()) }
+    for row in t2.wait() { out.push(row.clone()) }
+    for row in t3.wait() { out.push(row.clone()) }
+  }
+  return out
+}
+
+pub fn gpu_backend() -> str {
+  if sys.metal_available() {
+    return "Metal (${sys.metal_device_name()})"
+  }
+  return "CPU fallback"
+}
+
+pub fn matmul_gpu(a: [[f64]], b: [[f64]]) -> [[f64]]? {
+  if not matmul_valid(a, b) { return .None }
+  let m = a.len()
+  let k = a[0].len()
+  let n = b[0].len()
+  if sys.metal_available() {
+    var fa: [f64] = []
+    for i in 0..m {
+      for j in 0..k { fa.push(a[i][j]) }
+    }
+    var fb: [f64] = []
+    for i in 0..k {
+      for j in 0..n { fb.push(b[i][j]) }
+    }
+    let flat = sys.metal_matmul(fa, fb, m, k, n)
+    if flat.len() == m * n {
+      var out: [[f64]] = []
+      for i in 0..m {
+        var row: [f64] = []
+        let base = i * n
+        for j in 0..n { row.push(flat[base + j]) }
+        out.push(take row)
+      }
+      return out
+    }
+  }
+  return matmul_parallel(a, b)
+}
+
+pub fn shape(a: [[f64]]) -> [i64] {
+  if a.is_empty() { return [0, 0] }
+  return [a.len(), a[0].len()]
+}
+
+pub fn flatten(a: [[f64]]) -> [f64] {
+  var out: [f64] = []
+  for row in a {
+    for v in row { out.push(v) }
+  }
+  return out
+}
+
+pub fn fill(rows: i64, cols: i64, value: f64) -> [[f64]]? {
+  if rows < 0 or cols < 0 { return .None }
+  var out: [[f64]] = []
+  for _r in 0..rows {
+    var line: [f64] = []
+    for _c in 0..cols { line.push(value) }
+    out.push(take line)
+  }
+  return out
+}
+
+pub fn eye(n: i64) -> [[f64]]? {
+  if n < 0 { return .None }
+  var out: [[f64]] = []
+  for i in 0..n {
+    var row: [f64] = []
+    for j in 0..n {
+      if i == j { row.push(1.0) } else { row.push(0.0) }
+    }
+    out.push(take row)
+  }
+  return out
+}
+
+pub fn diag(values: [f64]) -> [[f64]] {
+  let n = values.len()
+  var out: [[f64]] = []
+  for i in 0..n {
+    var row: [f64] = []
+    for j in 0..n {
+      if i == j { row.push(values[i]) } else { row.push(0.0) }
+    }
+    out.push(take row)
+  }
+  return out
+}
+
+pub fn row_sums(a: [[f64]]) -> [f64]? {
+  if not rectangular(a) { return .None }
+  var out: [f64] = []
+  for row in a { out.push(stats.sum(row)) }
+  return out
+}
+
+pub fn col_sums(a: [[f64]]) -> [f64]? {
+  if not rectangular(a) { return .None }
+  if a.is_empty() { return [] }
+  let cols = a[0].len()
+  var out: [f64] = []
+  for c in 0..cols {
+    var total = 0.0
+    for row in a { total += row[c] }
+    out.push(total)
+  }
+  return out
+}
+
+pub fn mean(a: [[f64]]) -> f64? {
+  if not rectangular(a) { return .None }
+  var count = 0
+  var total = 0.0
+  for row in a {
+    for v in row {
+      total += v
+      count += 1
+    }
+  }
+  if count == 0 { return .None }
+  return total / count.to_f64()
+}
+
+pub fn max_val(a: [[f64]]) -> f64? {
+  if not rectangular(a) { return .None }
+  if a.is_empty() or a[0].is_empty() { return .None }
+  var best = a[0][0]
+  for row in a {
+    for v in row { if v > best { best = v } }
+  }
+  return best
+}
+
+pub fn min_val(a: [[f64]]) -> f64? {
+  if not rectangular(a) { return .None }
+  if a.is_empty() or a[0].is_empty() { return .None }
+  var best = a[0][0]
+  for row in a {
+    for v in row { if v < best { best = v } }
+  }
+  return best
+}
+
+pub fn clip(a: [[f64]], lo: f64, hi: f64) -> [[f64]]? {
+  if not rectangular(a) { return .None }
+  var out: [[f64]] = []
+  for row in a {
+    var line: [f64] = []
+    for v in row {
+      var x = v
+      if x < lo { x = lo }
+      if x > hi { x = hi }
+      line.push(x)
+    }
+    out.push(take line)
+  }
+  return out
+}
+
+pub fn abs_mat(a: [[f64]]) -> [[f64]]? {
+  if not rectangular(a) { return .None }
+  var out: [[f64]] = []
+  for row in a {
+    var line: [f64] = []
+    for v in row {
+      if v < 0.0 { line.push(0.0 - v) } else { line.push(v) }
+    }
+    out.push(take line)
+  }
+  return out
+}
+
+pub fn concat_rows(a: [[f64]], b: [[f64]]) -> [[f64]]? {
+  if not rectangular(a) or not rectangular(b) { return .None }
+  if a.is_empty() { return b.clone() }
+  if b.is_empty() { return a.clone() }
+  if a[0].len() != b[0].len() { return .None }
+  var out: [[f64]] = []
+  for row in a { out.push(row.clone()) }
+  for row in b { out.push(row.clone()) }
+  return out
+}
+
+pub fn concat_cols(a: [[f64]], b: [[f64]]) -> [[f64]]? {
+  if not rectangular(a) or not rectangular(b) { return .None }
+  if a.len() != b.len() { return .None }
+  var out: [[f64]] = []
+  for i in 0..a.len() {
+    var row: [f64] = []
+    for v in a[i] { row.push(v) }
+    for v in b[i] { row.push(v) }
+    out.push(take row)
+  }
+  return out
+}
+
+pub fn slice(a: [[f64]], r0: i64, r1: i64, c0: i64, c1: i64) -> [[f64]]? {
+  if not rectangular(a) { return .None }
+  let rows = a.len()
+  let cols = if rows > 0 { a[0].len() } else { 0 }
+  var rs = r0
+  var re = r1
+  var cs = c0
+  var ce = c1
+  if rs < 0 { rs = 0 }
+  if re > rows { re = rows }
+  if cs < 0 { cs = 0 }
+  if ce > cols { ce = cols }
+  if rs > re { rs = re }
+  if cs > ce { cs = ce }
+  var out: [[f64]] = []
+  for i in rs..re {
+    var row: [f64] = []
+    for j in cs..ce { row.push(a[i][j]) }
+    out.push(take row)
+  }
+  return out
+}

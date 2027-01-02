@@ -1,0 +1,313 @@
+import std.image
+
+pub struct ChartConfig {
+  pub title: str
+  pub width: i64
+  pub height: i64
+}
+
+pub fn default_config(title: str) -> ChartConfig {
+  return ChartConfig { title: title, width: 640, height: 400 }
+}
+
+fn f64_of(n: i64) -> f64 {
+  return f64.from(n) ?? 0.0
+}
+
+fn i64_of(x: f64) -> i64 {
+  if x != x { return 0 }
+  var neg = false
+  var v = x
+  if v < 0.0 {
+    neg = true
+    v = -v
+  }
+  var lo: i64 = 0
+  var hi: i64 = 1000000
+  while lo < hi {
+    let mid = (lo + hi + 1) / 2
+    if f64_of(mid) <= v + 0.5 {
+      lo = mid
+    } else {
+      hi = mid - 1
+    }
+  }
+  if neg { return -lo }
+  return lo
+}
+
+fn pi_val() -> f64 {
+  return 3.141592653589793
+}
+
+fn sin_approx(x: f64) -> f64 {
+  let two_pi = 6.283185307179586
+  var a = x
+  while a > pi_val() { a = a - two_pi }
+  while a < -pi_val() { a = a + two_pi }
+  let a2 = a * a
+  let t1 = a
+  let t2 = -t1 * a2 / 6.0
+  let t3 = -t2 * a2 / 20.0
+  let t4 = -t3 * a2 / 42.0
+  let t5 = -t4 * a2 / 72.0
+  let t6 = -t5 * a2 / 110.0
+  return t1 + t2 + t3 + t4 + t5 + t6
+}
+
+fn cos_approx(x: f64) -> f64 {
+  return sin_approx(x + 1.5707963267948966)
+}
+
+fn atan_approx(z: f64) -> f64 {
+  if z > 1.0 { return 1.5707963267948966 - atan_approx(1.0 / z) }
+  if z < -1.0 { return -1.5707963267948966 - atan_approx(1.0 / z) }
+  let z2 = z * z
+  return z / (1.0 + 0.28 * z2)
+}
+
+fn atan2_approx(y: f64, x: f64) -> f64 {
+  if x > 0.0 { return atan_approx(y / x) }
+  if x < 0.0 and y >= 0.0 { return atan_approx(y / x) + pi_val() }
+  if x < 0.0 and y < 0.0 { return atan_approx(y / x) - pi_val() }
+  if y > 0.0 { return 1.5707963267948966 }
+  if y < 0.0 { return -1.5707963267948966 }
+  return 0.0
+}
+
+fn palette_hex(i: i64) -> str {
+  let cols = ["#2563EB", "#16A34A", "#DC2626", "#D97706", "#7C3AED", "#0891B2", "#DB2777", "#4F46E5"]
+  return cols[i % cols.len()]
+}
+
+fn palette_rgb(i: i64) -> [u8] {
+  let k = i % 6
+  if k == 0 { return [37, 99, 235] }
+  if k == 1 { return [22, 163, 74] }
+  if k == 2 { return [220, 38, 38] }
+  if k == 3 { return [217, 119, 6] }
+  if k == 4 { return [124, 58, 237] }
+  return [8, 145, 178]
+}
+
+fn max_val(vals: [f64]) -> f64 {
+  var m = 1.0
+  for v in vals {
+    if v > m { m = v }
+  }
+  return m
+}
+
+pub fn bar_svg(labels: [str], values: [f64], cfg: ChartConfig) -> str {
+  var doc = image.svg_new(cfg.width, cfg.height)
+  image.svg_rect(mut doc, 0, 0, cfg.width, cfg.height, "#FFFFFF", "#E5E7EB")
+  image.svg_text(mut doc, 24, 32, cfg.title, "#111827", 18)
+  let left = 60
+  let right = cfg.width - 30
+  let top = 56
+  let bottom = cfg.height - 50
+  let pw = right - left
+  let ph = bottom - top
+  image.svg_line(mut doc, left, top, left, bottom, "#374151", 2)
+  image.svg_line(mut doc, left, bottom, right, bottom, "#374151", 2)
+  let n = values.len()
+  if n == 0 { return image.svg_render(doc) }
+  let mv = max_val(values)
+  let slot = pw / n
+  var bw = (slot * 65) / 100
+  if bw < 8 { bw = 8 }
+  var i = 0
+  while i < n {
+    let v = if values[i] < 0.0 { 0.0 } else { values[i] }
+    let bh = i64_of((v / mv) * f64_of(ph))
+    let bx = left + i * slot + (slot - bw) / 2
+    let by = bottom - bh
+    image.svg_rect(mut doc, bx, by, bw, bh, palette_hex(i), "#1F2937")
+    if i < labels.len() {
+      image.svg_text(mut doc, bx, bottom + 20, labels[i], "#374151", 12)
+    }
+    i += 1
+  }
+  return image.svg_render(doc)
+}
+
+pub fn line_svg(labels: [str], values: [f64], cfg: ChartConfig) -> str {
+  var doc = image.svg_new(cfg.width, cfg.height)
+  image.svg_rect(mut doc, 0, 0, cfg.width, cfg.height, "#FFFFFF", "#E5E7EB")
+  image.svg_text(mut doc, 24, 32, cfg.title, "#111827", 18)
+  let left = 60
+  let right = cfg.width - 30
+  let top = 56
+  let bottom = cfg.height - 50
+  let pw = right - left
+  let ph = bottom - top
+  image.svg_line(mut doc, left, top, left, bottom, "#374151", 2)
+  image.svg_line(mut doc, left, bottom, right, bottom, "#374151", 2)
+  let n = values.len()
+  if n == 0 { return image.svg_render(doc) }
+  let mv = max_val(values)
+  var prev_x = 0
+  var prev_y = 0
+  var i = 0
+  while i < n {
+    let x = if n == 1 { left + pw / 2 } else { left + (i * pw) / (n - 1) }
+    let v = if values[i] < 0.0 { 0.0 } else { values[i] }
+    let y = bottom - (i64_of((v / mv) * f64_of(ph)))
+    if i > 0 {
+      image.svg_line(mut doc, prev_x, prev_y, x, y, "#2563EB", 3)
+    }
+    image.svg_circle(mut doc, x, y, 4, "#1D4ED8", "#FFFFFF")
+    if i < labels.len() {
+      image.svg_text(mut doc, x - 12, bottom + 20, labels[i], "#374151", 12)
+    }
+    prev_x = x
+    prev_y = y
+    i += 1
+  }
+  return image.svg_render(doc)
+}
+
+pub fn pie_svg(labels: [str], values: [f64], cfg: ChartConfig) -> str {
+  var doc = image.svg_new(cfg.width, cfg.height)
+  image.svg_rect(mut doc, 0, 0, cfg.width, cfg.height, "#FFFFFF", "#E5E7EB")
+  image.svg_text(mut doc, 24, 32, cfg.title, "#111827", 18)
+  var total = 0.0
+  for v in values {
+    if v > 0.0 { total = total + v }
+  }
+  if total <= 0.0 { return image.svg_render(doc) }
+  let cx = cfg.width / 3 + 20
+  let cy = cfg.height / 2 + 16
+  let r = if cfg.height < cfg.width { cfg.height / 3 } else { cfg.width / 4 }
+  var ang = -1.5707963267948966
+  var i = 0
+  while i < values.len() {
+    let v = if values[i] < 0.0 { 0.0 } else { values[i] }
+    let sweep = (v / total) * 6.283185307179586
+    let x1 = cx + i64_of(f64_of(r) * cos_approx(ang))
+    let y1 = cy + i64_of(f64_of(r) * sin_approx(ang))
+    let end_ang = ang + sweep
+    let x2 = cx + i64_of(f64_of(r) * cos_approx(end_ang))
+    let y2 = cy + i64_of(f64_of(r) * sin_approx(end_ang))
+    let large = if sweep > pi_val() { 1 } else { 0 }
+    let d = "M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 ${large} 1 ${x2} ${y2} Z"
+    image.svg_path(mut doc, d, palette_hex(i), "#FFFFFF")
+    let lx = (cfg.width * 2) / 3
+    let ly = 80 + i * 26
+    image.svg_rect(mut doc, lx, ly - 12, 14, 14, palette_hex(i), "#111827")
+    if i < labels.len() {
+      image.svg_text(mut doc, lx + 22, ly, labels[i], "#111827", 13)
+    }
+    ang = end_ang
+    i += 1
+  }
+  return image.svg_render(doc)
+}
+
+pub fn bar_png(labels: [str], values: [f64], cfg: ChartConfig) -> [u8] {
+  let _unused = labels.len()
+  var img = image.filled(cfg.width, cfg.height, 255, 255, 255, 255)
+  let left = 50
+  let right = cfg.width - 30
+  let top = 40
+  let bottom = cfg.height - 40
+  let pw = right - left
+  let ph = bottom - top
+  image.draw_line(mut img, left, top, left, bottom, 55, 65, 81, 255)
+  image.draw_line(mut img, left, bottom, right, bottom, 55, 65, 81, 255)
+  let n = values.len()
+  if n > 0 {
+    let mv = max_val(values)
+    let slot = pw / n
+    var bw = (slot * 65) / 100
+    if bw < 6 { bw = 6 }
+    var i = 0
+    while i < n {
+      let v = if values[i] < 0.0 { 0.0 } else { values[i] }
+      let bh = i64_of((v / mv) * f64_of(ph))
+      let bx = left + i * slot + (slot - bw) / 2
+      let by = bottom - bh
+      let col = palette_rgb(i)
+      image.fill_rect(mut img, bx, by, bw, bh, col[0], col[1], col[2], 255)
+      i += 1
+    }
+  }
+  return image.png_encode(img)
+}
+
+pub fn line_png(labels: [str], values: [f64], cfg: ChartConfig) -> [u8] {
+  let _unused = labels.len()
+  var img = image.filled(cfg.width, cfg.height, 255, 255, 255, 255)
+  let left = 50
+  let right = cfg.width - 30
+  let top = 40
+  let bottom = cfg.height - 40
+  let pw = right - left
+  let ph = bottom - top
+  image.draw_line(mut img, left, top, left, bottom, 55, 65, 81, 255)
+  image.draw_line(mut img, left, bottom, right, bottom, 55, 65, 81, 255)
+  let n = values.len()
+  if n > 0 {
+    let mv = max_val(values)
+    var prev_x = 0
+    var prev_y = 0
+    var i = 0
+    while i < n {
+      let x = if n == 1 { left + pw / 2 } else { left + (i * pw) / (n - 1) }
+      let v = if values[i] < 0.0 { 0.0 } else { values[i] }
+      let y = bottom - (i64_of((v / mv) * f64_of(ph)))
+      if i > 0 {
+        image.draw_line(mut img, prev_x, prev_y, x, y, 37, 99, 235, 255)
+        image.draw_line(mut img, prev_x, prev_y + 1, x, y + 1, 37, 99, 235, 255)
+      }
+      image.fill_circle(mut img, x, y, 4, 29, 78, 216, 255)
+      prev_x = x
+      prev_y = y
+      i += 1
+    }
+  }
+  return image.png_encode(img)
+}
+
+pub fn pie_png(labels: [str], values: [f64], cfg: ChartConfig) -> [u8] {
+  let _unused = labels.len()
+  var img = image.filled(cfg.width, cfg.height, 255, 255, 255, 255)
+  var total = 0.0
+  for v in values {
+    if v > 0.0 { total = total + v }
+  }
+  if total <= 0.0 { return image.png_encode(img) }
+  let cx = cfg.width / 2
+  let cy = cfg.height / 2
+  let r = if cfg.height < cfg.width { cfg.height / 3 } else { cfg.width / 3 }
+  let r2 = r * r
+  let two_pi = 6.283185307179586
+  var dy = -r
+  while dy <= r {
+    var dx = -r
+    while dx <= r {
+      if dx * dx + dy * dy <= r2 {
+        var ang = atan2_approx(f64_of(dy), f64_of(dx))
+        if ang < 0.0 { ang = ang + two_pi }
+        let frac = ang / two_pi
+        var acc = 0.0
+        var idx = 0
+        var i = 0
+        while i < values.len() {
+          let v = if values[i] < 0.0 { 0.0 } else { values[i] }
+          acc = acc + (v / total)
+          if frac <= acc {
+            idx = i
+            break
+          }
+          i += 1
+        }
+        let col = palette_rgb(idx)
+        image.set_pixel(mut img, cx + dx, cy + dy, col[0], col[1], col[2], 255)
+      }
+      dx += 1
+    }
+    dy += 1
+  }
+  return image.png_encode(img)
+}

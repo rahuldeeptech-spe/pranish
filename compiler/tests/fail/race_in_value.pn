@@ -1,0 +1,12 @@
+fn work() {
+  print(1)
+}
+
+fn main() {
+  scope {
+    let f = fn() {
+      spawn work()
+    }
+    f()
+  }
+}

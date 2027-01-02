@@ -1,0 +1,63 @@
+import std.net
+
+fn talk() fails IoError {
+  let server = net.listen("127.0.0.1", 0)?
+  let client = net.connect("127.0.0.1", server.port)?
+  let peer = server.accept()?
+
+  client.send_line("namaste")?
+  print(peer.receive_line()? ?? "-")
+
+  peer.send("हाँ\r\nbye\n")?
+  print(client.receive_line()? ?? "-", client.receive_line()? ?? "-")
+
+  peer.send("\nlast part")?
+  peer.close()
+  print(client.receive_line()? ?? "closed")
+  print(client.receive_line()? ?? "closed")
+  print(client.receive_line()? ?? "closed")
+
+  print(net.is_open("127.0.0.1", server.port, 500))
+  print(net.open_ports("127.0.0.1", server.port, server.port, 500).len())
+  client.close()
+  server.close()
+  print(net.is_open("127.0.0.1", server.port, 500))
+
+  client.send("late") catch _gone {
+    print("cannot send on a closed connection")
+  }
+  client.close()
+}
+
+fn whole() fails IoError {
+  let server = net.listen_free("127.0.0.1", 0)?
+  let client = net.connect("localhost", server.port)?
+  let peer = server.accept()?
+  peer.send("x".repeat(100000))?
+  peer.close()
+  print(client.receive_all()?.len())
+  client.close()
+  server.close()
+}
+
+fn packets() fails IoError {
+  let a = net.udp("127.0.0.1", 0)?
+  let b = net.udp("127.0.0.1", 0)?
+  a.send("127.0.0.1", b.port, "ping")?
+  let got = b.receive(2000)? ?? net.Packet { text: "-", host: "-", port: 0 }
+  print(got.text, got.host, got.port == a.port)
+  b.send(got.host, got.port, "pong")?
+  let back = a.receive(2000)? ?? net.Packet { text: "-", host: "-", port: 0 }
+  print(back.text)
+  let quiet = a.receive(50)? ?? net.Packet { text: "nothing came", host: "-", port: 0 }
+  print(quiet.text)
+  a.close()
+  b.close()
+  print(net.resolve("localhost")?.len() > 0)
+}
+
+fn main() fails IoError {
+  talk()?
+  whole()?
+  packets()?
+}

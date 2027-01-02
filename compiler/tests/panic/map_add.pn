@@ -1,0 +1,4 @@
+fn main() {
+  var m: Map<str, i64> = Map.new()
+  m["b"] += 1
+}

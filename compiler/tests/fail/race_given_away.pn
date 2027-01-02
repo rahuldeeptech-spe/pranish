@@ -1,0 +1,11 @@
+fn total(take xs: [i64]) -> i64 {
+  return xs.len()
+}
+
+fn main() {
+  let xs = [1, 2]
+  scope {
+    let n = spawn total(take xs)
+    print(n.wait(), xs)
+  }
+}

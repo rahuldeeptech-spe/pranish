@@ -1,0 +1,108 @@
+import std.pg
+import std.mysql
+
+fn check_pg_zero(mut pool: pg.PgPool) {
+  let c = pool.acquire() catch e {
+    match e {
+      .Protocol(_) => print("pg_exhausted:ok")
+      _ => print("pg_exhausted:other")
+    }
+    pool.close_all()
+    print("pg_zero_stats:${pool.size()}:${pool.idle_count()}:${pool.active_count()}")
+    return
+  }
+  pool.release(c)
+}
+
+fn check_pg_unreach(mut pool: pg.PgPool) {
+  let c = pool.acquire() catch e {
+    match e {
+      .Io(_) => print("pg_io_fail:ok")
+      _ => print("pg_io_fail:other")
+    }
+    pool.close_all()
+    print("pg_after_fail:${pool.size()}:${pool.idle_count()}:${pool.active_count()}")
+    return
+  }
+  pool.release(c)
+}
+
+fn check_my_zero(mut pool: mysql.MysqlPool) {
+  let c = pool.acquire() catch e {
+    match e {
+      .Protocol(_) => print("my_exhausted:ok")
+      _ => print("my_exhausted:other")
+    }
+    pool.close_all()
+    print("my_zero_stats:${pool.size()}:${pool.idle_count()}:${pool.active_count()}")
+    return
+  }
+  pool.release(c)
+}
+
+fn check_my_unreach(mut pool: mysql.MysqlPool) {
+  let c = pool.acquire() catch e {
+    match e {
+      .Io(_) => print("my_io_fail:ok")
+      _ => print("my_io_fail:other")
+    }
+    pool.close_all()
+    print("my_after_fail:${pool.size()}:${pool.idle_count()}:${pool.active_count()}")
+    return
+  }
+  pool.release(c)
+}
+
+fn main() {
+  var p1 = pg.PgPool.new("127.0.0.1", 5432, "app", "secret", "maindb", 4)
+  print("pg_new:${p1.host}:${p1.port}:${p1.user}:${p1.database}:${p1.max_size}:${p1.size()}:${p1.idle_count()}:${p1.active_count()}")
+
+  let pcfg = pg.PgConfig {
+    host: "db.local"
+    port: 5433
+    user: "ro"
+    password: "pw"
+    database: "analytics"
+  }
+  var p2 = pg.PgPool.with_config(pcfg, 2)
+  print("pg_cfg:${p2.host}:${p2.port}:${p2.max_size}:${p2.size()}:${p2.idle_count()}:${p2.active_count()}")
+
+  var p_zero = pg.PgPool.new("127.0.0.1", 5432, "u", "p", "d", 0)
+  check_pg_zero(mut p_zero)
+
+  let p_neg = pg.PgPool.new("127.0.0.1", 5432, "u", "p", "d", -5)
+  print("pg_neg_max:${p_neg.max_size}")
+
+  var p_unreach = pg.PgPool.new("127.0.0.1", 1, "u", "p", "d", 3)
+  check_pg_unreach(mut p_unreach)
+
+  p1.close_all()
+  p2.close_all()
+  print("pg_closed:${p1.size()}:${p2.size()}")
+
+  var m1 = mysql.MysqlPool.new("127.0.0.1", 3306, "root", "pass", "shop", 5)
+  print("my_new:${m1.host}:${m1.port}:${m1.user}:${m1.database}:${m1.max_size}:${m1.size()}:${m1.idle_count()}:${m1.active_count()}")
+
+  let mcfg = mysql.MysqlConfig {
+    host: "mysql.local"
+    port: 3307
+    user: "reader"
+    password: "pw"
+    database: "logs"
+  }
+  var m2 = mysql.MysqlPool.with_config(mcfg, 3)
+  print("my_cfg:${m2.host}:${m2.port}:${m2.max_size}:${m2.size()}:${m2.idle_count()}:${m2.active_count()}")
+
+  var m_zero = mysql.MysqlPool.new("127.0.0.1", 3306, "u", "p", "d", 0)
+  check_my_zero(mut m_zero)
+
+  let m_neg = mysql.MysqlPool.new("127.0.0.1", 3306, "u", "p", "d", -2)
+  print("my_neg_max:${m_neg.max_size}")
+
+  var m_unreach = mysql.MysqlPool.new("127.0.0.1", 1, "u", "p", "d", 2)
+  check_my_unreach(mut m_unreach)
+
+  m1.close_all()
+  m2.close_all()
+  print("my_closed:${m1.size()}:${m2.size()}")
+}

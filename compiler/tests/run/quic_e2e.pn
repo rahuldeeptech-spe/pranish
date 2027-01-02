@@ -1,0 +1,169 @@
+import std.tls
+import std.quic
+
+fn check(cond: bool, msg: str) {
+  if not cond {
+    print("FAIL: ${msg}")
+  }
+}
+
+fn state_name(s: i64) -> str {
+  if s == 0 { return "Idle" }
+  if s == 1 { return "Connecting" }
+  if s == 2 { return "Connected" }
+  if s == 3 { return "Closing" }
+  return "Closed"
+}
+
+fn next_state(s: i64, ev: str) -> i64 {
+  if s == 0 and ev == "connect" { return 1 }
+  if s == 1 and ev == "handshake_done" { return 2 }
+  if s == 2 and ev == "close" { return 3 }
+  if s == 3 and ev == "drained" { return 4 }
+  return s
+}
+
+fn varint_truncated_rejected() -> bool {
+  let buf = [0x40 as u8]
+  let _v = quic.varint_decode(buf, 0) catch _e {
+    return true
+  }
+  return false
+}
+
+fn test_varint_edges() {
+  let vals: [u64] = [0, 1, 63, 64, 16383, 16384, 1073741823, 1073741824, 4611686018427387903]
+  for v in vals {
+    let enc = quic.varint_encode(v)
+    let dec = quic.varint_decode(enc, 0) catch _e { return }
+    check(dec.0 == v and dec.1 == enc.len(), "varint boundary ${v}")
+  }
+  let enc0 = quic.varint_encode(0)
+  check(enc0.len() == 1 and enc0[0] == 0, "varint zero encoding")
+  check(varint_truncated_rejected(), "truncated varint rejected")
+  let offbuf = tls.hex_decode("0025") catch _e { return }
+  let d0 = quic.varint_decode(offbuf, 1) catch _e { return }
+  check(d0.0 == 37 and d0.1 == 2, "varint decode at offset")
+  print("varint_edges: ok")
+}
+
+fn test_packets() {
+  let dcid: [u8] = [0x83, 0x94, 0xc8, 0xf0, 0x3e, 0x51, 0x57, 0x08]
+  let scid: [u8] = [0x01, 0x02]
+  let pt: [u8] = [0x11, 0x22, 0x33, 0x44]
+  let sec = quic.derive_initial_secrets(dcid) catch _e { return }
+
+  let init_pkt = quic.protect_long_packet(sec.client, quic.LongHeader {
+    packet_type: .Initial,
+    version: quic.QUIC_VERSION_1,
+    dcid: dcid.clone(),
+    scid: scid.clone(),
+    token: [],
+    packet_number: 5,
+    pn_len: 2,
+    payload: pt.clone()
+  }) catch _e { return }
+  let init_un = quic.unprotect_long_packet(sec.client, init_pkt) catch _e { return }
+  check(init_un.packet_number == 5, "initial pn")
+  check(tls.ct_equal(init_un.payload, pt), "initial payload")
+
+  let hs_pkt = quic.protect_long_packet(sec.client, quic.LongHeader {
+    packet_type: .Handshake,
+    version: quic.QUIC_VERSION_1,
+    dcid: dcid.clone(),
+    scid: scid.clone(),
+    token: [],
+    packet_number: 9,
+    pn_len: 1,
+    payload: pt.clone()
+  }) catch _e { return }
+  let hs_un = quic.unprotect_long_packet(sec.client, hs_pkt) catch _e { return }
+  check(hs_un.packet_number == 9, "handshake pn")
+  check(tls.ct_equal(hs_un.payload, pt), "handshake payload")
+
+  let short_pkt = quic.protect_short_packet(sec.server, quic.ShortHeader {
+    spin: true,
+    key_phase: false,
+    dcid: scid.clone(),
+    packet_number: 0x0102,
+    pn_len: 2,
+    payload: pt.clone()
+  }) catch _e { return }
+  let short_un = quic.unprotect_short_packet(sec.server, short_pkt, scid.len()) catch _e { return }
+  check(short_un.spin, "1-rtt spin")
+  check(short_un.packet_number == 0x0102, "1-rtt pn")
+  check(tls.ct_equal(short_un.payload, pt), "1-rtt payload")
+  print("packets: ok")
+}
+
+fn test_streams() {
+  let frames: [quic.QuicFrame] = [
+    .Stream(0, 0, false, [0x61]),
+    .Stream(4, 0, false, [0x62]),
+    .Stream(0, 1, true, [0x63]),
+    .Stream(8, 0, true, [0x64, 0x65])
+  ]
+  let wire = quic.encode_frames(frames)
+  let dec = quic.decode_frames(wire) catch _e { return }
+  check(dec.len() == 4, "stream frame count")
+  match dec[0] {
+    .Stream(id, _off, fin, data) => {
+      check(id == 0 and _off == 0 and not fin and data.len() == 1, "stream 0 chunk")
+    }
+    _ => { check(false, "expected stream") }
+  }
+  match dec[2] {
+    .Stream(id, off, fin, _data) => {
+      check(id == 0 and off == 1 and fin, "stream 0 fin")
+    }
+    _ => { check(false, "expected stream") }
+  }
+  match dec[3] {
+    .Stream(id, _off, fin, data) => {
+      check(id == 8 and data.len() == 2 and fin, "stream 8 data")
+    }
+    _ => { check(false, "expected stream") }
+  }
+  print("streams: ok")
+}
+
+fn test_ack() {
+  let f = quic.QuicFrame.Ack(100, 25, 4)
+  let wire = quic.encode_frame(f)
+  let (dec, pos) = quic.decode_frame(wire, 0) catch _e { return }
+  match dec {
+    .Ack(largest, delay, first_range) => {
+      check(largest == 100 and delay == 25 and first_range == 4, "ack fields")
+    }
+    _ => { check(false, "expected ack") }
+  }
+  check(pos == wire.len(), "ack consumed all bytes")
+  let frames: [quic.QuicFrame] = [quic.QuicFrame.Ack(7, 0, 2), quic.QuicFrame.Ping]
+  let w2 = quic.encode_frames(frames)
+  let d2 = quic.decode_frames(w2) catch _e { return }
+  check(d2.len() == 2, "ack plus ping count")
+  print("ack: ok")
+}
+
+fn test_states() {
+  var st = 0
+  check(next_state(st, "connect") == 1, "idle to connecting")
+  st = next_state(st, "connect")
+  check(next_state(st, "handshake_done") == 2, "connecting to connected")
+  st = next_state(st, "handshake_done")
+  check(next_state(st, "close") == 3, "connected to closing")
+  st = next_state(st, "close")
+  check(next_state(st, "drained") == 4, "closing to closed")
+  st = next_state(st, "drained")
+  check(next_state(st, "connect") == 4, "closed stays closed")
+  check(state_name(st) == "Closed", "state name")
+  print("states: ok")
+}
+
+fn main() {
+  test_varint_edges()
+  test_packets()
+  test_streams()
+  test_ack()
+  test_states()
+}

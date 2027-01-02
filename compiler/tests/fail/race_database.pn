@@ -1,0 +1,14 @@
+import std.db
+
+fn use_it(conn: db.Db) {
+  conn.close()
+}
+
+fn main() {
+  let conn = db.open(":memory:") catch _e {
+    return
+  }
+  scope {
+    spawn use_it(conn)
+  }
+}

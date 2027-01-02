@@ -1,0 +1,8 @@
+fn main() {
+  var counts: Map<str, i64> = Map.new()
+  for i in 0..2_000_000 {
+    let word = "w${i * 7 % 50_000}"
+    counts[word] = (counts.get(word) ?? 0) + 1
+  }
+  print(counts.len(), counts.get("w7") ?? 0)
+}

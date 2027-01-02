@@ -1,0 +1,481 @@
+import std.zip
+import std.filetype
+import std.xml
+
+const SLIDE_W: i64 = 9144000
+const SLIDE_H: i64 = 5143500
+
+pub enum PptxError {
+  InvalidFormat
+  MissingPart
+  ZipFailed
+}
+
+pub struct SlideImage {
+  pub png_bytes: [u8]
+  pub x: i64
+  pub y: i64
+  pub cx: i64
+  pub cy: i64
+}
+
+pub struct Slide {
+  pub title: str
+  pub bullets: [str]
+  pub has_image: bool
+  pub image: SlideImage
+}
+
+pub struct Theme {
+  pub bg_hex: str
+  pub title_hex: str
+  pub body_hex: str
+  pub accent_hex: str
+  pub font_name: str
+}
+
+pub struct Presentation {
+  pub title: str
+  pub theme: Theme
+  pub slides: [Slide]
+}
+
+pub fn default_theme() -> Theme {
+  return Theme {
+    bg_hex: "0F1B33"
+    title_hex: "FFFFFF"
+    body_hex: "DCE3F0"
+    accent_hex: "4DA3FF"
+    font_name: "Calibri"
+  }
+}
+
+pub fn new(title: str) -> Presentation {
+  var slides: [Slide] = []
+  return Presentation {
+    title: title
+    theme: default_theme()
+    slides: slides
+  }
+}
+
+pub fn set_theme(mut pres: Presentation, theme: Theme) {
+  pres.theme = theme.clone()
+}
+
+pub fn add_slide(mut pres: Presentation, title: str, bullets: [str]) -> i64 {
+  var empty_bytes: [u8] = []
+  pres.slides.push(Slide {
+    title: title
+    bullets: bullets.clone()
+    has_image: false
+    image: SlideImage {
+      png_bytes: empty_bytes
+      x: 0
+      y: 0
+      cx: 0
+      cy: 0
+    }
+  })
+  return pres.slides.len() - 1
+}
+
+pub fn add_slide_with_image(mut pres: Presentation, title: str, bullets: [str], png_bytes: [u8]) -> i64 {
+  if not is_png(png_bytes) {
+    return add_slide(mut pres, title, bullets)
+  }
+  var box_x = 4754880
+  var box_w = 3931920
+  if bullets.len() == 0 {
+    box_x = 457200
+    box_w = 8229600
+  }
+  let box_y = 1200150
+  let box_h = 3600450
+  var pw = be32(png_bytes, 16)
+  var ph = be32(png_bytes, 20)
+  if pw <= 0 or ph <= 0 {
+    pw = 4
+    ph = 3
+  }
+  var cx = box_w
+  var cy = box_w * ph / pw
+  if cy > box_h {
+    cy = box_h
+    cx = box_h * pw / ph
+  }
+  if cx < 1 {
+    cx = 1
+  }
+  if cy < 1 {
+    cy = 1
+  }
+  pres.slides.push(Slide {
+    title: title
+    bullets: bullets.clone()
+    has_image: true
+    image: SlideImage {
+      png_bytes: png_bytes.clone()
+      x: box_x + (box_w - cx) / 2
+      y: box_y + (box_h - cy) / 2
+      cx: cx
+      cy: cy
+    }
+  })
+  return pres.slides.len() - 1
+}
+
+fn is_png(data: [u8]) -> bool {
+  if data.len() < 24 {
+    return false
+  }
+  return data[0] == 137 and data[1] == 80 and data[2] == 78 and data[3] == 71 and data[4] == 13 and data[5] == 10 and data[6] == 26 and data[7] == 10
+}
+
+fn be32(data: [u8], at: i64) -> i64 {
+  return ((data[at] as i64) << 24) | ((data[at + 1] as i64) << 16) | ((data[at + 2] as i64) << 8) | (data[at + 3] as i64)
+}
+
+fn xml_safe(c: str) -> bool {
+  let first = c.byte_at(0)
+  if first < 32 {
+    return first == 9 or first == 10
+  }
+  if c.byte_len() == 3 and first == 239 {
+    return not (c.byte_at(1) == 191 and c.byte_at(2) >= 190)
+  }
+  return true
+}
+
+fn esc(text: str) -> str {
+  var parts: [str] = []
+  for c in text.chars() {
+    if c == "&" {
+      parts.push("&amp;")
+    } else if c == "<" {
+      parts.push("&lt;")
+    } else if c == ">" {
+      parts.push("&gt;")
+    } else if c == "\"" {
+      parts.push("&quot;")
+    } else if xml_safe(c) {
+      parts.push(c)
+    }
+  }
+  return parts.join("")
+}
+
+fn is_hex_color(text: str) -> bool {
+  if text.byte_len() != 6 {
+    return false
+  }
+  var i = 0
+  while i < 6 {
+    let b = text.byte_at(i)
+    let digit = b >= 48 and b <= 57
+    let upper = b >= 65 and b <= 70
+    let lower = b >= 97 and b <= 102
+    if not (digit or upper or lower) {
+      return false
+    }
+    i += 1
+  }
+  return true
+}
+
+fn color(text: str, fallback: str) -> str {
+  let bare = text.replace("#", "")
+  if is_hex_color(bare) {
+    return bare.upper()
+  }
+  return fallback
+}
+
+fn xml_head() -> str {
+  return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+}
+
+fn namespaces() -> str {
+  return " xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\""
+}
+
+fn rel(id: i64, kind: str, target: str) -> str {
+  return "<Relationship Id=\"rId${id}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/${kind}\" Target=\"${target}\"/>"
+}
+
+fn rels(body: str) -> str {
+  return "${xml_head()}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">${body}</Relationships>"
+}
+
+fn override_part(name: str, kind: str) -> str {
+  return "<Override PartName=\"${name}\" ContentType=\"application/vnd.openxmlformats-${kind}+xml\"/>"
+}
+
+fn content_types(count: i64) -> str {
+  var s = "${xml_head()}<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+  s = "${s}<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
+  s = "${s}<Default Extension=\"xml\" ContentType=\"application/xml\"/>"
+  s = "${s}<Default Extension=\"png\" ContentType=\"image/png\"/>"
+  s = "${s}${override_part("/ppt/presentation.xml", "officedocument.presentationml.presentation.main")}"
+  s = "${s}${override_part("/ppt/slideMasters/slideMaster1.xml", "officedocument.presentationml.slideMaster")}"
+  s = "${s}${override_part("/ppt/slideLayouts/slideLayout1.xml", "officedocument.presentationml.slideLayout")}"
+  s = "${s}${override_part("/ppt/theme/theme1.xml", "officedocument.theme")}"
+  for i in 0..count {
+    s = "${s}${override_part("/ppt/slides/slide${i + 1}.xml", "officedocument.presentationml.slide")}"
+  }
+  s = "${s}${override_part("/docProps/core.xml", "package.core-properties")}"
+  return "${s}</Types>"
+}
+
+fn root_rels() -> str {
+  var body = rel(1, "officeDocument", "ppt/presentation.xml")
+  body = "${body}<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties\" Target=\"docProps/core.xml\"/>"
+  return rels(body)
+}
+
+fn core_props(title: str) -> str {
+  var s = "${xml_head()}<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">"
+  s = "${s}<dc:title>${esc(title)}</dc:title>"
+  return "${s}</cp:coreProperties>"
+}
+
+fn presentation_xml(count: i64) -> str {
+  var s = "${xml_head()}<p:presentation${namespaces()}>"
+  s = "${s}<p:sldMasterIdLst><p:sldMasterId id=\"2147483648\" r:id=\"rId1\"/></p:sldMasterIdLst>"
+  if count > 0 {
+    s = "${s}<p:sldIdLst>"
+    for i in 0..count {
+      s = "${s}<p:sldId id=\"${256 + i}\" r:id=\"rId${3 + i}\"/>"
+    }
+    s = "${s}</p:sldIdLst>"
+  }
+  s = "${s}<p:sldSz cx=\"${SLIDE_W}\" cy=\"${SLIDE_H}\" type=\"screen16x9\"/>"
+  s = "${s}<p:notesSz cx=\"6858000\" cy=\"9144000\"/>"
+  return "${s}</p:presentation>"
+}
+
+fn presentation_rels(count: i64) -> str {
+  var body = rel(1, "slideMaster", "slideMasters/slideMaster1.xml")
+  body = "${body}${rel(2, "theme", "theme/theme1.xml")}"
+  for i in 0..count {
+    body = "${body}${rel(3 + i, "slide", "slides/slide${i + 1}.xml")}"
+  }
+  return rels(body)
+}
+
+fn xfrm(x: i64, y: i64, cx: i64, cy: i64) -> str {
+  return "<a:xfrm><a:off x=\"${x}\" y=\"${y}\"/><a:ext cx=\"${cx}\" cy=\"${cy}\"/></a:xfrm>"
+}
+
+fn tree_start() -> str {
+  return "<p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>"
+}
+
+fn shape(id: i64, name: str, holder: str, place: str, body_pr: str, paragraphs: str) -> str {
+  var s = "<p:sp><p:nvSpPr><p:cNvPr id=\"${id}\" name=\"${name}\"/><p:cNvSpPr><a:spLocks noGrp=\"1\"/></p:cNvSpPr>"
+  s = "${s}<p:nvPr><p:ph ${holder}/></p:nvPr></p:nvSpPr>"
+  s = "${s}<p:spPr>${place}</p:spPr>"
+  s = "${s}<p:txBody>${body_pr}<a:lstStyle/>${paragraphs}</p:txBody></p:sp>"
+  return s
+}
+
+fn runs(text: str) -> str {
+  var s = ""
+  var first = true
+  for piece in text.split("\n") {
+    if not first {
+      s = "${s}<a:br/>"
+    }
+    first = false
+    s = "${s}<a:r><a:rPr lang=\"en-US\" dirty=\"0\"/><a:t>${esc(piece)}</a:t></a:r>"
+  }
+  return s
+}
+
+fn title_shape(paragraph: str) -> str {
+  return shape(2, "Title", "type=\"title\"", xfrm(457200, 205740, 8229600, 857250), "<a:bodyPr anchor=\"b\"><a:normAutofit/></a:bodyPr>", paragraph)
+}
+
+fn body_shape(holder: str, width: i64, paragraphs: str) -> str {
+  return shape(3, "Body", holder, xfrm(457200, 1200150, width, 3600450), "<a:bodyPr><a:normAutofit/></a:bodyPr>", paragraphs)
+}
+
+fn placeholders() -> str {
+  let blank = "<a:p><a:endParaRPr lang=\"en-US\"/></a:p>"
+  let a = title_shape(blank)
+  let b = body_shape("type=\"body\" idx=\"1\"", 8229600, blank)
+  return "${a}${b}"
+}
+
+fn level_style(size: i64, scheme: str, face: str, extra: str, bullet: str) -> str {
+  var s = "<a:lvl1pPr ${extra}>${bullet}"
+  s = "${s}<a:defRPr sz=\"${size}\" kern=\"1200\"><a:solidFill><a:schemeClr val=\"${scheme}\"/></a:solidFill>"
+  s = "${s}<a:latin typeface=\"+${face}-lt\"/><a:ea typeface=\"+${face}-ea\"/><a:cs typeface=\"+${face}-cs\"/></a:defRPr></a:lvl1pPr>"
+  return s
+}
+
+fn master_xml() -> str {
+  var s = "${xml_head()}<p:sldMaster${namespaces()}>"
+  s = "${s}<p:cSld><p:bg><p:bgPr><a:solidFill><a:schemeClr val=\"bg1\"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>"
+  s = "${s}${tree_start()}${placeholders()}"
+  s = "${s}<p:sp><p:nvSpPr><p:cNvPr id=\"4\" name=\"Accent Bar\"/><p:cNvSpPr/><p:nvPr userDrawn=\"1\"/></p:nvSpPr>"
+  s = "${s}<p:spPr>${xfrm(548640, 1097280, 1097280, 45720)}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>"
+  s = "${s}<a:solidFill><a:schemeClr val=\"accent1\"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr></p:sp>"
+  s = "${s}</p:spTree></p:cSld>"
+  s = "${s}<p:clrMap bg1=\"lt1\" tx1=\"dk1\" bg2=\"lt2\" tx2=\"dk2\" accent1=\"accent1\" accent2=\"accent2\" accent3=\"accent3\" accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folHlink=\"folHlink\"/>"
+  s = "${s}<p:sldLayoutIdLst><p:sldLayoutId id=\"2147483649\" r:id=\"rId1\"/></p:sldLayoutIdLst>"
+  s = "${s}<p:txStyles><p:titleStyle>${level_style(3200, "tx2", "mj", "algn=\"l\"", "<a:buNone/>")}</p:titleStyle>"
+  let bullet = "<a:spcBef><a:spcPts val=\"900\"/></a:spcBef><a:buClr><a:schemeClr val=\"accent1\"/></a:buClr><a:buFont typeface=\"Arial\"/><a:buChar char=\"•\"/>"
+  s = "${s}<p:bodyStyle>${level_style(2000, "tx1", "mn", "marL=\"342900\" indent=\"-342900\" algn=\"l\"", bullet)}</p:bodyStyle>"
+  s = "${s}<p:otherStyle>${level_style(1800, "tx1", "mn", "algn=\"l\"", "")}</p:otherStyle></p:txStyles>"
+  return "${s}</p:sldMaster>"
+}
+
+fn layout_xml() -> str {
+  var s = "${xml_head()}<p:sldLayout${namespaces()} type=\"obj\" preserve=\"1\">"
+  s = "${s}<p:cSld name=\"Title and Content\">${tree_start()}${placeholders()}</p:spTree></p:cSld>"
+  s = "${s}<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>"
+  return "${s}</p:sldLayout>"
+}
+
+fn scheme_color(name: str, hex: str) -> str {
+  return "<a:${name}><a:srgbClr val=\"${hex}\"/></a:${name}>"
+}
+
+fn theme_xml(theme: Theme) -> str {
+  let bg = color(theme.bg_hex, "0F1B33")
+  let heading = color(theme.title_hex, "FFFFFF")
+  let body = color(theme.body_hex, "DCE3F0")
+  let accent = color(theme.accent_hex, "4DA3FF")
+  let font = esc(theme.font_name)
+  var s = "${xml_head()}<a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" name=\"Pranish\"><a:themeElements>"
+  s = "${s}<a:clrScheme name=\"Pranish\">"
+  s = "${s}${scheme_color("dk1", body)}${scheme_color("lt1", bg)}${scheme_color("dk2", heading)}${scheme_color("lt2", bg)}"
+  s = "${s}${scheme_color("accent1", accent)}${scheme_color("accent2", "F2A541")}${scheme_color("accent3", "5CC8A1")}"
+  s = "${s}${scheme_color("accent4", "E5687A")}${scheme_color("accent5", "9B7EDE")}${scheme_color("accent6", "8A99AD")}"
+  s = "${s}${scheme_color("hlink", accent)}${scheme_color("folHlink", accent)}"
+  s = "${s}</a:clrScheme><a:fontScheme name=\"Pranish\">"
+  let faces = "<a:latin typeface=\"${font}\"/><a:ea typeface=\"\"/><a:cs typeface=\"\"/>"
+  s = "${s}<a:majorFont>${faces}</a:majorFont><a:minorFont>${faces}</a:minorFont></a:fontScheme>"
+  let fill = "<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>"
+  let stroke = "<a:ln w=\"9525\">${fill}</a:ln>"
+  let effect = "<a:effectStyle><a:effectLst/></a:effectStyle>"
+  s = "${s}<a:fmtScheme name=\"Pranish\">"
+  s = "${s}<a:fillStyleLst>${fill}${fill}${fill}</a:fillStyleLst>"
+  s = "${s}<a:lnStyleLst>${stroke}${stroke}${stroke}</a:lnStyleLst>"
+  s = "${s}<a:effectStyleLst>${effect}${effect}${effect}</a:effectStyleLst>"
+  s = "${s}<a:bgFillStyleLst>${fill}${fill}${fill}</a:bgFillStyleLst>"
+  s = "${s}</a:fmtScheme></a:themeElements></a:theme>"
+  return s
+}
+
+fn picture(number: i64, x: i64, y: i64, cx: i64, cy: i64) -> str {
+  var s = "<p:pic><p:nvPicPr><p:cNvPr id=\"4\" name=\"Picture ${number}\"/><p:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>"
+  s = "${s}<p:blipFill><a:blip r:embed=\"rId2\"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>"
+  s = "${s}<p:spPr>${xfrm(x, y, cx, cy)}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr></p:pic>"
+  return s
+}
+
+fn slide_xml(slide: Slide, number: i64) -> str {
+  var s = "${xml_head()}<p:sld${namespaces()}><p:cSld>${tree_start()}"
+  let tp = "<a:p>${runs(slide.title)}</a:p>"
+  s = "${s}${title_shape(tp)}"
+  if slide.bullets.len() > 0 {
+    var width = 8229600
+    if slide.has_image {
+      width = 4114800
+    }
+    var paragraphs = ""
+    for item in slide.bullets {
+      paragraphs = "${paragraphs}<a:p>${runs(item)}</a:p>"
+    }
+    s = "${s}${body_shape("idx=\"1\"", width, paragraphs)}"
+  }
+  if slide.has_image {
+    s = "${s}${picture(number, slide.image.x, slide.image.y, slide.image.cx, slide.image.cy)}"
+  }
+  s = "${s}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>"
+  return s
+}
+
+pub fn to_bytes(pres: Presentation) -> [u8] {
+  let count = pres.slides.len()
+  var entries: [zip.ZipEntry] = []
+  entries.push(zip.entry_str("[Content_Types].xml", content_types(count), true))
+  entries.push(zip.entry_str("_rels/.rels", root_rels(), true))
+  entries.push(zip.entry_str("docProps/core.xml", core_props(pres.title), true))
+  entries.push(zip.entry_str("ppt/presentation.xml", presentation_xml(count), true))
+  entries.push(zip.entry_str("ppt/_rels/presentation.xml.rels", presentation_rels(count), true))
+  entries.push(zip.entry_str("ppt/slideMasters/slideMaster1.xml", master_xml(), true))
+  let master_links = "${rel(1, "slideLayout", "../slideLayouts/slideLayout1.xml")}${rel(2, "theme", "../theme/theme1.xml")}"
+  entries.push(zip.entry_str("ppt/slideMasters/_rels/slideMaster1.xml.rels", rels(master_links), true))
+  entries.push(zip.entry_str("ppt/slideLayouts/slideLayout1.xml", layout_xml(), true))
+  let layout_links = rel(1, "slideMaster", "../slideMasters/slideMaster1.xml")
+  entries.push(zip.entry_str("ppt/slideLayouts/_rels/slideLayout1.xml.rels", rels(layout_links), true))
+  entries.push(zip.entry_str("ppt/theme/theme1.xml", theme_xml(pres.theme), true))
+  var number = 1
+  for slide in pres.slides {
+    entries.push(zip.entry_str("ppt/slides/slide${number}.xml", slide_xml(slide, number), true))
+    var links = rel(1, "slideLayout", "../slideLayouts/slideLayout1.xml")
+    if slide.has_image {
+      links = "${links}${rel(2, "image", "../media/image${number}.png")}"
+      entries.push(zip.entry_stored("ppt/media/image${number}.png", slide.image.png_bytes))
+    }
+    entries.push(zip.entry_str("ppt/slides/_rels/slide${number}.xml.rels", rels(links), true))
+    number += 1
+  }
+  return zip.write_zip(entries)
+}
+
+fn read_part(entries: [zip.ZipEntry], name: str) -> xml.XmlNode fails PptxError {
+  if not zip.has_entry(entries, name) {
+    fail .MissingPart
+  }
+  let text = zip.find_entry_str(entries, name) ?? ""
+  let node = xml.parse(text) catch _e { fail .InvalidFormat }
+  return node
+}
+
+fn part_path(target: str) -> str {
+  if target.starts_with("/") {
+    return target.slice(1, target.len())
+  }
+  return "ppt/${target}"
+}
+
+fn target_of(links: [xml.XmlNode], id: str) -> str {
+  for link in links {
+    if (xml.attr(link, "Id") ?? "") == id {
+      return xml.attr(link, "Target") ?? ""
+    }
+  }
+  return ""
+}
+
+pub fn open_bytes(bytes: [u8]) -> [str] fails PptxError {
+  if filetype.detect(bytes).kind != .Pptx {
+    fail .InvalidFormat
+  }
+  let entries = zip.read_zip(bytes) catch _e { fail .ZipFailed }
+  let main = read_part(entries, "ppt/presentation.xml")?
+  let rel_part = read_part(entries, "ppt/_rels/presentation.xml.rels")?
+  let links = xml.find_all(rel_part, "Relationship")
+  var out: [str] = []
+  for entry in xml.find_all(main, "p:sldId") {
+    let target = target_of(links, xml.attr(entry, "r:id") ?? "")
+    if target == "" {
+      fail .MissingPart
+    }
+    let slide = read_part(entries, part_path(target))?
+    for paragraph in xml.find_all(slide, "a:p") {
+      var combined = ""
+      for piece in xml.find_all(paragraph, "a:t") {
+        combined = "${combined}${xml.text_content(piece)}"
+      }
+      if combined.byte_len() > 0 {
+        out.push(combined)
+      }
+    }
+  }
+  return out
+}

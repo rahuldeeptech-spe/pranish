@@ -1,0 +1,6 @@
+fn main() {
+  let s = Shared.new(1)
+  let m = Mutex.new(s)
+  let c: Channel<Weak<i64>> = Channel.new(2)
+  print(m, c)
+}

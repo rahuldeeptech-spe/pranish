@@ -1,0 +1,882 @@
+const KIND_CHAR: i64 = 1
+const KIND_DOT: i64 = 2
+const KIND_ANY: i64 = 3
+const KIND_SET: i64 = 4
+const KIND_MATCH: i64 = 5
+const KIND_JMP: i64 = 6
+const KIND_SPLIT: i64 = 7
+const KIND_SAVE: i64 = 8
+const KIND_BOL: i64 = 9
+const KIND_EOL: i64 = 10
+
+struct Inst {
+  kind: i64
+  a: i64
+  b: i64
+  c: i64
+}
+
+struct Range {
+  lo: i64
+  hi: i64
+}
+
+struct Hole {
+  at: i64
+  slot: i64
+}
+
+struct Frag {
+  start: i64
+  holes: [Hole]
+}
+
+struct Thr {
+  pc: i64
+  start: i64
+}
+
+struct CapThr {
+  pc: i64
+  caps: [i64]
+}
+
+struct Hit {
+  ok: bool
+  start: i64
+  end: i64
+}
+
+struct CapHit {
+  ok: bool
+  start: i64
+  end: i64
+  caps: [i64]
+}
+
+struct View {
+  cps: [i64]
+  at: [i64]
+  bytes: i64
+}
+
+pub enum RegexError {
+  Bad(str)
+}
+
+pub struct Match {
+  pub text: str
+  pub start: i64
+  pub end: i64
+  pub groups: [str?]
+}
+
+impl Match {
+  pub fn group(self, n: i64) -> str? {
+    if n < 0 or n >= self.groups.len() { return .None }
+    return self.groups[n]
+  }
+}
+
+pub struct Pattern {
+  code: [Inst]
+  sets: [[Range]]
+  find_at: i64
+  full_at: i64
+  groups: i64
+}
+
+struct Compiler {
+  cps: [i64]
+  at: i64
+  code: [Inst]
+  sets: [[Range]]
+  find_at: i64
+  full_at: i64
+  groups: i64
+}
+
+fn decode(text: str) -> View {
+  var cps: [i64] = []
+  var at: [i64] = []
+  var i = 0
+  let n = text.byte_len()
+  while i < n {
+    at.push(i)
+    let b = text.byte_at(i) as i64
+    if b < 128 {
+      cps.push(b)
+      i += 1
+    } else if b < 224 {
+      let c = (b - 192) * 64 + (text.byte_at(i + 1) as i64 - 128)
+      cps.push(c)
+      i += 2
+    } else if b < 240 {
+      let c = (b - 224) * 4096 + (text.byte_at(i + 1) as i64 - 128) * 64 + (text.byte_at(i + 2) as i64 - 128)
+      cps.push(c)
+      i += 3
+    } else {
+      let c = (b - 240) * 262144 + (text.byte_at(i + 1) as i64 - 128) * 4096 + (text.byte_at(i + 2) as i64 - 128) * 64 + (text.byte_at(i + 3) as i64 - 128)
+      cps.push(c)
+      i += 4
+    }
+  }
+  return View { cps: cps, at: at, bytes: n }
+}
+
+fn cut(text: str, view: View, s: i64, e: i64) -> str {
+  if s < 0 or e < s { return "" }
+  let n = view.at.len()
+  let a = if s >= n { view.bytes } else { view.at[s] }
+  let b = if e >= n { view.bytes } else { view.at[e] }
+  return text.slice(a, b)
+}
+
+fn byte_offset(view: View, cp_idx: i64) -> i64 {
+  if cp_idx <= 0 { return 0 }
+  if cp_idx >= view.at.len() { return view.bytes }
+  return view.at[cp_idx]
+}
+
+fn filled(n: i64, v: i64) -> [i64] {
+  var out: [i64] = []
+  var i = 0
+  while i < n {
+    out.push(v)
+    i += 1
+  }
+  return out
+}
+
+fn zeros(n: i64) -> [i64] {
+  return filled(n, 0)
+}
+
+fn negs(n: i64) -> [i64] {
+  return filled(n, -1)
+}
+
+fn digit_ranges() -> [Range] {
+  var out: [Range] = []
+  out.push(Range { lo: 48, hi: 57 })
+  return out
+}
+
+fn word_ranges() -> [Range] {
+  var out: [Range] = []
+  out.push(Range { lo: 48, hi: 57 })
+  out.push(Range { lo: 65, hi: 90 })
+  out.push(Range { lo: 95, hi: 95 })
+  out.push(Range { lo: 97, hi: 122 })
+  return out
+}
+
+fn space_ranges() -> [Range] {
+  var out: [Range] = []
+  out.push(Range { lo: 9, hi: 13 })
+  out.push(Range { lo: 32, hi: 32 })
+  return out
+}
+
+fn add_ranges(mut into: [Range], extra: [Range]) {
+  for r in extra {
+    into.push(Range { lo: r.lo, hi: r.hi })
+  }
+}
+
+fn simple_escape(e: i64) -> i64 fails RegexError {
+  if e == 110 { return 10 }
+  if e == 116 { return 9 }
+  if e == 114 { return 13 }
+  if e == 102 { return 12 }
+  if e == 118 { return 11 }
+  if e == 92 or e == 46 or e == 42 or e == 43 or e == 63 or e == 124 { return e }
+  if e == 40 or e == 41 or e == 91 or e == 93 or e == 94 or e == 36 or e == 45 { return e }
+  fail .Bad("bad escape")
+}
+
+impl Compiler {
+  fn fresh(text: str) -> Compiler {
+    let view = decode(text)
+    return Compiler { cps: view.cps.clone(), at: 0, code: [], sets: [], find_at: 0, full_at: 0, groups: 0 }
+  }
+
+  fn peek(self) -> i64 {
+    if self.at >= self.cps.len() { return -1 }
+    return self.cps[self.at]
+  }
+
+  fn look(self, k: i64) -> i64 {
+    let i = self.at + k
+    if i < 0 or i >= self.cps.len() { return -1 }
+    return self.cps[i]
+  }
+
+  fn emit(mut self, kind: i64, a: i64, b: i64, c: i64) -> i64 {
+    let at = self.code.len()
+    self.code.push(Inst { kind: kind, a: a, b: b, c: c })
+    return at
+  }
+
+  fn patch(mut self, holes: [Hole], target: i64) {
+    var i = 0
+    while i < holes.len() {
+      let at = holes[i].at
+      let slot = holes[i].slot
+      var inst = self.code[at].clone()
+      if slot == 0 { inst.a = target } else { inst.b = target }
+      self.code[at] = inst
+      i += 1
+    }
+  }
+
+  fn one(mut self, kind: i64, a: i64, c: i64, slot: i64) -> Frag {
+    let at = self.emit(kind, a, -1, c)
+    var holes: [Hole] = []
+    holes.push(Hole { at: at, slot: slot })
+    return Frag { start: at, holes: holes }
+  }
+
+  fn literal(mut self, ch: i64) -> Frag {
+    return self.one(KIND_CHAR, ch, 0, 1)
+  }
+
+  fn dot_frag(mut self) -> Frag {
+    return self.one(KIND_DOT, 0, 0, 1)
+  }
+
+  fn bol_frag(mut self) -> Frag {
+    return self.one(KIND_BOL, -1, 0, 0)
+  }
+
+  fn eol_frag(mut self) -> Frag {
+    return self.one(KIND_EOL, -1, 0, 0)
+  }
+
+  fn set_frag(mut self, ranges: [Range], neg: i64) -> Frag {
+    let id = self.sets.len()
+    self.sets.push(ranges.clone())
+    return self.one(KIND_SET, id, neg, 1)
+  }
+
+  fn empty(mut self) -> Frag {
+    let at = self.emit(KIND_JMP, -1, 0, 0)
+    var holes: [Hole] = []
+    holes.push(Hole { at: at, slot: 0 })
+    return Frag { start: at, holes: holes }
+  }
+
+  fn cat(mut self, left: Frag, right: Frag) -> Frag {
+    self.patch(left.holes.clone(), right.start)
+    return Frag { start: left.start, holes: right.holes.clone() }
+  }
+
+  fn alt(mut self, left: Frag, right: Frag) -> Frag {
+    let s = self.emit(KIND_SPLIT, left.start, right.start, 0)
+    let j = self.emit(KIND_JMP, -1, 0, 0)
+    self.patch(left.holes.clone(), j)
+    var holes = right.holes.clone()
+    holes.push(Hole { at: j, slot: 0 })
+    return Frag { start: s, holes: holes }
+  }
+
+  fn star(mut self, body: Frag) -> Frag {
+    let start = body.start
+    let holes = body.holes.clone()
+    let s = self.emit(KIND_SPLIT, -1, -1, 0)
+    let j = self.emit(KIND_JMP, s, 0, 0)
+    self.patch(holes, j)
+    var inst = self.code[s].clone()
+    inst.a = start
+    self.code[s] = inst
+    var out: [Hole] = []
+    out.push(Hole { at: s, slot: 1 })
+    return Frag { start: s, holes: out }
+  }
+
+  fn plus(mut self, body: Frag) -> Frag {
+    let start = body.start
+    let holes = body.holes.clone()
+    let s = self.emit(KIND_SPLIT, start, -1, 0)
+    self.patch(holes, s)
+    var out: [Hole] = []
+    out.push(Hole { at: s, slot: 1 })
+    return Frag { start: start, holes: out }
+  }
+
+  fn ques(mut self, body: Frag) -> Frag {
+    let start = body.start
+    var holes = body.holes.clone()
+    let s = self.emit(KIND_SPLIT, start, -1, 0)
+    holes.push(Hole { at: s, slot: 1 })
+    return Frag { start: s, holes: holes }
+  }
+
+  fn atom_start(self) -> bool {
+    let c = self.peek()
+    if c < 0 { return false }
+    if c == 41 or c == 124 { return false }
+    if c == 42 or c == 43 or c == 63 { return false }
+    return true
+  }
+
+  fn class_item(mut self, mut ranges: [Range]) -> i64 fails RegexError {
+    let c = self.peek()
+    if c < 0 { fail .Bad("missing ]") }
+    self.at += 1
+    if c != 92 { return c }
+    let e = self.peek()
+    if e < 0 { fail .Bad("unfinished escape") }
+    self.at += 1
+    if e == 100 {
+      add_ranges(mut ranges, digit_ranges())
+      return -2
+    }
+    if e == 119 {
+      add_ranges(mut ranges, word_ranges())
+      return -2
+    }
+    if e == 115 {
+      add_ranges(mut ranges, space_ranges())
+      return -2
+    }
+    return simple_escape(e)?
+  }
+
+  fn class_one(mut self) -> i64 fails RegexError {
+    let c = self.peek()
+    if c < 0 or c == 93 { fail .Bad("bad range") }
+    self.at += 1
+    if c != 92 { return c }
+    let e = self.peek()
+    if e < 0 { fail .Bad("unfinished escape") }
+    self.at += 1
+    if e == 100 or e == 119 or e == 115 { fail .Bad("a range needs one character on each side") }
+    return simple_escape(e)?
+  }
+
+  fn parse_class(mut self) -> Frag fails RegexError {
+    var neg = 0
+    if self.peek() == 94 {
+      neg = 1
+      self.at += 1
+    }
+    var ranges: [Range] = []
+    var pending = -1
+    var first = true
+    while true {
+      let c = self.peek()
+      if c < 0 { fail .Bad("missing ]") }
+      if c == 93 and not first { break }
+      if c == 45 and pending >= 0 {
+        let after = self.look(1)
+        if after >= 0 and after != 93 {
+          self.at += 1
+          let hi = self.class_one()?
+          if hi < pending { fail .Bad("bad range") }
+          ranges.push(Range { lo: pending, hi: hi })
+          pending = -1
+          first = false
+          continue
+        }
+      }
+      if pending >= 0 {
+        ranges.push(Range { lo: pending, hi: pending })
+      }
+      let item = self.class_item(mut ranges)?
+      if item >= 0 { pending = item } else { pending = -1 }
+      first = false
+    }
+    if pending >= 0 {
+      ranges.push(Range { lo: pending, hi: pending })
+    }
+    self.at += 1
+    if ranges.is_empty() { fail .Bad("empty character class") }
+    return self.set_frag(ranges, neg)
+  }
+
+  fn escape_atom(mut self) -> Frag fails RegexError {
+    let e = self.peek()
+    if e < 0 { fail .Bad("unfinished escape") }
+    self.at += 1
+    if e == 100 { return self.set_frag(digit_ranges(), 0) }
+    if e == 119 { return self.set_frag(word_ranges(), 0) }
+    if e == 115 { return self.set_frag(space_ranges(), 0) }
+    return self.literal(simple_escape(e)?)
+  }
+
+  fn group(mut self, g: i64, body: Frag) -> Frag {
+    let open = self.emit(KIND_SAVE, body.start, 0, g * 2)
+    let close = self.emit(KIND_SAVE, -1, 0, g * 2 + 1)
+    self.patch(body.holes.clone(), close)
+    var holes: [Hole] = []
+    holes.push(Hole { at: close, slot: 0 })
+    return Frag { start: open, holes: holes }
+  }
+
+  fn parse_atom(mut self) -> Frag fails RegexError {
+    let c = self.peek()
+    if c < 0 or c == 41 or c == 124 or c == 42 or c == 43 or c == 63 {
+      fail .Bad("nothing to repeat")
+    }
+    if c == 123 or c == 125 {
+      fail .Bad("counted repeats are not supported")
+    }
+    self.at += 1
+    if c == 40 {
+      if self.peek() == 63 and self.look(1) == 58 {
+        self.at += 2
+        let inner = self.parse_alt()?
+        if self.peek() != 41 { fail .Bad("missing )") }
+        self.at += 1
+        return inner
+      }
+      self.groups += 1
+      let g = self.groups
+      let inner = self.parse_alt()?
+      if self.peek() != 41 { fail .Bad("missing )") }
+      self.at += 1
+      return self.group(g, inner)
+    }
+    if c == 91 { return self.parse_class()? }
+    if c == 46 { return self.dot_frag() }
+    if c == 94 { return self.bol_frag() }
+    if c == 36 { return self.eol_frag() }
+    if c == 92 { return self.escape_atom()? }
+    return self.literal(c)
+  }
+
+  fn parse_quant(mut self) -> Frag fails RegexError {
+    let body = self.parse_atom()?
+    let c = self.peek()
+    if c != 42 and c != 43 and c != 63 { return body }
+    self.at += 1
+    let n = self.peek()
+    if n == 42 or n == 43 or n == 63 { fail .Bad("a quantifier cannot follow another") }
+    if c == 42 { return self.star(body) }
+    if c == 43 { return self.plus(body) }
+    return self.ques(body)
+  }
+
+  fn parse_concat(mut self) -> Frag fails RegexError {
+    if not self.atom_start() { return self.empty() }
+    var left = self.parse_quant()?
+    while self.atom_start() {
+      let right = self.parse_quant()?
+      let both = self.cat(left, right)
+      left = both
+    }
+    return left
+  }
+
+  fn parse_alt(mut self) -> Frag fails RegexError {
+    var left = self.parse_concat()?
+    while self.peek() == 124 {
+      self.at += 1
+      let right = self.parse_concat()?
+      let both = self.alt(left, right)
+      left = both
+    }
+    return left
+  }
+
+  fn build(mut self) fails RegexError {
+    let split_at = self.emit(KIND_SPLIT, -1, -1, 0)
+    let any_at = self.emit(KIND_ANY, 0, -1, 0)
+    let jmp_at = self.emit(KIND_JMP, split_at, 0, 0)
+    var any = self.code[any_at].clone()
+    any.b = jmp_at
+    self.code[any_at] = any
+    let save_at = self.emit(KIND_SAVE, -1, 0, 0)
+    var sp = self.code[split_at].clone()
+    sp.a = save_at
+    sp.b = any_at
+    self.code[split_at] = sp
+    let frag = self.parse_alt()?
+    if self.peek() == 41 { fail .Bad("unexpected )") }
+    if self.peek() == 42 or self.peek() == 43 or self.peek() == 63 { fail .Bad("nothing to repeat") }
+    if self.peek() >= 0 { fail .Bad("bad pattern") }
+    var save = self.code[save_at].clone()
+    save.a = frag.start
+    self.code[save_at] = save
+    let m = self.emit(KIND_MATCH, 0, 0, 0)
+    self.patch(frag.holes.clone(), m)
+    self.find_at = split_at
+    self.full_at = save_at
+  }
+}
+
+impl Pattern {
+  fn in_set(self, id: i64, cp: i64) -> bool {
+    if id < 0 or id >= self.sets.len() { return false }
+    let ranges = self.sets[id].clone()
+    for r in ranges {
+      if cp >= r.lo and cp <= r.hi { return true }
+    }
+    return false
+  }
+
+  fn takes(self, pc: i64, cp: i64) -> bool {
+    let kind = self.code[pc].kind
+    if kind == KIND_CHAR { return self.code[pc].a == cp }
+    if kind == KIND_DOT { return cp != 10 }
+    if kind == KIND_ANY { return true }
+    if kind == KIND_SET {
+      let hit = self.in_set(self.code[pc].a, cp)
+      if self.code[pc].c == 1 { return not hit }
+      return hit
+    }
+    return false
+  }
+
+  fn add(self, mut list: [Thr], mut seen: [i64], stamp: i64, pc0: i64, start0: i64, pos: i64, n: i64) {
+    var pcs: [i64] = [pc0]
+    var sts: [i64] = [start0]
+    while not pcs.is_empty() {
+      let pc = pcs.pop() ?? 0
+      let st = sts.pop() ?? 0
+      if pc < 0 or pc >= self.code.len() { continue }
+      if seen[pc] == stamp { continue }
+      seen[pc] = stamp
+      let kind = self.code[pc].kind
+      let a = self.code[pc].a
+      let b = self.code[pc].b
+      if kind == KIND_SPLIT {
+        pcs.push(b)
+        sts.push(st)
+        pcs.push(a)
+        sts.push(st)
+      } else if kind == KIND_JMP {
+        pcs.push(a)
+        sts.push(st)
+      } else if kind == KIND_SAVE {
+        pcs.push(a)
+        sts.push(if self.code[pc].c == 0 { pos } else { st })
+      } else if kind == KIND_BOL {
+        if pos == 0 {
+          pcs.push(a)
+          sts.push(st)
+        }
+      } else if kind == KIND_EOL {
+        if pos == n {
+          pcs.push(a)
+          sts.push(st)
+        }
+      } else {
+        list.push(Thr { pc: pc, start: st })
+      }
+    }
+  }
+
+  fn run(self, view: View, from: i64, full: bool) -> Hit {
+    let n = view.cps.len()
+    var seen = zeros(self.code.len())
+    var stamp = 1
+    var curr: [Thr] = []
+    let entry = if full { self.full_at } else { self.find_at }
+    self.add(mut curr, mut seen, stamp, entry, -1, from, n)
+    var matched = false
+    var ms = 0
+    var me = 0
+    var pos = from
+    while true {
+      if full and pos == n {
+        var i = 0
+        var yes = false
+        while i < curr.len() {
+          if self.code[curr[i].pc].kind == KIND_MATCH { yes = true }
+          i += 1
+        }
+        if yes { return Hit { ok: true, start: 0, end: n } }
+        return Hit { ok: false, start: 0, end: 0 }
+      }
+      stamp += 1
+      var next: [Thr] = []
+      var i = 0
+      while i < curr.len() {
+        let pc = curr[i].pc
+        let st = curr[i].start
+        let kind = self.code[pc].kind
+        if kind == KIND_MATCH {
+          if not full and st >= 0 {
+            matched = true
+            ms = st
+            me = pos
+          }
+          if not full { break }
+        } else if pos < n and self.takes(pc, view.cps[pos]) {
+          let nxt = self.code[pc].b
+          self.add(mut next, mut seen, stamp, nxt, st, pos + 1, n)
+        }
+        i += 1
+      }
+      if next.is_empty() { break }
+      if pos >= n { break }
+      curr = next
+      pos += 1
+    }
+    if matched { return Hit { ok: true, start: ms, end: me } }
+    return Hit { ok: false, start: 0, end: 0 }
+  }
+
+  fn add_caps(self, mut list: [CapThr], mut seen: [i64], stamp: i64, pc0: i64, take caps0: [i64], pos: i64, n: i64) {
+    var pcs: [i64] = [pc0]
+    var cap_stack: [[i64]] = [caps0]
+    while not pcs.is_empty() {
+      let pc = pcs.pop() ?? 0
+      let caps = cap_stack.pop() ?? []
+      if pc < 0 or pc >= self.code.len() { continue }
+      if seen[pc] == stamp { continue }
+      seen[pc] = stamp
+      let kind = self.code[pc].kind
+      let a = self.code[pc].a
+      let b = self.code[pc].b
+      if kind == KIND_SPLIT {
+        pcs.push(b)
+        cap_stack.push(caps.clone())
+        pcs.push(a)
+        cap_stack.push(caps)
+      } else if kind == KIND_JMP {
+        pcs.push(a)
+        cap_stack.push(caps)
+      } else if kind == KIND_SAVE {
+        var next_caps = caps
+        let slot = self.code[pc].c
+        if slot >= 0 and slot < next_caps.len() {
+          next_caps[slot] = pos
+        }
+        pcs.push(a)
+        cap_stack.push(next_caps)
+      } else if kind == KIND_BOL {
+        if pos == 0 {
+          pcs.push(a)
+          cap_stack.push(caps)
+        }
+      } else if kind == KIND_EOL {
+        if pos == n {
+          pcs.push(a)
+          cap_stack.push(caps)
+        }
+      } else {
+        list.push(CapThr { pc: pc, caps: caps })
+      }
+    }
+  }
+
+  fn run_caps(self, view: View, from: i64) -> CapHit {
+    let n = view.cps.len()
+    let slots = (self.groups + 1) * 2
+    var seen = zeros(self.code.len())
+    var stamp = 1
+    var curr: [CapThr] = []
+    self.add_caps(mut curr, mut seen, stamp, self.find_at, negs(slots), from, n)
+    var matched = false
+    var ms = 0
+    var me = 0
+    var best_caps: [i64] = []
+    var pos = from
+    while true {
+      stamp += 1
+      var next: [CapThr] = []
+      var i = 0
+      while i < curr.len() {
+        let pc = curr[i].pc
+        let kind = self.code[pc].kind
+        if kind == KIND_MATCH {
+          if curr[i].caps[0] >= 0 {
+            matched = true
+            best_caps = curr[i].caps.clone()
+            best_caps[1] = pos
+            ms = best_caps[0]
+            me = pos
+          }
+          break
+        } else if pos < n and self.takes(pc, view.cps[pos]) {
+          let nxt = self.code[pc].b
+          self.add_caps(mut next, mut seen, stamp, nxt, curr[i].caps.clone(), pos + 1, n)
+        }
+        i += 1
+      }
+      if next.is_empty() { break }
+      if pos >= n { break }
+      curr = next
+      pos += 1
+    }
+    if matched { return CapHit { ok: true, start: ms, end: me, caps: best_caps } }
+    return CapHit { ok: false, start: 0, end: 0, caps: [] }
+  }
+
+  fn make_match(self, text: str, view: View, hit: CapHit) -> Match {
+    let m_text = cut(text, view, hit.start, hit.end)
+    let m_start = byte_offset(view, hit.start)
+    let m_end = byte_offset(view, hit.end)
+    var groups: [str?] = [m_text]
+    var g = 1
+    while g <= self.groups {
+      let s = hit.caps[g * 2]
+      let e = hit.caps[g * 2 + 1]
+      if s >= 0 and e >= s {
+        groups.push(cut(text, view, s, e))
+      } else {
+        groups.push(.None)
+      }
+      g += 1
+    }
+    return Match { text: m_text, start: m_start, end: m_end, groups: groups }
+  }
+
+  pub fn matches(self, text: str) -> bool {
+    let view = decode(text)
+    return self.run(view, 0, true).ok
+  }
+
+  pub fn find(self, text: str) -> str? {
+    let view = decode(text)
+    let hit = self.run(view, 0, false)
+    if not hit.ok { return .None }
+    return cut(text, view, hit.start, hit.end)
+  }
+
+  pub fn find_all(self, text: str) -> [str] {
+    let view = decode(text)
+    var out: [str] = []
+    var from = 0
+    var last = -1
+    let n = view.cps.len()
+    while from <= n {
+      let hit = self.run(view, from, false)
+      if not hit.ok { break }
+      if hit.start == hit.end and hit.end == last {
+        from += 1
+        continue
+      }
+      out.push(cut(text, view, hit.start, hit.end))
+      last = hit.end
+      if hit.end > from { from = hit.end } else { from += 1 }
+    }
+    return out
+  }
+
+  pub fn captures(self, text: str) -> Match? {
+    let view = decode(text)
+    let hit = self.run_caps(view, 0)
+    if not hit.ok { return .None }
+    return self.make_match(text, view, hit)
+  }
+
+  pub fn captures_all(self, text: str) -> [Match] {
+    let view = decode(text)
+    var out: [Match] = []
+    var from = 0
+    var last = -1
+    let n = view.cps.len()
+    while from <= n {
+      let hit = self.run_caps(view, from)
+      if not hit.ok { break }
+      if hit.start == hit.end and hit.end == last {
+        from += 1
+        continue
+      }
+      out.push(self.make_match(text, view, hit))
+      last = hit.end
+      if hit.end > from { from = hit.end } else { from += 1 }
+    }
+    return out
+  }
+
+  pub fn replace(self, text: str, with: str) -> str {
+    let m = self.captures(text) else { return text }
+    let head = text.slice(0, m.start)
+    let mid = expand_replace(with, m)
+    let tail = text.slice(m.end, text.byte_len())
+    return "${head}${mid}${tail}"
+  }
+
+  pub fn replace_all(self, text: str, with: str) -> str {
+    let ms = self.captures_all(text)
+    if ms.is_empty() { return text }
+    var parts: [str] = []
+    var cursor = 0
+    for m in ms {
+      parts.push(text.slice(cursor, m.start))
+      parts.push(expand_replace(with, m))
+      cursor = m.end
+    }
+    parts.push(text.slice(cursor, text.byte_len()))
+    return parts.join("")
+  }
+
+  pub fn split(self, text: str) -> [str] {
+    let ms = self.captures_all(text)
+    if ms.is_empty() { return [text] }
+    var out: [str] = []
+    var cursor = 0
+    for m in ms {
+      out.push(text.slice(cursor, m.start))
+      cursor = m.end
+    }
+    out.push(text.slice(cursor, text.byte_len()))
+    return out
+  }
+}
+
+fn expand_replace(with: str, m: Match) -> str {
+  var parts: [str] = []
+  let n = with.byte_len()
+  var i = 0
+  var chunk = 0
+  while i < n {
+    let b = with.byte_at(i) as i64
+    if b == 36 and i + 1 < n {
+      let nxt = with.byte_at(i + 1) as i64
+      if nxt == 36 {
+        if i > chunk { parts.push(with.slice(chunk, i)) }
+        parts.push("$")
+        i += 2
+        chunk = i
+        continue
+      }
+      if nxt >= 48 and nxt <= 57 {
+        if i > chunk { parts.push(with.slice(chunk, i)) }
+        parts.push(m.group(nxt - 48) ?? "")
+        i += 2
+        chunk = i
+        continue
+      }
+    }
+    i += 1
+  }
+  if chunk == 0 { return with }
+  if chunk < n { parts.push(with.slice(chunk, n)) }
+  return parts.join("")
+}
+
+pub fn compile(pattern: str) -> Pattern fails RegexError {
+  var c = Compiler.fresh(pattern)
+  c.build()?
+  return Pattern { code: c.code.clone(), sets: c.sets.clone(), find_at: c.find_at, full_at: c.full_at, groups: c.groups }
+}
+
+pub fn is_match(pattern: str, text: str) -> bool {
+  let r = compile(pattern) catch _e { return false }
+  let m = r.find(text)
+  return match m {
+    .Some(_) => true
+    .None => false
+  }
+}
+
+pub fn find_first(pattern: str, text: str) -> str? {
+  let r = compile(pattern) catch _e { return .None }
+  return r.find(text)
+}
+
+pub fn split_by(pattern: str, text: str) -> [str] {
+  let r = compile(pattern) catch _e { return [text] }
+  return r.split(text)
+}
+
+pub fn count_matches(pattern: str, text: str) -> i64 {
+  let r = compile(pattern) catch _e { return 0 }
+  return r.find_all(text).len()
+}

@@ -1,0 +1,5 @@
+fn greet(name: str) -> str { return name.clone() }
+
+fn main() {
+  print([1].map(greet))
+}

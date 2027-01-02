@@ -1,0 +1,26 @@
+import std.template
+import std.cli
+
+fn main() {
+  var vars: Map<str, str> = {}
+  vars.set("user", "<Rahul>")
+  vars.set("raw_badge", "<b>PRO</b>")
+  vars.set("show", "true")
+  var lists: Map<str, [str]> = {}
+  lists.set("tags", ["fast", "safe", "native"])
+  let tpl = "Hi {{user}} {{{raw_badge}}}{{#if show}} [{{#each tags}}{{.}},{{/each}}]{{/if}}"
+  print(template.render(tpl, vars, lists))
+
+  var spec = cli.new_spec("pranish-ctl", "Service manager")
+  cli.add_flag(mut spec, "verbose", "Verbose logs")
+  cli.add_opt(mut spec, "port", "8080", "Listen port")
+  cli.add_opt(mut spec, "host", "127.0.0.1", "Bind host")
+  let parsed = cli.parse(spec, ["serve", "--verbose", "--port=9090", "--host", "0.0.0.0", "app.pn"])
+  let vb = parsed.flags.get("verbose") ?? false
+  let pt = parsed.opts.get("port") ?? ""
+  let hs = parsed.opts.get("host") ?? ""
+  print("${parsed.subcommand}:${vb}:${pt}:${hs}:${parsed.positionals[0]}")
+  let h = cli.help_text(spec)
+  let has_h = h.contains("--verbose") and h.contains("--port <val>")
+  print("${has_h}")
+}

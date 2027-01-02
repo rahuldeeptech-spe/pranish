@@ -1,0 +1,204 @@
+import std.sys
+
+pub struct IniEntry {
+  pub section: str
+  pub key: str
+  pub value: str
+}
+
+pub struct IniDoc {
+  pub entries: [IniEntry]
+}
+
+fn slice_s(s: str, start: i64, end_pos: i64) -> str {
+  var out: [u8] = []
+  var i = start
+  while i < end_pos and i < s.byte_len() {
+    out.push(s.byte_at(i))
+    i = i + 1
+  }
+  return sys.bytes_to_str(out) ?? ""
+}
+
+pub fn parse(raw: str) -> IniDoc {
+  var entries: [IniEntry] = []
+  var cur_sec = ""
+  var body = raw
+  if body.byte_len() >= 3 and body.byte_at(0) == 239 and body.byte_at(1) == 187 and body.byte_at(2) == 191 {
+    body = body.slice(3, body.byte_len())
+  }
+  for raw_line in body.split("\n") {
+    let line = raw_line.trim()
+    if line.byte_len() == 0 { continue }
+    let first = line.byte_at(0)
+    if first == 59 or first == 35 { continue }
+    if first == 91 and line.byte_len() >= 2 and line.byte_at(line.byte_len() - 1) == 93 {
+      cur_sec = slice_s(line, 1, line.byte_len() - 1).trim()
+      continue
+    }
+    var eq: i64 = -1
+    var i: i64 = 0
+    while i < line.byte_len() {
+      if line.byte_at(i) == 61 {
+        eq = i
+        break
+      }
+      i = i + 1
+    }
+    if eq >= 0 {
+      let k = slice_s(line, 0, eq).trim()
+      let v = slice_s(line, eq + 1, line.byte_len()).trim()
+      entries.push(IniEntry { section: cur_sec, key: k, value: v })
+    }
+  }
+  return IniDoc { entries: entries }
+}
+
+pub fn get(doc: IniDoc, section: str, key: str) -> str {
+  for e in doc.entries {
+    if e.section == section and e.key == key { return e.value }
+  }
+  return ""
+}
+
+pub fn get_or(doc: IniDoc, section: str, key: str, default_val: str) -> str {
+  for e in doc.entries {
+    if e.section == section and e.key == key { return e.value }
+  }
+  return default_val
+}
+
+pub fn has(doc: IniDoc, section: str, key: str) -> bool {
+  for e in doc.entries {
+    if e.section == section and e.key == key { return true }
+  }
+  return false
+}
+
+pub fn set(mut doc: IniDoc, section: str, key: str, value: str) {
+  var i: i64 = 0
+  while i < doc.entries.len() {
+    if doc.entries[i].section == section and doc.entries[i].key == key {
+      doc.entries[i] = IniEntry { section: section, key: key, value: value }
+      return
+    }
+    i = i + 1
+  }
+  doc.entries.push(IniEntry { section: section, key: key, value: value })
+}
+
+pub fn remove(mut doc: IniDoc, section: str, key: str) -> bool {
+  var i: i64 = doc.entries.len() - 1
+  var found = false
+  while i >= 0 {
+    if doc.entries[i].section == section and doc.entries[i].key == key {
+      let _gone = doc.entries.remove(i)
+      found = true
+    }
+    i = i - 1
+  }
+  return found
+}
+
+pub fn clear(mut doc: IniDoc) {
+  doc.entries = []
+}
+
+pub fn count(doc: IniDoc) -> i64 {
+  return doc.entries.len()
+}
+
+pub fn is_empty(doc: IniDoc) -> bool {
+  return doc.entries.len() == 0
+}
+
+pub fn sections(doc: IniDoc) -> [str] {
+  var seen: Map<str, bool> = {}
+  var out: [str] = []
+  for e in doc.entries {
+    if e.section.byte_len() > 0 and not seen.has(e.section) {
+      seen.set(e.section, true)
+      out.push(e.section)
+    }
+  }
+  return out
+}
+
+pub fn all_sections(doc: IniDoc) -> [str] {
+  var seen: Map<str, bool> = {}
+  var out: [str] = []
+  for e in doc.entries {
+    if not seen.has(e.section) {
+      seen.set(e.section, true)
+      out.push(e.section)
+    }
+  }
+  return out
+}
+
+pub fn keys(doc: IniDoc, section: str) -> [str] {
+  var out: [str] = []
+  for e in doc.entries {
+    if e.section == section {
+      out.push(e.key)
+    }
+  }
+  return out
+}
+
+pub fn values(doc: IniDoc, section: str) -> [str] {
+  var out: [str] = []
+  for e in doc.entries {
+    if e.section == section {
+      out.push(e.value)
+    }
+  }
+  return out
+}
+
+pub fn to_map(doc: IniDoc, section: str) -> Map<str, str> {
+  var out: Map<str, str> = {}
+  for e in doc.entries {
+    if e.section == section {
+      out.set(e.key, e.value)
+    }
+  }
+  return out
+}
+
+pub fn merge(a: IniDoc, b: IniDoc) -> IniDoc {
+  var entries: [IniEntry] = []
+  for e in a.entries { entries.push(e.clone()) }
+  for e in b.entries {
+    var found = false
+    var i: i64 = 0
+    while i < entries.len() {
+      if entries[i].section == e.section and entries[i].key == e.key {
+        entries[i] = e.clone()
+        found = true
+        break
+      }
+      i = i + 1
+    }
+    if not found { entries.push(e.clone()) }
+  }
+  return IniDoc { entries: entries }
+}
+
+pub fn serialize(doc: IniDoc) -> str {
+  var out = ""
+  for e in doc.entries {
+    if e.section.byte_len() == 0 {
+      out = "${out}${e.key} = ${e.value}\n"
+    }
+  }
+  for sec in sections(doc) {
+    out = "${out}[${sec}]\n"
+    for e in doc.entries {
+      if e.section == sec {
+        out = "${out}${e.key} = ${e.value}\n"
+      }
+    }
+  }
+  return out
+}

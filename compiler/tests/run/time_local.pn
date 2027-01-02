@@ -1,0 +1,43 @@
+import std.time
+
+fn main() {
+  let off_now = time.local_offset_seconds()
+  print(off_now >= -50400 and off_now <= 50400)
+
+  let ts = 1798639509
+  let off_at = time.local_offset_at(ts)
+  print(off_at >= -50400 and off_at <= 50400)
+
+  let utc_dt = time.from_unix(ts)
+  let loc_dt = time.from_unix_local(ts)
+  let to_loc = utc_dt.to_local()
+  print(loc_dt.unix() - ts == off_at, to_loc.unix() == loc_dt.unix(), to_loc.format() == loc_dt.format(), to_loc.weekday == loc_dt.weekday)
+
+  let ts_summer = 1782820800
+  let off_sum = time.local_offset_at(ts_summer)
+  let sum_utc = time.from_unix(ts_summer)
+  let sum_loc = time.from_unix_local(ts_summer)
+  print(sum_loc.unix() - ts_summer == off_sum, sum_utc.to_local().format() == sum_loc.format())
+
+  let nu = time.now()
+  let nl1 = time.now_local()
+  let nl2 = time.DateTime.now_local()
+  print(nl1.year >= 1970, nl1.month >= 1, nl1.month <= 12, nl1.day >= 1, nl1.day <= 31, nl1.format().byte_len() == 19)
+  print(nl2.year >= 1970, nl2.format().byte_len() == 19)
+  let d = nl1.unix() - nu.unix() - off_now
+  print(d >= -2 and d <= 2)
+  let d2 = nl2.unix() - nl1.unix()
+  print(d2 >= 0 and d2 <= 2)
+}
+
+test "local time helpers" {
+  let ts = 1798639509
+  let off = time.local_offset_at(ts)
+  assert off >= -50400 and off <= 50400
+  let a = time.from_unix_local(ts)
+  let b = time.from_unix(ts).to_local()
+  assert a.unix() - ts == off
+  assert a.format() == b.format()
+  assert time.now_local().year >= 1970
+  assert time.DateTime.now_local().year >= 1970
+}

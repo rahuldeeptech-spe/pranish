@@ -1,0 +1,1706 @@
+struct BtNode<K, V> {
+  keys: [K]
+  vals: [V]
+  kids: [i64]
+  leaf: bool
+}
+
+pub struct BTreeMap<K: Ord, V> {
+  nodes: [BtNode<K, V>]
+  root: i64
+  count: i64
+}
+
+pub struct Set<T> {
+  buckets: [[T]]
+  order: [T]
+  n: i64
+  cap: i64
+}
+
+pub struct Deque<T> {
+  buf: [T?]
+  head: i64
+  n: i64
+  cap: i64
+}
+
+pub struct BitSet {
+  words: [u64]
+  nbits: i64
+}
+
+pub struct RingBuffer<T> {
+  buf: [T?]
+  head: i64
+  n: i64
+  cap: i64
+}
+
+pub struct PriorityQueue<T: Ord> {
+  items: [T]
+  min_heap: bool
+}
+
+pub struct RangeIter {
+  cur: i64
+  end: i64
+}
+
+pub struct SliceIter<T> {
+  items: [T]
+  at: i64
+}
+
+fn hash_text(text: str) -> u64 {
+  var h: u64 = 0xCBF29CE484222325
+  let prime: u64 = 0x100000001B3
+  var i = 0
+  let n = text.byte_len()
+  while i < n {
+    h = h ^ (text.byte_at(i) as u64)
+    h = h *% prime
+    i += 1
+  }
+  return h
+}
+
+fn set_index<T>(item: T, cap: i64) -> i64 {
+  if cap <= 0 { return 0 }
+  let h = hash_text("${item}")
+  let width = u64.from(cap) ?? 1
+  let slot = h % width
+  return i64.from(slot) ?? 0
+}
+
+fn blank_rows<T>(cap: i64) -> [[T]] {
+  var rows: [[T]] = []
+  var i = 0
+  while i < cap {
+    let row: [T] = []
+    rows.push(row)
+    i += 1
+  }
+  return rows
+}
+
+fn copy_span<T>(items: [T], from: i64, until: i64) -> [T] {
+  var out: [T] = []
+  var i = from
+  while i < until and i < items.len() {
+    out.push(items[i].clone())
+    i += 1
+  }
+  return out
+}
+
+fn bt_leaf<K, V>() -> BtNode<K, V> {
+  let keys: [K] = []
+  let vals: [V] = []
+  let kids: [i64] = []
+  return BtNode { keys: keys, vals: vals, kids: kids, leaf: true }
+}
+
+fn bt_at<K: Ord>(keys: [K], key: K) -> i64 {
+  var at = 0
+  while at < keys.len() and keys[at] < key {
+    at += 1
+  }
+  return at
+}
+
+fn bt_hit<K: Ord>(keys: [K], at: i64, key: K) -> bool {
+  return at < keys.len() and keys[at] == key
+}
+
+fn bt_get<K: Ord, V>(tree: BTreeMap<K, V>, key: K) -> V? {
+  var cur = tree.root
+  while true {
+    let node = tree.nodes[cur].clone()
+    let at = bt_at(node.keys, key.clone())
+    if bt_hit(node.keys, at, key.clone()) {
+      return node.vals[at].clone()
+    }
+    if node.leaf or at >= node.kids.len() { return .None }
+    cur = node.kids[at]
+  }
+}
+
+fn bt_has<K: Ord, V>(tree: BTreeMap<K, V>, key: K) -> bool {
+  var cur = tree.root
+  while true {
+    let node = tree.nodes[cur].clone()
+    let at = bt_at(node.keys, key.clone())
+    if bt_hit(node.keys, at, key.clone()) { return true }
+    if node.leaf or at >= node.kids.len() { return false }
+    cur = node.kids[at]
+  }
+}
+
+fn bt_keys<K: Ord, V>(tree: BTreeMap<K, V>, idx: i64, mut out: [K]) {
+  let node = tree.nodes[idx].clone()
+  let n = node.keys.len()
+  var i = 0
+  while i < n {
+    if not node.leaf and i < node.kids.len() {
+      bt_keys(tree, node.kids[i], mut out)
+    }
+    out.push(node.keys[i].clone())
+    i += 1
+  }
+  if not node.leaf and n < node.kids.len() {
+    bt_keys(tree, node.kids[n], mut out)
+  }
+}
+
+fn bt_vals<K: Ord, V>(tree: BTreeMap<K, V>, idx: i64, mut out: [V]) {
+  let node = tree.nodes[idx].clone()
+  let n = node.keys.len()
+  var i = 0
+  while i < n {
+    if not node.leaf and i < node.kids.len() {
+      bt_vals(tree, node.kids[i], mut out)
+    }
+    out.push(node.vals[i].clone())
+    i += 1
+  }
+  if not node.leaf and n < node.kids.len() {
+    bt_vals(tree, node.kids[n], mut out)
+  }
+}
+
+fn bt_range<K: Ord, V>(tree: BTreeMap<K, V>, idx: i64, lo: K, hi: K, mut out: [K]) {
+  if hi < lo { return }
+  let node = tree.nodes[idx].clone()
+  let n = node.keys.len()
+  if n == 0 {
+    if not node.leaf and node.kids.len() > 0 {
+      bt_range(tree, node.kids[0], lo.clone(), hi.clone(), mut out)
+    }
+    return
+  }
+  var i = 0
+  while i < n {
+    if not node.leaf and i < node.kids.len() and lo < node.keys[i] {
+      bt_range(tree, node.kids[i], lo.clone(), hi.clone(), mut out)
+    }
+    if hi < node.keys[i] { return }
+    if node.keys[i] >= lo and node.keys[i] <= hi {
+      out.push(node.keys[i].clone())
+    }
+    i += 1
+  }
+  if not node.leaf and n < node.kids.len() and node.keys[n - 1] < hi {
+    bt_range(tree, node.kids[n], lo.clone(), hi.clone(), mut out)
+  }
+}
+
+fn bt_min<K: Ord, V>(tree: BTreeMap<K, V>) -> K? {
+  var cur = tree.root
+  while true {
+    let node = tree.nodes[cur].clone()
+    if node.keys.is_empty() { return .None }
+    if node.leaf or node.kids.is_empty() { return node.keys[0].clone() }
+    cur = node.kids[0]
+  }
+}
+
+fn bt_max<K: Ord, V>(tree: BTreeMap<K, V>) -> K? {
+  var cur = tree.root
+  while true {
+    let node = tree.nodes[cur].clone()
+    if node.keys.is_empty() { return .None }
+    if node.leaf or node.kids.is_empty() {
+      return node.keys[node.keys.len() - 1].clone()
+    }
+    cur = node.kids[node.kids.len() - 1]
+  }
+}
+
+fn bt_split<K: Ord, V>(mut tree: BTreeMap<K, V>, parent: i64, pos: i64) {
+  let p = tree.nodes[parent].clone()
+  if pos < 0 or pos >= p.kids.len() { return }
+  let child_i = p.kids[pos]
+  let child = tree.nodes[child_i].clone()
+  let n = child.keys.len()
+  if n < 3 { return }
+  let mid = n / 2
+  let median_k = child.keys[mid].clone()
+  let median_v = child.vals[mid].clone()
+  let left_keys = copy_span(child.keys, 0, mid)
+  let left_vals = copy_span(child.vals, 0, mid)
+  let right_keys = copy_span(child.keys, mid + 1, n)
+  let right_vals = copy_span(child.vals, mid + 1, n)
+  var left_kids: [i64] = []
+  var right_kids: [i64] = []
+  if not child.leaf {
+    left_kids = copy_span(child.kids, 0, mid + 1)
+    right_kids = copy_span(child.kids, mid + 1, child.kids.len())
+  }
+  let left = BtNode { keys: left_keys, vals: left_vals, kids: left_kids, leaf: child.leaf }
+  let right = BtNode { keys: right_keys, vals: right_vals, kids: right_kids, leaf: child.leaf }
+  tree.nodes[child_i] = left
+  tree.nodes.push(right)
+  let right_i = tree.nodes.len() - 1
+  var parent2 = tree.nodes[parent].clone()
+  parent2.keys.insert(pos, median_k)
+  parent2.vals.insert(pos, median_v)
+  parent2.kids.insert(pos + 1, right_i)
+  tree.nodes[parent] = parent2
+}
+
+fn bt_place<K: Ord, V>(mut tree: BTreeMap<K, V>, idx: i64, key: K, value: V) {
+  var cur = idx
+  while true {
+    let node = tree.nodes[cur].clone()
+    let at = bt_at(node.keys, key.clone())
+    if bt_hit(node.keys, at, key.clone()) {
+      var updated = node.clone()
+      updated.vals[at] = value.clone()
+      tree.nodes[cur] = updated
+      return
+    }
+    if node.leaf {
+      var updated = node.clone()
+      updated.keys.insert(at, key.clone())
+      updated.vals.insert(at, value.clone())
+      tree.nodes[cur] = updated
+      tree.count += 1
+      return
+    }
+    let child = node.kids[at]
+    if tree.nodes[child].keys.len() >= 3 {
+      bt_split(mut tree, cur, at)
+    } else {
+      cur = child
+    }
+  }
+}
+
+fn bt_insert<K: Ord, V>(mut tree: BTreeMap<K, V>, key: K, value: V) {
+  let root_n = tree.nodes[tree.root].keys.len()
+  if root_n >= 3 {
+    let old = tree.root
+    let keys: [K] = []
+    let vals: [V] = []
+    var kids: [i64] = []
+    kids.push(old)
+    let nu = BtNode { keys: keys, vals: vals, kids: kids, leaf: false }
+    tree.nodes.push(nu)
+    tree.root = tree.nodes.len() - 1
+    let nr = tree.root
+    bt_split(mut tree, nr, 0)
+  }
+  let start = tree.root
+  bt_place(mut tree, start, key.clone(), value.clone())
+}
+
+fn bt_leftmost<K: Ord, V>(tree: BTreeMap<K, V>, idx: i64) -> i64 {
+  var cur = idx
+  while true {
+    let node = tree.nodes[cur].clone()
+    if node.leaf or node.kids.is_empty() { return cur }
+    cur = node.kids[0]
+  }
+}
+
+fn bt_rightmost<K: Ord, V>(tree: BTreeMap<K, V>, idx: i64) -> i64 {
+  var cur = idx
+  while true {
+    let node = tree.nodes[cur].clone()
+    if node.leaf or node.kids.is_empty() { return cur }
+    cur = node.kids[node.kids.len() - 1]
+  }
+}
+
+fn bt_borrow_left<K: Ord, V>(mut tree: BTreeMap<K, V>, parent: i64, i: i64) {
+  var p = tree.nodes[parent].clone()
+  let left_i = p.kids[i - 1]
+  let child_i = p.kids[i]
+  var left = tree.nodes[left_i].clone()
+  var child = tree.nodes[child_i].clone()
+  let last = left.keys.len() - 1
+  let up_k = left.keys.remove(last)
+  let up_v = left.vals.remove(last)
+  let down_k = p.keys[i - 1].clone()
+  let down_v = p.vals[i - 1].clone()
+  p.keys[i - 1] = up_k
+  p.vals[i - 1] = up_v
+  child.keys.insert(0, down_k)
+  child.vals.insert(0, down_v)
+  if not left.leaf {
+    let lc = left.kids.len() - 1
+    let kid = left.kids.remove(lc)
+    child.kids.insert(0, kid)
+  }
+  tree.nodes[parent] = p
+  tree.nodes[left_i] = left
+  tree.nodes[child_i] = child
+}
+
+fn bt_borrow_right<K: Ord, V>(mut tree: BTreeMap<K, V>, parent: i64, i: i64) {
+  var p = tree.nodes[parent].clone()
+  let child_i = p.kids[i]
+  let right_i = p.kids[i + 1]
+  var child = tree.nodes[child_i].clone()
+  var right = tree.nodes[right_i].clone()
+  let down_k = p.keys[i].clone()
+  let down_v = p.vals[i].clone()
+  let up_k = right.keys.remove(0)
+  let up_v = right.vals.remove(0)
+  p.keys[i] = up_k
+  p.vals[i] = up_v
+  child.keys.push(down_k)
+  child.vals.push(down_v)
+  if not right.leaf {
+    let kid = right.kids.remove(0)
+    child.kids.push(kid)
+  }
+  tree.nodes[parent] = p
+  tree.nodes[child_i] = child
+  tree.nodes[right_i] = right
+}
+
+fn bt_merge<K: Ord, V>(mut tree: BTreeMap<K, V>, parent: i64, i: i64) {
+  var p = tree.nodes[parent].clone()
+  let left_i = p.kids[i]
+  let right_i = p.kids[i + 1]
+  var left = tree.nodes[left_i].clone()
+  let right = tree.nodes[right_i].clone()
+  let sep_k = p.keys.remove(i)
+  let sep_v = p.vals.remove(i)
+  let _drop = p.kids.remove(i + 1)
+  left.keys.push(sep_k)
+  left.vals.push(sep_v)
+  var j = 0
+  while j < right.keys.len() {
+    left.keys.push(right.keys[j].clone())
+    left.vals.push(right.vals[j].clone())
+    j += 1
+  }
+  if not left.leaf {
+    j = 0
+    while j < right.kids.len() {
+      left.kids.push(right.kids[j])
+      j += 1
+    }
+  }
+  tree.nodes[parent] = p
+  tree.nodes[left_i] = left
+}
+
+fn bt_fill<K: Ord, V>(mut tree: BTreeMap<K, V>, parent: i64, i: i64) {
+  let p = tree.nodes[parent].clone()
+  if i < 0 or i >= p.kids.len() { return }
+  let child_i = p.kids[i]
+  if tree.nodes[child_i].keys.len() >= 2 { return }
+  if i > 0 {
+    let left_i = p.kids[i - 1]
+    if tree.nodes[left_i].keys.len() >= 2 {
+      bt_borrow_left(mut tree, parent, i)
+      return
+    }
+  }
+  if i + 1 < p.kids.len() {
+    let right_i = p.kids[i + 1]
+    if tree.nodes[right_i].keys.len() >= 2 {
+      bt_borrow_right(mut tree, parent, i)
+      return
+    }
+  }
+  if i + 1 < p.kids.len() {
+    bt_merge(mut tree, parent, i)
+  } else if i > 0 {
+    bt_merge(mut tree, parent, i - 1)
+  }
+}
+
+fn bt_remove_here<K: Ord, V>(mut tree: BTreeMap<K, V>, idx: i64, at: i64) -> bool {
+  let node = tree.nodes[idx].clone()
+  let left_i = node.kids[at]
+  let right_i = node.kids[at + 1]
+  if tree.nodes[left_i].keys.len() >= 2 {
+    let leaf = bt_rightmost(tree, left_i)
+    let leaf_node = tree.nodes[leaf].clone()
+    let last = leaf_node.keys.len() - 1
+    let pk = leaf_node.keys[last].clone()
+    let pv = leaf_node.vals[last].clone()
+    let _ok = bt_remove_at(mut tree, left_i, pk.clone())
+    var updated = tree.nodes[idx].clone()
+    updated.keys[at] = pk
+    updated.vals[at] = pv
+    tree.nodes[idx] = updated
+    return true
+  }
+  if tree.nodes[right_i].keys.len() >= 2 {
+    let leaf = bt_leftmost(tree, right_i)
+    let leaf_node = tree.nodes[leaf].clone()
+    let sk = leaf_node.keys[0].clone()
+    let sv = leaf_node.vals[0].clone()
+    let _ok = bt_remove_at(mut tree, right_i, sk.clone())
+    var updated = tree.nodes[idx].clone()
+    updated.keys[at] = sk
+    updated.vals[at] = sv
+    tree.nodes[idx] = updated
+    return true
+  }
+  let sep = node.keys[at].clone()
+  bt_merge(mut tree, idx, at)
+  return bt_remove_at(mut tree, left_i, sep)
+}
+
+fn bt_remove_at<K: Ord, V>(mut tree: BTreeMap<K, V>, idx: i64, key: K) -> bool {
+  let node = tree.nodes[idx].clone()
+  let at = bt_at(node.keys, key.clone())
+  let found = bt_hit(node.keys, at, key.clone())
+  if node.leaf {
+    if not found { return false }
+    var updated = node.clone()
+    let _k = updated.keys.remove(at)
+    let _v = updated.vals.remove(at)
+    tree.nodes[idx] = updated
+    tree.count -= 1
+    return true
+  }
+  if found {
+    return bt_remove_here(mut tree, idx, at)
+  }
+  bt_fill(mut tree, idx, at)
+  let parent = tree.nodes[idx].clone()
+  let at2 = bt_at(parent.keys, key.clone())
+  if bt_hit(parent.keys, at2, key.clone()) {
+    return bt_remove_here(mut tree, idx, at2)
+  }
+  if at2 >= parent.kids.len() { return false }
+  let child = parent.kids[at2]
+  return bt_remove_at(mut tree, child, key.clone())
+}
+
+fn bt_remove<K: Ord, V>(mut tree: BTreeMap<K, V>, key: K) -> bool {
+  let r = tree.root
+  let removed = bt_remove_at(mut tree, r, key.clone())
+  let root = tree.nodes[tree.root].clone()
+  if root.keys.is_empty() and not root.leaf and root.kids.len() > 0 {
+    tree.root = root.kids[0]
+  }
+  return removed
+}
+
+fn deque_grow<T>(mut d: Deque<T>) {
+  var ncap = d.cap * 2
+  if ncap < 8 { ncap = 8 }
+  var nbuf: [T?] = []
+  var i = 0
+  while i < ncap {
+    let hole: T? = .None
+    nbuf.push(hole)
+    i += 1
+  }
+  if d.cap > 0 {
+    var j = 0
+    while j < d.n {
+      let idx = (d.head + j) % d.cap
+      nbuf[j] = d.buf[idx].clone()
+      j += 1
+    }
+  }
+  d.buf = nbuf
+  d.head = 0
+  d.cap = ncap
+}
+
+fn deque_list<T>(d: Deque<T>) -> [T] {
+  var out: [T] = []
+  if d.cap == 0 or d.n == 0 { return out }
+  var i = 0
+  while i < d.n {
+    let idx = (d.head + i) % d.cap
+    let slot = d.buf[idx].clone()
+    let v = slot else {
+      i += 1
+      continue
+    }
+    out.push(v)
+    i += 1
+  }
+  return out
+}
+
+fn bit_zero() -> u64 {
+  return 0
+}
+
+fn bit_ensure(mut b: BitSet, i: i64) {
+  if i < 0 { return }
+  let need = i + 1
+  if need > b.nbits { b.nbits = need }
+  let words = (b.nbits + 63) / 64
+  while b.words.len() < words {
+    b.words.push(bit_zero())
+  }
+}
+
+fn bit_mask(i: i64) -> u64 {
+  let one: u64 = 1
+  let sh = u64.from(i % 64) ?? 0
+  return one << sh
+}
+
+fn popcount(x: u64) -> i64 {
+  var n = 0
+  var v = x
+  let one: u64 = 1
+  var k = 0
+  while v != 0 and k < 64 {
+    if (v & one) == one { n += 1 }
+    v = v >> one
+    k += 1
+  }
+  return n
+}
+
+fn ring_list<T>(r: RingBuffer<T>) -> [T] {
+  var out: [T] = []
+  if r.cap == 0 or r.n == 0 { return out }
+  var i = 0
+  while i < r.n {
+    let idx = (r.head + i) % r.cap
+    let slot = r.buf[idx].clone()
+    let v = slot else {
+      i += 1
+      continue
+    }
+    out.push(v)
+    i += 1
+  }
+  return out
+}
+
+fn heap_before<T: Ord>(min_heap: bool, a: T, b: T) -> bool {
+  if min_heap { return a < b }
+  return b < a
+}
+
+impl Set<T> {
+  pub fn new() -> Set<T> {
+    let buckets: [[T]] = blank_rows(8)
+    let order: [T] = []
+    return Set { buckets: buckets, order: order, n: 0, cap: 8 }
+  }
+
+  pub fn len(self) -> i64 {
+    return self.n
+  }
+
+  pub fn is_empty(self) -> bool {
+    return self.n == 0
+  }
+
+  pub fn contains(self, item: T) -> bool {
+    if self.cap <= 0 { return false }
+    let b = set_index(item.clone(), self.cap)
+    var i = 0
+    while i < self.buckets[b].len() {
+      if self.buckets[b][i] == item { return true }
+      i += 1
+    }
+    return false
+  }
+
+  pub fn insert(mut self, item: T) -> bool {
+    if self.contains(item.clone()) { return false }
+    if self.n >= self.cap {
+      let ncap = if self.cap < 8 { 8 } else { self.cap * 2 }
+      var rows: [[T]] = blank_rows(ncap)
+      var i = 0
+      while i < self.order.len() {
+        let kept = self.order[i].clone()
+        let b = set_index(kept.clone(), ncap)
+        rows[b].push(kept)
+        i += 1
+      }
+      self.buckets = rows
+      self.cap = ncap
+    }
+    let b = set_index(item.clone(), self.cap)
+    self.buckets[b].push(item.clone())
+    self.order.push(item.clone())
+    self.n += 1
+    return true
+  }
+
+  pub fn remove(mut self, item: T) -> bool {
+    if self.cap <= 0 { return false }
+    let b = set_index(item.clone(), self.cap)
+    var i = 0
+    var found = false
+    while i < self.buckets[b].len() {
+      if self.buckets[b][i] == item {
+        let _gone = self.buckets[b].remove(i)
+        found = true
+        break
+      }
+      i += 1
+    }
+    if not found { return false }
+    var j = 0
+    while j < self.order.len() {
+      if self.order[j] == item {
+        let _gone = self.order.remove(j)
+        break
+      }
+      j += 1
+    }
+    self.n -= 1
+    return true
+  }
+
+  pub fn clear(mut self) {
+    self.order.clear()
+    self.n = 0
+    self.cap = 8
+    self.buckets = blank_rows(8)
+  }
+
+  pub fn to_list(self) -> [T] {
+    return self.order.clone()
+  }
+
+  pub fn union(self, other: Set<T>) -> Set<T> {
+    var out: Set<T> = Set.new()
+    var i = 0
+    while i < self.order.len() {
+      out.insert(self.order[i].clone())
+      i += 1
+    }
+    i = 0
+    while i < other.order.len() {
+      out.insert(other.order[i].clone())
+      i += 1
+    }
+    return out
+  }
+
+  pub fn intersection(self, other: Set<T>) -> Set<T> {
+    var out: Set<T> = Set.new()
+    var i = 0
+    while i < self.order.len() {
+      let item = self.order[i].clone()
+      if other.contains(item.clone()) { out.insert(item) }
+      i += 1
+    }
+    return out
+  }
+
+  pub fn difference(self, other: Set<T>) -> Set<T> {
+    var out: Set<T> = Set.new()
+    var i = 0
+    while i < self.order.len() {
+      let item = self.order[i].clone()
+      if not other.contains(item.clone()) { out.insert(item) }
+      i += 1
+    }
+    return out
+  }
+
+  pub fn is_subset(self, other: Set<T>) -> bool {
+    var i = 0
+    while i < self.order.len() {
+      if not other.contains(self.order[i].clone()) { return false }
+      i += 1
+    }
+    return true
+  }
+
+  pub fn is_superset(self, other: Set<T>) -> bool {
+    return other.is_subset(self)
+  }
+}
+
+impl BTreeMap<K, V> {
+  pub fn new() -> BTreeMap<K, V> {
+    var nodes: [BtNode<K, V>] = []
+    nodes.push(bt_leaf())
+    return BTreeMap { nodes: nodes, root: 0, count: 0 }
+  }
+
+  pub fn len(self) -> i64 {
+    return self.count
+  }
+
+  pub fn is_empty(self) -> bool {
+    return self.count == 0
+  }
+
+  pub fn clear(mut self) {
+    var nodes: [BtNode<K, V>] = []
+    nodes.push(bt_leaf())
+    self.nodes = nodes
+    self.root = 0
+    self.count = 0
+  }
+
+  pub fn insert(mut self, key: K, value: V) {
+    bt_insert(mut self, key.clone(), value.clone())
+  }
+
+  pub fn get(self, key: K) -> V? {
+    return bt_get(self, key.clone())
+  }
+
+  pub fn get_or(self, key: K, default: V) -> V {
+    let v = self.get(key.clone())
+    let r = v else { return default.clone() }
+    return r
+  }
+
+  pub fn contains_key(self, key: K) -> bool {
+    return bt_has(self, key.clone())
+  }
+
+  pub fn remove(mut self, key: K) -> bool {
+    return bt_remove(mut self, key.clone())
+  }
+
+  pub fn keys(self) -> [K] {
+    var out: [K] = []
+    let r = self.root
+    bt_keys(self, r, mut out)
+    return out
+  }
+
+  pub fn values(self) -> [V] {
+    var out: [V] = []
+    let r = self.root
+    bt_vals(self, r, mut out)
+    return out
+  }
+
+  pub fn min_key(self) -> K? {
+    return bt_min(self)
+  }
+
+  pub fn max_key(self) -> K? {
+    return bt_max(self)
+  }
+
+  pub fn range(self, lo: K, hi: K) -> [K] {
+    var out: [K] = []
+    let r = self.root
+    bt_range(self, r, lo.clone(), hi.clone(), mut out)
+    return out
+  }
+}
+
+impl Deque<T> {
+  pub fn new() -> Deque<T> {
+    let buf: [T?] = []
+    return Deque { buf: buf, head: 0, n: 0, cap: 0 }
+  }
+
+  pub fn len(self) -> i64 {
+    return self.n
+  }
+
+  pub fn is_empty(self) -> bool {
+    return self.n == 0
+  }
+
+  pub fn clear(mut self) {
+    self.buf.clear()
+    self.head = 0
+    self.n = 0
+    self.cap = 0
+  }
+
+  pub fn push_back(mut self, item: T) {
+    if self.n == self.cap { deque_grow(mut self) }
+    if self.cap == 0 { return }
+    let idx = (self.head + self.n) % self.cap
+    self.buf[idx] = .Some(item.clone())
+    self.n += 1
+  }
+
+  pub fn push_front(mut self, item: T) {
+    if self.n == self.cap { deque_grow(mut self) }
+    if self.cap == 0 { return }
+    self.head -= 1
+    if self.head < 0 { self.head += self.cap }
+    let idx = self.head
+    self.buf[idx] = .Some(item.clone())
+    self.n += 1
+  }
+
+  pub fn pop_front(mut self) -> T? {
+    if self.n == 0 or self.cap == 0 { return .None }
+    let idx = self.head
+    let slot = self.buf[idx].clone()
+    let hole: T? = .None
+    self.buf[idx] = hole
+    self.head = (self.head + 1) % self.cap
+    self.n -= 1
+    if self.n == 0 { self.head = 0 }
+    return slot
+  }
+
+  pub fn pop_back(mut self) -> T? {
+    if self.n == 0 or self.cap == 0 { return .None }
+    let idx = (self.head + self.n - 1) % self.cap
+    let slot = self.buf[idx].clone()
+    let hole: T? = .None
+    self.buf[idx] = hole
+    self.n -= 1
+    if self.n == 0 { self.head = 0 }
+    return slot
+  }
+
+  pub fn peek_front(self) -> T? {
+    if self.n == 0 or self.cap == 0 { return .None }
+    return self.buf[self.head].clone()
+  }
+
+  pub fn peek_back(self) -> T? {
+    if self.n == 0 or self.cap == 0 { return .None }
+    let idx = (self.head + self.n - 1) % self.cap
+    return self.buf[idx].clone()
+  }
+
+  pub fn to_list(self) -> [T] {
+    return deque_list(self)
+  }
+
+  pub fn contains(self, item: T) -> bool {
+    let lst = self.to_list()
+    var i = 0
+    while i < lst.len() {
+      if lst[i] == item { return true }
+      i += 1
+    }
+    return false
+  }
+}
+
+impl BitSet {
+  pub fn new() -> BitSet {
+    let words: [u64] = []
+    return BitSet { words: words, nbits: 0 }
+  }
+
+  pub fn with_capacity(nbits: i64) -> BitSet {
+    var b = BitSet.new()
+    if nbits > 0 { bit_ensure(mut b, nbits - 1) }
+    return b
+  }
+
+  pub fn len(self) -> i64 {
+    return self.nbits
+  }
+
+  pub fn set(mut self, i: i64) {
+    if i < 0 { return }
+    bit_ensure(mut self, i)
+    let w = i / 64
+    self.words[w] = self.words[w] | bit_mask(i)
+  }
+
+  pub fn clear_bit(mut self, i: i64) {
+    if i < 0 or i >= self.nbits { return }
+    let w = i / 64
+    self.words[w] = self.words[w] & ~bit_mask(i)
+  }
+
+  pub fn toggle(mut self, i: i64) {
+    if i < 0 { return }
+    let on = self.test_bit(i)
+    if on {
+      self.clear_bit(i)
+    } else {
+      self.set(i)
+    }
+  }
+
+  pub fn test_bit(self, i: i64) -> bool {
+    if i < 0 or i >= self.nbits { return false }
+    let w = i / 64
+    return (self.words[w] & bit_mask(i)) != bit_zero()
+  }
+
+  pub fn count_ones(self) -> i64 {
+    var n = 0
+    var i = 0
+    while i < self.words.len() {
+      n += popcount(self.words[i])
+      i += 1
+    }
+    return n
+  }
+
+  pub fn union_with(mut self, other: BitSet) {
+    if other.nbits > 0 { bit_ensure(mut self, other.nbits - 1) }
+    var i = 0
+    while i < self.words.len() and i < other.words.len() {
+      self.words[i] = self.words[i] | other.words[i]
+      i += 1
+    }
+  }
+
+  pub fn intersect_with(mut self, other: BitSet) {
+    var i = 0
+    while i < self.words.len() {
+      if i < other.words.len() {
+        self.words[i] = self.words[i] & other.words[i]
+      } else {
+        self.words[i] = bit_zero()
+      }
+      i += 1
+    }
+  }
+
+  pub fn to_list(self) -> [i64] {
+    var out: [i64] = []
+    var i = 0
+    while i < self.nbits {
+      if self.test_bit(i) { out.push(i) }
+      i += 1
+    }
+    return out
+  }
+
+  pub fn clear_all(mut self) {
+    var i = 0
+    while i < self.words.len() {
+      self.words[i] = bit_zero()
+      i += 1
+    }
+  }
+}
+
+impl RingBuffer<T> {
+  pub fn new(cap: i64) -> RingBuffer<T> {
+    let n = if cap < 0 { 0 } else { cap }
+    var buf: [T?] = []
+    var i = 0
+    while i < n {
+      let hole: T? = .None
+      buf.push(hole)
+      i += 1
+    }
+    return RingBuffer { buf: buf, head: 0, n: 0, cap: n }
+  }
+
+  pub fn len(self) -> i64 {
+    return self.n
+  }
+
+  pub fn capacity(self) -> i64 {
+    return self.cap
+  }
+
+  pub fn is_empty(self) -> bool {
+    return self.n == 0
+  }
+
+  pub fn is_full(self) -> bool {
+    return self.n == self.cap
+  }
+
+  pub fn push(mut self, item: T) -> bool {
+    if self.cap == 0 or self.n == self.cap { return false }
+    let idx = (self.head + self.n) % self.cap
+    self.buf[idx] = .Some(item.clone())
+    self.n += 1
+    return true
+  }
+
+  pub fn pop(mut self) -> T? {
+    if self.n == 0 or self.cap == 0 { return .None }
+    let idx = self.head
+    let slot = self.buf[idx].clone()
+    let hole: T? = .None
+    self.buf[idx] = hole
+    self.head = (self.head + 1) % self.cap
+    self.n -= 1
+    if self.n == 0 { self.head = 0 }
+    return slot
+  }
+
+  pub fn peek(self) -> T? {
+    if self.n == 0 or self.cap == 0 { return .None }
+    return self.buf[self.head].clone()
+  }
+
+  pub fn to_list(self) -> [T] {
+    return ring_list(self)
+  }
+}
+
+impl PriorityQueue<T> {
+  pub fn new_min() -> PriorityQueue<T> {
+    let items: [T] = []
+    return PriorityQueue { items: items, min_heap: true }
+  }
+
+  pub fn new_max() -> PriorityQueue<T> {
+    let items: [T] = []
+    return PriorityQueue { items: items, min_heap: false }
+  }
+
+  pub fn len(self) -> i64 {
+    return self.items.len()
+  }
+
+  pub fn is_empty(self) -> bool {
+    return self.items.is_empty()
+  }
+
+  pub fn clear(mut self) {
+    self.items.clear()
+  }
+
+  pub fn peek(self) -> T? {
+    if self.items.is_empty() { return .None }
+    return self.items[0].clone()
+  }
+
+  pub fn push(mut self, item: T) {
+    self.items.push(item.clone())
+    var i = self.items.len() - 1
+    let min_heap = self.min_heap
+    while i > 0 {
+      let p = (i - 1) / 2
+      if not heap_before(min_heap, self.items[i].clone(), self.items[p].clone()) { break }
+      let held = self.items[p].clone()
+      self.items[p] = self.items[i].clone()
+      self.items[i] = held
+      i = p
+    }
+  }
+
+  pub fn pop(mut self) -> T? {
+    if self.items.is_empty() { return .None }
+    let top = self.items[0].clone()
+    let last = self.items.len() - 1
+    if last == 0 {
+      let _gone = self.items.remove(0)
+      return top
+    }
+    self.items[0] = self.items[last].clone()
+    let _gone = self.items.remove(last)
+    var i = 0
+    let n = self.items.len()
+    let min_heap = self.min_heap
+    while true {
+      let left = i * 2 + 1
+      let right = left + 1
+      var best = i
+      if left < n and heap_before(min_heap, self.items[left].clone(), self.items[best].clone()) {
+        best = left
+      }
+      if right < n and heap_before(min_heap, self.items[right].clone(), self.items[best].clone()) {
+        best = right
+      }
+      if best == i { break }
+      let held = self.items[i].clone()
+      self.items[i] = self.items[best].clone()
+      self.items[best] = held
+      i = best
+    }
+    return top
+  }
+}
+
+impl RangeIter {
+  pub fn new(start: i64, end: i64) -> RangeIter {
+    return RangeIter { cur: start, end: end }
+  }
+
+  pub fn next(mut self) -> i64? {
+    if self.cur >= self.end { return .None }
+    let v = self.cur
+    self.cur += 1
+    return v
+  }
+
+  pub fn collect(mut self) -> [i64] {
+    var out: [i64] = []
+    while true {
+      let v = self.next() else { break }
+      out.push(v)
+    }
+    return out
+  }
+
+  pub fn count(mut self) -> i64 {
+    var n = 0
+    while true {
+      let _v = self.next() else { break }
+      n += 1
+    }
+    return n
+  }
+
+  pub fn fold<A>(mut self, start: A, step: fn(A, i64) -> A) -> A {
+    var acc = start.clone()
+    while true {
+      let v = self.next() else { break }
+      let next = step(acc.clone(), v)
+      acc = next
+    }
+    return acc
+  }
+}
+
+impl SliceIter<T> {
+  pub fn new(take items: [T]) -> SliceIter<T> {
+    return SliceIter { items: items, at: 0 }
+  }
+
+  pub fn next(mut self) -> T? {
+    if self.at >= self.items.len() { return .None }
+    let v = self.items[self.at].clone()
+    self.at += 1
+    return v
+  }
+
+  pub fn collect(mut self) -> [T] {
+    var out: [T] = []
+    while true {
+      let v = self.next() else { break }
+      out.push(v)
+    }
+    return out
+  }
+
+  pub fn count(mut self) -> i64 {
+    var n = 0
+    while true {
+      let _v = self.next() else { break }
+      n += 1
+    }
+    return n
+  }
+
+  pub fn fold<A>(mut self, start: A, step: fn(A, T) -> A) -> A {
+    var acc = start.clone()
+    while true {
+      let v = self.next() else { break }
+      let next = step(acc.clone(), v.clone())
+      acc = next
+    }
+    return acc
+  }
+}
+
+struct TrieNode {
+  keys: [str]
+  kids: [i64]
+  terminal: bool
+}
+
+pub struct Trie {
+  nodes: [TrieNode]
+  root: i64
+  count: i64
+}
+
+fn trie_empty_node() -> TrieNode {
+  let keys: [str] = []
+  let kids: [i64] = []
+  return TrieNode { keys: keys, kids: kids, terminal: false }
+}
+
+fn trie_find_key(keys: [str], ch: str) -> i64 {
+  var lo = 0
+  var hi = keys.len()
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    if keys[mid] < ch {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  return lo
+}
+
+fn trie_has_word(t: Trie, idx: i64) -> bool {
+  let node = t.nodes[idx].clone()
+  if node.terminal { return true }
+  var i = 0
+  while i < node.kids.len() {
+    if trie_has_word(t, node.kids[i]) { return true }
+    i += 1
+  }
+  return false
+}
+
+fn trie_collect(t: Trie, idx: i64, acc: str, mut out: [str]) {
+  let node = t.nodes[idx].clone()
+  if node.terminal {
+    out.push(acc)
+  }
+  var i = 0
+  while i < node.keys.len() {
+    trie_collect(t, node.kids[i], "${acc}${node.keys[i]}", mut out)
+    i += 1
+  }
+}
+
+impl Trie {
+  pub fn new() -> Trie {
+    var nodes: [TrieNode] = []
+    nodes.push(trie_empty_node())
+    return Trie { nodes: nodes, root: 0, count: 0 }
+  }
+
+  pub fn len(self) -> i64 {
+    return self.count
+  }
+
+  pub fn is_empty(self) -> bool {
+    return self.count == 0
+  }
+
+  pub fn insert(mut self, word: str) {
+    let cs = word.chars()
+    var cur = self.root
+    var i = 0
+    while i < cs.len() {
+      let ch = cs[i]
+      let pos = trie_find_key(self.nodes[cur].keys, ch)
+      if pos < self.nodes[cur].keys.len() and self.nodes[cur].keys[pos] == ch {
+        cur = self.nodes[cur].kids[pos]
+      } else {
+        self.nodes.push(trie_empty_node())
+        let kid = self.nodes.len() - 1
+        self.nodes[cur].keys.insert(pos, ch)
+        self.nodes[cur].kids.insert(pos, kid)
+        cur = kid
+      }
+      i += 1
+    }
+    if not self.nodes[cur].terminal {
+      self.nodes[cur].terminal = true
+      self.count += 1
+    }
+  }
+
+  pub fn contains(self, word: str) -> bool {
+    let cs = word.chars()
+    var cur = self.root
+    var i = 0
+    while i < cs.len() {
+      let ch = cs[i]
+      let node = self.nodes[cur].clone()
+      let pos = trie_find_key(node.keys, ch)
+      if pos >= node.keys.len() or node.keys[pos] != ch {
+        return false
+      }
+      cur = node.kids[pos]
+      i += 1
+    }
+    return self.nodes[cur].terminal
+  }
+
+  pub fn starts_with(self, prefix: str) -> bool {
+    let cs = prefix.chars()
+    var cur = self.root
+    var i = 0
+    while i < cs.len() {
+      let ch = cs[i]
+      let node = self.nodes[cur].clone()
+      let pos = trie_find_key(node.keys, ch)
+      if pos >= node.keys.len() or node.keys[pos] != ch {
+        return false
+      }
+      cur = node.kids[pos]
+      i += 1
+    }
+    return trie_has_word(self, cur)
+  }
+
+  pub fn words_with_prefix(self, prefix: str) -> [str] {
+    let cs = prefix.chars()
+    var cur = self.root
+    var i = 0
+    while i < cs.len() {
+      let ch = cs[i]
+      let node = self.nodes[cur].clone()
+      let pos = trie_find_key(node.keys, ch)
+      if pos >= node.keys.len() or node.keys[pos] != ch {
+        let empty: [str] = []
+        return empty
+      }
+      cur = node.kids[pos]
+      i += 1
+    }
+    var out: [str] = []
+    trie_collect(self, cur, prefix, mut out)
+    return out
+  }
+
+  pub fn remove(mut self, word: str) -> bool {
+    let cs = word.chars()
+    var cur = self.root
+    var path: [(i64, i64)] = []
+    var i = 0
+    while i < cs.len() {
+      let ch = cs[i]
+      let pos = trie_find_key(self.nodes[cur].keys, ch)
+      if pos >= self.nodes[cur].keys.len() or self.nodes[cur].keys[pos] != ch {
+        return false
+      }
+      path.push((cur, pos))
+      cur = self.nodes[cur].kids[pos]
+      i += 1
+    }
+    if not self.nodes[cur].terminal {
+      return false
+    }
+    self.nodes[cur].terminal = false
+    self.count -= 1
+    while path.len() > 0 {
+      let step = path.remove(path.len() - 1)
+      let p_idx = step.0
+      let k_pos = step.1
+      let c_idx = self.nodes[p_idx].kids[k_pos]
+      if not self.nodes[c_idx].terminal and self.nodes[c_idx].kids.is_empty() {
+        let _k = self.nodes[p_idx].keys.remove(k_pos)
+        let _kid = self.nodes[p_idx].kids.remove(k_pos)
+      } else {
+        break
+      }
+    }
+    return true
+  }
+}
+
+struct RopeNode {
+  text: str
+  left: i64
+  right: i64
+  weight: i64
+  total: i64
+  height: i64
+}
+
+pub struct Rope {
+  nodes: [RopeNode]
+  root: i64
+}
+
+fn rope_str_slice(s: str, lo: i64, hi: i64) -> str {
+  if lo >= hi { return "" }
+  if s.len() == s.byte_len() {
+    return s.slice(lo, hi)
+  }
+  let cs = s.chars()
+  var parts: [str] = []
+  var i = lo
+  while i < hi and i < cs.len() {
+    parts.push(cs[i])
+    i += 1
+  }
+  return parts.join("")
+}
+
+fn rope_char_at_leaf(s: str, i: i64) -> str {
+  if s.len() == s.byte_len() {
+    return s.slice(i, i + 1)
+  }
+  let cs = s.chars()
+  return cs[i]
+}
+
+fn rope_height(nodes: [RopeNode], idx: i64) -> i64 {
+  if idx < 0 { return 0 }
+  return nodes[idx].height
+}
+
+fn rope_new_leaf(mut nodes: [RopeNode], text: str) -> i64 {
+  let n = text.len()
+  if n == 0 { return -1 }
+  nodes.push(RopeNode { text: text, left: -1, right: -1, weight: n, total: n, height: 1 })
+  return nodes.len() - 1
+}
+
+fn rope_make_branch(mut nodes: [RopeNode], left: i64, right: i64) -> i64 {
+  if left < 0 { return right }
+  if right < 0 { return left }
+  let wl = nodes[left].total
+  let wr = nodes[right].total
+  let hl = nodes[left].height
+  let hr = nodes[right].height
+  let h = 1 + (if hl > hr { hl } else { hr })
+  nodes.push(RopeNode { text: "", left: left, right: right, weight: wl, total: wl + wr, height: h })
+  return nodes.len() - 1
+}
+
+fn rope_rotate_right(mut nodes: [RopeNode], y: i64) -> i64 {
+  let x = nodes[y].left
+  let t2 = nodes[x].right
+  let new_y = rope_make_branch(mut nodes, t2, nodes[y].right)
+  return rope_make_branch(mut nodes, nodes[x].left, new_y)
+}
+
+fn rope_rotate_left(mut nodes: [RopeNode], x: i64) -> i64 {
+  let y = nodes[x].right
+  let t2 = nodes[y].left
+  let new_x = rope_make_branch(mut nodes, nodes[x].left, t2)
+  return rope_make_branch(mut nodes, new_x, nodes[y].right)
+}
+
+fn rope_balance(mut nodes: [RopeNode], idx: i64) -> i64 {
+  if idx < 0 or nodes[idx].left < 0 { return idx }
+  let l = nodes[idx].left
+  let r = nodes[idx].right
+  let hl = rope_height(nodes, l)
+  let hr = rope_height(nodes, r)
+  if hl - hr > 1 {
+    let ll = rope_height(nodes, nodes[l].left)
+    let lr = rope_height(nodes, nodes[l].right)
+    if ll >= lr {
+      return rope_rotate_right(mut nodes, idx)
+    }
+    let nl = rope_rotate_left(mut nodes, l)
+    let tmp = rope_make_branch(mut nodes, nl, r)
+    return rope_rotate_right(mut nodes, tmp)
+  }
+  if hr - hl > 1 {
+    let rl = rope_height(nodes, nodes[r].left)
+    let rr = rope_height(nodes, nodes[r].right)
+    if rr >= rl {
+      return rope_rotate_left(mut nodes, idx)
+    }
+    let nr = rope_rotate_right(mut nodes, r)
+    let tmp = rope_make_branch(mut nodes, l, nr)
+    return rope_rotate_left(mut nodes, tmp)
+  }
+  return idx
+}
+
+fn rope_join(mut nodes: [RopeNode], left: i64, right: i64) -> i64 {
+  if left < 0 { return right }
+  if right < 0 { return left }
+  if nodes[left].left < 0 and nodes[right].left < 0 and nodes[left].total + nodes[right].total <= 32 {
+    return rope_new_leaf(mut nodes, "${nodes[left].text}${nodes[right].text}")
+  }
+  let hl = nodes[left].height
+  let hr = nodes[right].height
+  if hl > hr + 1 {
+    let new_r = rope_join(mut nodes, nodes[left].right, right)
+    let b = rope_make_branch(mut nodes, nodes[left].left, new_r)
+    return rope_balance(mut nodes, b)
+  }
+  if hr > hl + 1 {
+    let new_l = rope_join(mut nodes, left, nodes[right].left)
+    let b = rope_make_branch(mut nodes, new_l, nodes[right].right)
+    return rope_balance(mut nodes, b)
+  }
+  return rope_make_branch(mut nodes, left, right)
+}
+
+fn rope_split(mut nodes: [RopeNode], idx: i64, pos: i64) -> (i64, i64) {
+  if idx < 0 or pos <= 0 { return (-1, idx) }
+  if pos >= nodes[idx].total { return (idx, -1) }
+  if nodes[idx].left < 0 {
+    let s = nodes[idx].text
+    let l_str = rope_str_slice(s, 0, pos)
+    let r_str = rope_str_slice(s, pos, s.len())
+    return (rope_new_leaf(mut nodes, l_str), rope_new_leaf(mut nodes, r_str))
+  }
+  let w = nodes[idx].weight
+  if pos < w {
+    let (ll, lr) = rope_split(mut nodes, nodes[idx].left, pos)
+    return (ll, rope_join(mut nodes, lr, nodes[idx].right))
+  }
+  if pos > w {
+    let (rl, rr) = rope_split(mut nodes, nodes[idx].right, pos - w)
+    return (rope_join(mut nodes, nodes[idx].left, rl), rr)
+  }
+  return (nodes[idx].left, nodes[idx].right)
+}
+
+fn rope_copy(mut dst: [RopeNode], src: [RopeNode], idx: i64) -> i64 {
+  if idx < 0 { return -1 }
+  let n = src[idx].clone()
+  if n.left < 0 {
+    return rope_new_leaf(mut dst, n.text)
+  }
+  let l = rope_copy(mut dst, src, n.left)
+  let r = rope_copy(mut dst, src, n.right)
+  return rope_make_branch(mut dst, l, r)
+}
+
+fn rope_build_ascii(mut nodes: [RopeNode], s: str, lo: i64, hi: i64) -> i64 {
+  let n = hi - lo
+  if n <= 0 { return -1 }
+  if n <= 32 {
+    return rope_new_leaf(mut nodes, s.slice(lo, hi))
+  }
+  let mid = lo + n / 2
+  let l = rope_build_ascii(mut nodes, s, lo, mid)
+  let r = rope_build_ascii(mut nodes, s, mid, hi)
+  return rope_make_branch(mut nodes, l, r)
+}
+
+fn rope_build_chars(mut nodes: [RopeNode], cs: [str], lo: i64, hi: i64) -> i64 {
+  let n = hi - lo
+  if n <= 0 { return -1 }
+  if n <= 32 {
+    var parts: [str] = []
+    var i = lo
+    while i < hi {
+      parts.push(cs[i])
+      i += 1
+    }
+    return rope_new_leaf(mut nodes, parts.join(""))
+  }
+  let mid = lo + n / 2
+  let l = rope_build_chars(mut nodes, cs, lo, mid)
+  let r = rope_build_chars(mut nodes, cs, mid, hi)
+  return rope_make_branch(mut nodes, l, r)
+}
+
+fn rope_collect_all(nodes: [RopeNode], idx: i64, mut out: [str]) {
+  if idx < 0 { return }
+  let n = nodes[idx].clone()
+  if n.left < 0 {
+    out.push(n.text)
+    return
+  }
+  rope_collect_all(nodes, n.left, mut out)
+  rope_collect_all(nodes, n.right, mut out)
+}
+
+fn rope_collect_slice(nodes: [RopeNode], idx: i64, lo: i64, hi: i64, mut out: [str]) {
+  if idx < 0 or lo >= hi { return }
+  let n = nodes[idx].clone()
+  if lo >= n.total or hi <= 0 { return }
+  if n.left < 0 {
+    let a = if lo < 0 { 0 } else { lo }
+    let b = if hi > n.total { n.total } else { hi }
+    if a < b {
+      out.push(rope_str_slice(n.text, a, b))
+    }
+    return
+  }
+  let w = n.weight
+  if lo < w {
+    let r_hi = if hi < w { hi } else { w }
+    rope_collect_slice(nodes, n.left, lo, r_hi, mut out)
+  }
+  if hi > w {
+    let r_lo = if lo > w { lo - w } else { 0 }
+    rope_collect_slice(nodes, n.right, r_lo, hi - w, mut out)
+  }
+}
+
+impl Rope {
+  pub fn new() -> Rope {
+    let nodes: [RopeNode] = []
+    return Rope { nodes: nodes, root: -1 }
+  }
+
+  pub fn from_str(s: str) -> Rope {
+    var nodes: [RopeNode] = []
+    let n = s.len()
+    if n == 0 {
+      return Rope { nodes: nodes, root: -1 }
+    }
+    let root = if n == s.byte_len() {
+      rope_build_ascii(mut nodes, s, 0, n)
+    } else {
+      rope_build_chars(mut nodes, s.chars(), 0, n)
+    }
+    return Rope { nodes: nodes, root: root }
+  }
+
+  pub fn len(self) -> i64 {
+    if self.root < 0 { return 0 }
+    return self.nodes[self.root].total
+  }
+
+  pub fn is_empty(self) -> bool {
+    return self.len() == 0
+  }
+
+  pub fn to_str(self) -> str {
+    if self.root < 0 { return "" }
+    var out: [str] = []
+    rope_collect_all(self.nodes, self.root, mut out)
+    return out.join("")
+  }
+
+  pub fn char_at(self, i: i64) -> str? {
+    if i < 0 or i >= self.len() { return .None }
+    var cur = self.root
+    var pos = i
+    while cur >= 0 {
+      let n = self.nodes[cur].clone()
+      if n.left < 0 {
+        return rope_char_at_leaf(n.text, pos)
+      }
+      if pos < n.weight {
+        cur = n.left
+      } else {
+        pos -= n.weight
+        cur = n.right
+      }
+    }
+    return .None
+  }
+
+  pub fn concat(self, other: Rope) -> Rope {
+    if self.root < 0 { return other.clone() }
+    if other.root < 0 { return self.clone() }
+    var nodes: [RopeNode] = []
+    let l = rope_copy(mut nodes, self.nodes, self.root)
+    let r = rope_copy(mut nodes, other.nodes, other.root)
+    let root = rope_join(mut nodes, l, r)
+    return Rope { nodes: nodes, root: root }
+  }
+
+  pub fn insert(self, pos: i64, s: str) -> Rope {
+    if s.len() == 0 { return self.clone() }
+    if self.root < 0 { return Rope.from_str(s) }
+    let total = self.len()
+    let at = if pos < 0 { 0 } else if pos > total { total } else { pos }
+    var nodes: [RopeNode] = []
+    let base = rope_copy(mut nodes, self.nodes, self.root)
+    let (l, r) = rope_split(mut nodes, base, at)
+    let mid = if s.len() == s.byte_len() {
+      rope_build_ascii(mut nodes, s, 0, s.len())
+    } else {
+      rope_build_chars(mut nodes, s.chars(), 0, s.len())
+    }
+    let lr = rope_join(mut nodes, l, mid)
+    let root = rope_join(mut nodes, lr, r)
+    return Rope { nodes: nodes, root: root }
+  }
+
+  pub fn delete_range(self, lo: i64, hi: i64) -> Rope {
+    if self.root < 0 { return self.clone() }
+    let total = self.len()
+    let a = if lo < 0 { 0 } else if lo > total { total } else { lo }
+    let b = if hi < 0 { 0 } else if hi > total { total } else { hi }
+    if a >= b { return self.clone() }
+    var nodes: [RopeNode] = []
+    let base = rope_copy(mut nodes, self.nodes, self.root)
+    let (l, rest) = rope_split(mut nodes, base, a)
+    let (_mid, r) = rope_split(mut nodes, rest, b - a)
+    let root = rope_join(mut nodes, l, r)
+    return Rope { nodes: nodes, root: root }
+  }
+
+  pub fn slice(self, lo: i64, hi: i64) -> str {
+    if self.root < 0 { return "" }
+    let total = self.len()
+    let a = if lo < 0 { 0 } else if lo > total { total } else { lo }
+    let b = if hi < 0 { 0 } else if hi > total { total } else { hi }
+    if a >= b { return "" }
+    var out: [str] = []
+    rope_collect_slice(self.nodes, self.root, a, b, mut out)
+    return out.join("")
+  }
+}

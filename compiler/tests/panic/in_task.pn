@@ -1,0 +1,11 @@
+fn break_it(n: i64) {
+  let xs = [1]
+  print(xs[n])
+}
+
+fn main() {
+  scope {
+    spawn break_it(5)
+  }
+  print("not reached")
+}

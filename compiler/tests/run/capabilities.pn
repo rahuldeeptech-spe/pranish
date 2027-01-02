@@ -1,0 +1,44 @@
+import std.fs
+import std.net
+
+fn pure_add(x: i64, y: i64) -> i64 needs Pure {
+  return x + y
+}
+
+fn check_file(path: str) -> bool needs Fs {
+  return fs.exists(path)
+}
+
+fn read_text_fs(path: str) -> str fails IoError needs Fs {
+  return fs.read_text(path)?
+}
+
+fn net_check(do_resolve: bool) -> i64 needs Net {
+  if do_resolve {
+    let _ = net.resolve("localhost") catch _e { return 0 }
+  }
+  return 1
+}
+
+fn fs_and_net(path: str) -> bool needs Fs, Net {
+  let _ = net_check(false)
+  return check_file(path)
+}
+
+fn transitive_fs(path: str) -> bool needs Fs {
+  return check_file(path)
+}
+
+fn main() {
+  let needs = 42
+  let sum = pure_add(needs, 8)
+  let missing = check_file("nonexistent_cap_test_file.txt")
+  let both = fs_and_net("nonexistent_cap_test_file.txt")
+  let trans = transitive_fs("nonexistent_cap_test_file.txt")
+  let read_res = read_text_fs("nonexistent_cap_test_file.txt") ?? "caught"
+  print(sum)
+  print(missing)
+  print(both)
+  print(trans)
+  print(read_res)
+}

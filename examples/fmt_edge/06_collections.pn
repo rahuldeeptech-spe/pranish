@@ -1,0 +1,39 @@
+struct Point { x: i64, y: i64 }
+
+struct Path { name: str, points: [Point], tags: Map<str, i64> }
+
+fn build() -> Path {
+  var tags: Map<str, i64> = Map.new()
+  tags["start"] = 1
+  tags["end"] = 2
+  let points = [Point { x: 0, y: 0 }, Point { x: 1, y: 2 }, Point { x: 3, y: 4 }]
+  return Path {
+    name: "trail",
+    points: points,
+    tags: tags
+  }
+}
+
+fn inline_map() -> Map<str, [i64]> {
+  var m: Map<str, [i64]> = {"a": [1, 2], "b": [3, 4, 5]}
+  m["c"] = [6]
+  return m
+}
+
+fn main() {
+  let path = build()
+  let m = inline_map()
+  print(path.name, path.points.len(), path.tags["end"], m["b"][2])
+}
+
+test "maps lists and struct literals" {
+  let path = build()
+  assert path.name == "trail"
+  assert path.points.len() == 3
+  assert path.points[1].y == 2
+  assert path.tags["start"] == 1
+  let m = inline_map()
+  assert m["a"][1] == 2
+  assert m["b"].len() == 3
+  assert m["c"][0] == 6
+}

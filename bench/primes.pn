@@ -1,0 +1,17 @@
+fn main() {
+  let n = 20_000_000
+  var crossed: [bool] = []
+  for _ in 0..n { crossed.push(false) }
+  var count = 0
+  for i in 2..n {
+    if not crossed[i] {
+      count += 1
+      var j = i * i
+      while j < n {
+        crossed[j] = true
+        j += i
+      }
+    }
+  }
+  print(count)
+}

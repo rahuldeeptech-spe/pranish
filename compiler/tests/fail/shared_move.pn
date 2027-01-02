@@ -1,0 +1,14 @@
+fn borrow(s: Shared<i64>) -> Shared<i64> {
+  return s
+}
+
+fn main() {
+  let a = Shared.new(1)
+  let b = a
+  print(a.get(), b.get())
+  let c = borrow(b)
+  print(c.get())
+  let xs = [1, 2]
+  let s = Shared.new(xs)
+  print(xs, s.get())
+}

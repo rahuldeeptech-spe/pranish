@@ -1,0 +1,247 @@
+import std.sys
+
+const MASK63: u64 = 0x7FFFFFFFFFFFFFFF
+const GOLDEN: u64 = 0x9E3779B97F4A7C15
+const MIX_A: u64 = 0xBF58476D1CE4E5B9
+const MIX_B: u64 = 0x94D049BB133111EB
+const FLOAT_SCALE: f64 = 9007199254740992.0
+
+pub struct Rng {
+  s0: u64
+  s1: u64
+}
+
+fn bits(n: i64) -> u64 {
+  let lo = n & 0x7FFFFFFFFFFFFFFF
+  let low = u64.from(lo) ?? 0
+  if n < 0 {
+    let one: u64 = 1
+    return low | (one << 63)
+  }
+  return low
+}
+
+fn from_bits(u: u64) -> i64 {
+  let pos = i64.from(u & MASK63) ?? 0
+  if (u >> 63) == 0 { return pos }
+  return i64.min_value() + pos
+}
+
+fn splitmix(mut x: u64) -> u64 {
+  x = x +% GOLDEN
+  var z = x
+  z = (z ^ (z >> 30)) *% MIX_A
+  z = (z ^ (z >> 27)) *% MIX_B
+  return z ^ (z >> 31)
+}
+
+fn finish(a: u64, b: u64) -> Rng {
+  if a == 0 and b == 0 {
+    return Rng { s0: 1, s1: 0 }
+  }
+  return Rng { s0: a, s1: b }
+}
+
+fn from_u64(seed: u64) -> Rng {
+  var x = seed
+  let a = splitmix(mut x)
+  let b = splitmix(mut x)
+  return finish(a, b)
+}
+
+fn nibble(c: u8) -> u64? {
+  let n = c as i64
+  if n >= 48 and n <= 57 { return u64.from(n - 48) ?? 0 }
+  if n >= 97 and n <= 102 { return u64.from(n - 87) ?? 0 }
+  if n >= 65 and n <= 70 { return u64.from(n - 55) ?? 0 }
+  return .None
+}
+
+fn hex_u64(text: str, at: i64) -> u64? {
+  if at < 0 or at + 16 > text.byte_len() { return .None }
+  var out: u64 = 0
+  for i in at..at + 16 {
+    let v = nibble(text.byte_at(i)) else { return .None }
+    out = (out << 4) | v
+  }
+  return out
+}
+
+fn from_hex(text: str) -> Rng? {
+  if text.byte_len() != 64 { return .None }
+  let a = hex_u64(text, 0) else { return .None }
+  let b = hex_u64(text, 16) else { return .None }
+  let c = hex_u64(text, 32) else { return .None }
+  let d = hex_u64(text, 48) else { return .None }
+  return finish(a ^ c, b ^ d)
+}
+
+fn fallback() -> Rng {
+  return Rng.seeded(sys.now_ms() ^ sys.mono_ns())
+}
+
+impl Rng {
+  pub fn seeded(seed: i64) -> Rng {
+    return from_u64(bits(seed))
+  }
+
+  pub fn fresh() -> Rng {
+    let hex = sys.random() catch _e {
+      return fallback()
+    }
+    let made = from_hex(hex) else { return fallback() }
+    return made
+  }
+
+  pub fn next_u64(mut self) -> u64 {
+    let s1 = self.s0
+    let s0 = self.s1
+    let result = s0 +% s1
+    self.s0 = s0
+    let shifted = s1 ^ (s1 << 23)
+    self.s1 = shifted ^ s0 ^ (shifted >> 18) ^ (s0 >> 5)
+    return result
+  }
+
+  pub fn int(mut self, lo: i64, hi: i64) -> i64 {
+    var a = lo
+    var b = hi
+    if b < a {
+      let t = a
+      a = b
+      b = t
+    }
+    let width = bits(b) -% bits(a) +% 1
+    if width == 0 { return from_bits(self.next_u64()) }
+    let limit = (0 -% width) % width
+    var r = self.next_u64()
+    var guard: i64 = 0
+    while r < limit and guard < 1000 {
+      r = self.next_u64()
+      guard += 1
+    }
+    return from_bits(bits(a) +% (r % width))
+  }
+
+  pub fn float(mut self) -> f64 {
+    let n = i64.from(self.next_u64() >> 11) ?? 0
+    return n.to_f64() / FLOAT_SCALE
+  }
+
+  pub fn float_range(mut self, lo: f64, hi: f64) -> f64 {
+    if hi <= lo { return lo }
+    return lo + self.float() * (hi - lo)
+  }
+
+  pub fn bool(mut self) -> bool {
+    return (self.next_u64() & 1) == 1
+  }
+
+  pub fn bytes(mut self, count: i64) -> [u8] {
+    var out: [u8] = []
+    if count <= 0 { return out }
+    var made = 0
+    while made < count {
+      var word = self.next_u64()
+      var k = 0
+      while k < 8 and made < count {
+        out.push(u8.from(word & 255) ?? 0)
+        word = word >> 8
+        k += 1
+        made += 1
+      }
+    }
+    return out
+  }
+
+  pub fn choose<T>(mut self, items: [T]) -> T? {
+    if items.is_empty() { return .None }
+    let i = self.int(0, items.len() - 1)
+    return items[i].clone()
+  }
+
+  pub fn shuffle<T>(mut self, mut items: [T]) {
+    var i = items.len()
+    while i > 1 {
+      i -= 1
+      let j = self.int(0, i)
+      let held = items[j].clone()
+      items[j] = items[i].clone()
+      items[i] = held
+    }
+  }
+
+  pub fn string(mut self, count: i64) -> str {
+    if count <= 0 { return "" }
+    var out = ""
+    var i = 0
+    while i < count {
+      let c = self.int(97, 122)
+      out = "${out}${sys.from_code(c)}"
+      i += 1
+    }
+    return out
+  }
+
+  pub fn hex(mut self, count: i64) -> str {
+    if count <= 0 { return "" }
+    var out = ""
+    var i = 0
+    while i < count {
+      let v = self.int(0, 15)
+      let ch = if v < 10 { 48 + v } else { 87 + v }
+      out = "${out}${sys.from_code(ch)}"
+      i += 1
+    }
+    return out
+  }
+}
+
+pub fn seeded(seed: i64) -> Rng {
+  return Rng.seeded(seed)
+}
+
+pub fn int(lo: i64, hi: i64) -> i64 {
+  var g = Rng.fresh()
+  return g.int(lo, hi)
+}
+
+pub fn float() -> f64 {
+  var g = Rng.fresh()
+  return g.float()
+}
+
+pub fn float_range(lo: f64, hi: f64) -> f64 {
+  var g = Rng.fresh()
+  return g.float_range(lo, hi)
+}
+
+pub fn bool() -> bool {
+  var g = Rng.fresh()
+  return g.bool()
+}
+
+pub fn bytes(count: i64) -> [u8] {
+  var g = Rng.fresh()
+  return g.bytes(count)
+}
+
+pub fn choose<T>(items: [T]) -> T? {
+  var g = Rng.fresh()
+  return g.choose(items)
+}
+
+pub fn shuffle<T>(mut items: [T]) {
+  var g = Rng.fresh()
+  g.shuffle(mut items)
+}
+
+pub fn string(count: i64) -> str {
+  var g = Rng.fresh()
+  return g.string(count)
+}
+
+pub fn hex(count: i64) -> str {
+  var g = Rng.fresh()
+  return g.hex(count)
+}

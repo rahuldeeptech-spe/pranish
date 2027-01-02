@@ -1,0 +1,17 @@
+enum Bad { No }
+
+fn save(x: [i64]) fails Bad {
+  print(x.len())
+}
+
+fn keep(take x: [i64]) {
+  print(x)
+}
+
+fn main() {
+  let a = [1]
+  save(a) catch _e {
+    keep(take a)
+  }
+  print(a)
+}

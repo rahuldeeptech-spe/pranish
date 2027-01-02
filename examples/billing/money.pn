@@ -1,0 +1,40 @@
+pub const TAX_PERCENT: i64 = 18
+
+pub fn tax(paise: i64) -> i64 {
+  if paise < 0 { return -tax(-paise) }
+  return (paise * TAX_PERCENT + 50) / 100
+}
+
+pub fn show(paise: i64) -> str {
+  if paise < 0 { return "-${show(-paise)}" }
+  let rupees = paise / 100
+  let rest = paise % 100
+  if rest < 10 { return "Rs ${rupees}.0${rest}" }
+  return "Rs ${rupees}.${rest}"
+}
+
+pub fn parse_paise(text: str) -> i64 fails ParseError {
+  let clean = text.trim()
+  if clean.is_empty() { fail .Invalid(text) }
+  let dot = clean.find(".") ?? -1
+  if dot < 0 {
+    if clean.starts_with("+") or clean.starts_with("-") { fail .Invalid(text) }
+    let r = i64.parse(clean)?
+    if r > 1_000_000_000 { fail .Invalid(text) }
+    return r * 100
+  }
+  let left = clean.slice(0, dot)
+  let right = clean.slice(dot + 1, clean.byte_len())
+  if right.is_empty() or right.byte_len() > 2 { fail .Invalid(text) }
+  if left.starts_with("+") or left.starts_with("-") or right.starts_with("+") or right.starts_with("-") {
+    fail .Invalid(text)
+  }
+  var rupees = 0
+  if not left.is_empty() {
+    rupees = i64.parse(left)?
+    if rupees > 1_000_000_000 { fail .Invalid(text) }
+  }
+  let p = i64.parse(right)?
+  if right.byte_len() == 1 { return rupees * 100 + p * 10 }
+  return rupees * 100 + p
+}

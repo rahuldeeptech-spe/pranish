@@ -1,0 +1,297 @@
+import std.collections
+
+struct Pair { a: i64, b: i64 }
+
+fn ref_upsert(mut keys: [i64], mut vals: [i64], k: i64, v: i64) {
+  var i = 0
+  while i < keys.len() {
+    if keys[i] == k {
+      vals[i] = v
+      return
+    }
+    if keys[i] > k {
+      keys.insert(i, k)
+      vals.insert(i, v)
+      return
+    }
+    i += 1
+  }
+  keys.push(k)
+  vals.push(v)
+}
+
+fn ref_remove(mut keys: [i64], mut vals: [i64], k: i64) -> bool {
+  var i = 0
+  while i < keys.len() {
+    if keys[i] == k {
+      let _a = keys.remove(i)
+      let _b = vals.remove(i)
+      return true
+    }
+    i += 1
+  }
+  return false
+}
+
+fn same_list(a: [i64], b: [i64]) -> bool {
+  if a.len() != b.len() { return false }
+  var i = 0
+  while i < a.len() {
+    if a[i] != b[i] { return false }
+    i += 1
+  }
+  return true
+}
+
+fn main() {
+  var s: collections.Set<i64> = collections.Set.new()
+  print(s.len(), s.is_empty(), s.contains(1), s.remove(1))
+  print(s.insert(1), s.insert(2), s.insert(2), s.insert(3))
+  print(s.len(), s.contains(2), s.contains(4))
+  print(s.remove(2), s.remove(2), s.to_list())
+  var s2: collections.Set<i64> = collections.Set.new()
+  s2.insert(3)
+  s2.insert(4)
+  print(s.union(s2).to_list(), s.intersection(s2).to_list(), s.difference(s2).to_list())
+  s.clear()
+  print(s.len(), s.is_empty())
+  var ss: collections.Set<str> = collections.Set.new()
+  ss.insert("a")
+  ss.insert("c")
+  ss.insert("a")
+  print(ss.to_list())
+  var sp: collections.Set<Pair> = collections.Set.new()
+  sp.insert(Pair { a: 1, b: 2 })
+  sp.insert(Pair { a: 1, b: 2 })
+  sp.insert(Pair { a: 1, b: 3 })
+  print(sp.len(), sp.contains(Pair { a: 1, b: 2 }))
+
+  var m: collections.BTreeMap<i64, i64> = collections.BTreeMap.new()
+  print(m.len(), m.is_empty(), m.min_key() == .None, m.max_key() == .None, m.remove(1))
+  let seq = [10, 20, 5, 6, 12, 30, 7, 17]
+  var i = 0
+  while i < seq.len() {
+    m.insert(seq[i], seq[i] * 10)
+    i += 1
+  }
+  print(m.keys(), m.values(), m.len())
+  print(m.get(12) ?? -1, m.contains_key(12), m.contains_key(99), m.get(99) == .None)
+  m.insert(12, 121)
+  print(m.get(12) ?? -1, m.len())
+  print(m.min_key() ?? -1, m.max_key() ?? -1)
+  print(m.range(6, 17))
+  print(m.range(8, 8), m.range(100, 200), m.range(17, 6))
+  print(m.remove(6), m.remove(30), m.remove(10), m.remove(5), m.remove(17), m.remove(99))
+  print(m.keys(), m.len(), m.get(12) ?? -1)
+
+  var ms: collections.BTreeMap<str, i64> = collections.BTreeMap.new()
+  ms.insert("bee", 2)
+  ms.insert("ant", 1)
+  ms.insert("cat", 3)
+  print(ms.keys(), ms.remove("bee"), ms.keys(), ms.get("cat") ?? -1)
+
+  var rk: [i64] = []
+  var rv: [i64] = []
+  var t: collections.BTreeMap<i64, i64> = collections.BTreeMap.new()
+  i = 0
+  while i < 40 {
+    let k = (i * 7 + 3) % 40
+    ref_upsert(mut rk, mut rv, k, k + 100)
+    t.insert(k, k + 100)
+    i += 1
+  }
+  i = 0
+  while i < 40 {
+    if i % 2 == 0 {
+      let gone = ref_remove(mut rk, mut rv, i)
+      let gone2 = t.remove(i)
+      if gone != gone2 { print("remove mismatch", i, gone, gone2) }
+    }
+    i += 1
+  }
+  let tk = t.keys()
+  if not same_list(tk, rk) { print("keys differ", tk, rk) }
+  var ok = t.len() == rk.len()
+  i = 0
+  while i < rk.len() {
+    if (t.get(rk[i]) ?? -1) != rv[i] { ok = false }
+    i += 1
+  }
+  let rg = t.range(10, 25)
+  var expect: [i64] = []
+  i = 0
+  while i < rk.len() {
+    if rk[i] >= 10 and rk[i] <= 25 { expect.push(rk[i]) }
+    i += 1
+  }
+  if not same_list(rg, expect) { ok = false }
+  print("btree-stress", ok, t.len(), t.min_key() ?? -1, t.max_key() ?? -1)
+  i = 0
+  while i < 40 {
+    t.insert(i, i)
+    i += 1
+  }
+  i = 0
+  while i < 40 {
+    t.remove(i)
+    i += 1
+  }
+  t.insert(4, 9)
+  print(t.is_empty(), t.min_key() == .None, t.get(4) ?? -1)
+  t.clear()
+  print(t.is_empty(), t.keys())
+
+  var d: collections.Deque<i64> = collections.Deque.new()
+  print(d.pop_front() == .None, d.pop_back() == .None, d.peek_front() == .None, d.len())
+  d.push_back(2)
+  d.push_front(1)
+  d.push_back(3)
+  print(d.peek_front() ?? -1, d.peek_back() ?? -1, d.pop_back() ?? -1, d.pop_front() ?? -1, d.to_list())
+  d.clear()
+  i = 1
+  while i <= 8 {
+    d.push_back(i)
+    i += 1
+  }
+  let p1 = d.pop_front() ?? -1
+  let p2 = d.pop_front() ?? -1
+  let p3 = d.pop_front() ?? -1
+  d.push_back(9)
+  d.push_back(10)
+  d.push_back(11)
+  print(p1, p2, p3, d.to_list())
+  var model: [i64] = []
+  var dq: collections.Deque<i64> = collections.Deque.new()
+  i = 0
+  while i < 50 {
+    if i % 3 == 0 {
+      dq.push_front(i)
+      model.insert(0, i)
+    } else {
+      dq.push_back(i)
+      model.push(i)
+    }
+    if i % 4 == 0 and model.len() > 0 {
+      let a = dq.pop_front() ?? -1
+      let b = model.remove(0)
+      if a != b { print("deque front", i, a, b) }
+    }
+    if i % 5 == 0 and model.len() > 0 {
+      let a = dq.pop_back() ?? -1
+      let b = model.pop() ?? -2
+      if a != b { print("deque back", i, a, b) }
+    }
+    i += 1
+  }
+  print("deque-stress", dq.to_list() == model, dq.len())
+
+  var bits = collections.BitSet.with_capacity(10)
+  print(bits.len(), bits.count_ones(), bits.test_bit(0))
+  bits.set(0)
+  bits.set(1)
+  bits.set(63)
+  bits.set(64)
+  bits.clear_bit(1)
+  bits.toggle(62)
+  bits.toggle(0)
+  print(bits.len(), bits.count_ones(), bits.test_bit(0), bits.test_bit(62), bits.test_bit(63), bits.test_bit(64), bits.test_bit(2), bits.test_bit(-1))
+  var a = collections.BitSet.new()
+  a.set(0)
+  a.set(2)
+  var b = collections.BitSet.new()
+  b.set(2)
+  b.set(5)
+  a.union_with(b)
+  print(a.len(), a.count_ones(), a.test_bit(0), a.test_bit(2), a.test_bit(5), a.test_bit(1))
+  var c = collections.BitSet.new()
+  c.set(1)
+  c.set(2)
+  c.set(5)
+  var e = collections.BitSet.new()
+  e.set(2)
+  e.set(4)
+  c.intersect_with(e)
+  print(c.len(), c.count_ones(), c.test_bit(1), c.test_bit(2), c.test_bit(5))
+
+  var ring: collections.RingBuffer<i64> = collections.RingBuffer.new(3)
+  print(ring.push(1), ring.push(2), ring.push(3), ring.push(4), ring.is_full(), ring.len())
+  print(ring.pop() ?? -1, ring.push(4), ring.to_list(), ring.peek() ?? -1)
+  print(ring.pop() ?? -1, ring.pop() ?? -1, ring.pop() ?? -1, ring.pop() == .None, ring.is_empty())
+  var zero: collections.RingBuffer<i64> = collections.RingBuffer.new(0)
+  print(zero.push(1), zero.is_empty(), zero.is_full(), zero.capacity(), zero.pop() == .None)
+  var neg: collections.RingBuffer<i64> = collections.RingBuffer.new(-4)
+  print(neg.capacity(), neg.push(1))
+
+  var hp: collections.PriorityQueue<i64> = collections.PriorityQueue.new_min()
+  hp.push(5)
+  hp.push(1)
+  hp.push(4)
+  hp.push(1)
+  hp.push(3)
+  var hmin: [i64] = []
+  while not hp.is_empty() { hmin.push(hp.pop() ?? -1) }
+  print(hmin, hp.pop() == .None, hp.peek() == .None)
+  var hx: collections.PriorityQueue<i64> = collections.PriorityQueue.new_max()
+  hx.push(5)
+  hx.push(1)
+  hx.push(4)
+  hx.push(1)
+  hx.push(3)
+  var hmax: [i64] = []
+  while not hx.is_empty() { hmax.push(hx.pop() ?? -1) }
+  print(hmax)
+  var hs: collections.PriorityQueue<str> = collections.PriorityQueue.new_max()
+  hs.push("b")
+  hs.push("c")
+  hs.push("a")
+  var hss: [str] = []
+  while not hs.is_empty() { hss.push(hs.pop() ?? "-") }
+  print(hss)
+  var big: collections.PriorityQueue<i64> = collections.PriorityQueue.new_min()
+  i = 99
+  while i >= 0 {
+    big.push(i)
+    i -= 1
+  }
+  var sorted = true
+  i = 0
+  while i < 100 {
+    if (big.pop() ?? -1) != i { sorted = false }
+    i += 1
+  }
+  print("heap-min", sorted, big.is_empty())
+  var bigm: collections.PriorityQueue<i64> = collections.PriorityQueue.new_max()
+  i = 0
+  while i < 100 {
+    bigm.push(i)
+    i += 1
+  }
+  sorted = true
+  i = 0
+  while i < 100 {
+    if (bigm.pop() ?? -1) != 99 - i { sorted = false }
+    i += 1
+  }
+  print("heap-max", sorted)
+
+  var empty_r = collections.RangeIter.new(0, 0)
+  var empty_c = collections.RangeIter.new(0, 0)
+  var none_r = collections.RangeIter.new(3, 3)
+  print(empty_r.collect(), empty_c.count(), none_r.next() == .None)
+  var mid_r = collections.RangeIter.new(2, 6)
+  var mid_c = collections.RangeIter.new(2, 6)
+  var sum_r = collections.RangeIter.new(1, 5)
+  print(mid_r.collect(), mid_c.count(), sum_r.fold(0, fn(a, b) => a + b))
+  var neg_r = collections.RangeIter.new(-2, 1)
+  print(neg_r.collect())
+  var it = collections.RangeIter.new(1, 5)
+  let first = it.next() ?? -1
+  print(first, it.collect())
+  var slice: collections.SliceIter<i64> = collections.SliceIter.new([10, 20, 30])
+  let one = slice.next() ?? -1
+  var slice_c: collections.SliceIter<i64> = collections.SliceIter.new([10, 20, 30])
+  var slice_f: collections.SliceIter<i64> = collections.SliceIter.new([10, 20, 30])
+  print(one, slice.collect(), slice_c.count(), slice_f.fold(0, fn(a, b) => a + b))
+  var slice_s: collections.SliceIter<i64> = collections.SliceIter.new([1])
+  print(slice_s.fold("", fn(a, b) => "${a}${b}"))
+}

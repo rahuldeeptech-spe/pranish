@@ -1,0 +1,9 @@
+import std.db
+
+fn main() {
+  let conn = db.open(":memory:") catch _e {
+    return
+  }
+  let shared = Mutex.new(conn)
+  print(shared)
+}

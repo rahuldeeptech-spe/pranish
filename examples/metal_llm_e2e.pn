@@ -1,0 +1,25 @@
+import std.gguf
+import std.tensor
+import std.time
+import std.tokenizer
+
+fn main() {
+  let backend = tensor.gpu_backend()
+  print("GPU Backend: ${backend}")
+  let tok = tokenizer.bpe_train(["pranish native metal llm benchmark on apple m1"], 12)
+  let ids = tok.encode("pranish native metal")
+  print("Prompt tokens: ${ids.len()}")
+  let d: i64 = 128
+  let h = tensor.random(32, d, 11) ?? []
+  let w1 = tensor.random(d, d * 4, 22) ?? []
+  let w2 = tensor.random(d * 4, d, 33) ?? []
+  let t0 = time.monotonic_ms()
+  let steps: i64 = 20
+  for _ in 0..steps {
+    let mid = tensor.matmul_gpu(h, w1) ?? []
+    let _out = tensor.matmul_gpu(mid, w2) ?? []
+  }
+  let dt = time.monotonic_ms() - t0
+  let tokens_processed = steps * 32
+  print("Metal FFN 2-layer batch (32x128->512->128) x20: ${tokens_processed} tokens in ${dt} ms")
+}

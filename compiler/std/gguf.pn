@@ -1,0 +1,1124 @@
+import std.math
+import std.sys
+
+pub const GGUF_MAGIC: u32 = 0x46554747
+pub const GGUF_VERSION: u32 = 3
+pub const GGUF_ALIGNMENT: i64 = 32
+
+pub const TYPE_F32: u32 = 0
+pub const TYPE_F16: u32 = 1
+pub const TYPE_Q4_0: u32 = 2
+pub const TYPE_Q8_0: u32 = 8
+pub const QK: i64 = 32
+
+pub const VAL_UINT32: u32 = 4
+pub const VAL_INT32: u32 = 5
+pub const VAL_FLOAT32: u32 = 6
+pub const VAL_BOOL: u32 = 7
+pub const VAL_STRING: u32 = 8
+pub const VAL_ARRAY: u32 = 9
+pub const VAL_UINT64: u32 = 10
+pub const VAL_INT64: u32 = 11
+pub const VAL_FLOAT64: u32 = 12
+
+pub enum MetaVal {
+  Uint32(u32),
+  Int32(i32),
+  Float32(f64),
+  Bool(bool),
+  Str(str),
+  Uint64(u64),
+  Int64(i64),
+  Float64(f64),
+}
+
+pub struct GgufKv {
+  pub key: str
+  pub val: MetaVal
+}
+
+pub struct GgufTensor {
+  pub name: str
+  pub dims: [i64]
+  pub kind: u32
+  pub data: [u8]
+}
+
+pub struct GgufFile {
+  pub version: u32
+  pub kvs: [GgufKv]
+  pub tensors: [GgufTensor]
+}
+
+pub struct TinyLayer {
+  pub attn_norm: [f64]
+  pub wq: [u8]
+  pub wk: [u8]
+  pub wv: [u8]
+  pub wo: [u8]
+  pub ffn_norm: [f64]
+  pub w_gate: [u8]
+  pub w_up: [u8]
+  pub w_down: [u8]
+}
+
+pub struct TinyTransformer {
+  pub vocab_size: i64
+  pub dim: i64
+  pub hidden_dim: i64
+  pub n_layers: i64
+  pub n_heads: i64
+  pub head_dim: i64
+  pub rope_theta: f64
+  pub rms_eps: f64
+  pub tok_emb: [u8]
+  pub layers: [TinyLayer]
+  pub output_norm: [f64]
+  pub lm_head: [u8]
+  pub k_cache: [[[f64]]]
+  pub v_cache: [[[f64]]]
+}
+
+fn to_u8(x: i64) -> u8 {
+  return u8.from(x & 255) ?? 0
+}
+
+fn b_i64(b: u8) -> i64 {
+  return i64.from(b) ?? 0
+}
+
+fn to_i64(x: f64) -> i64 {
+  return i64.from(math.round(x)) ?? 0
+}
+
+fn u32_to_i64(v: u32) -> i64 {
+  return i64.from(v) ?? 0
+}
+
+fn i64_to_u32(v: i64) -> u32 {
+  return u32.from(v & 0xFFFFFFFF) ?? 0
+}
+
+fn u64_to_i64(v: u64) -> i64 {
+  return i64.from(v) ?? 0
+}
+
+fn i64_to_u64(v: i64) -> u64 {
+  return u64.from(v) ?? 0
+}
+
+fn i32_to_i64(v: i32) -> i64 {
+  return i64.from(v) ?? 0
+}
+
+fn i64_to_i32(v: i64) -> i32 {
+  return i32.from(v) ?? 0
+}
+
+fn push_u16(mut out: [u8], v: i64) {
+  out.push(to_u8(v))
+  out.push(to_u8(v >> 8))
+}
+
+fn push_u32(mut out: [u8], v: i64) {
+  out.push(to_u8(v))
+  out.push(to_u8(v >> 8))
+  out.push(to_u8(v >> 16))
+  out.push(to_u8(v >> 24))
+}
+
+fn push_u64_val(mut out: [u8], v: u64) {
+  var x = v
+  for _i in 0..8 {
+    let b = u8.from(x & 255) ?? 0
+    out.push(b)
+    x = x >> 8
+  }
+}
+
+fn push_i64_le(mut out: [u8], v: i64) {
+  push_u32(mut out, v & 0xFFFFFFFF)
+  push_u32(mut out, (v >> 32) & 0xFFFFFFFF)
+}
+
+fn push_gguf_str(mut out: [u8], s: str) {
+  let n = s.byte_len()
+  push_i64_le(mut out, n)
+  for i in 0..n {
+    out.push(s.byte_at(i))
+  }
+}
+
+fn read_u16_le(data: [u8], at: i64) -> i64 {
+  return b_i64(data[at]) | (b_i64(data[at + 1]) << 8)
+}
+
+fn read_u32_le(data: [u8], at: i64) -> i64 {
+  let b0 = b_i64(data[at])
+  let b1 = b_i64(data[at + 1])
+  let b2 = b_i64(data[at + 2])
+  let b3 = b_i64(data[at + 3])
+  return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+fn read_u64_le(data: [u8], at: i64) -> u64 {
+  var acc: u64 = 0
+  for i in 0..8 {
+    let b = u64.from(data[at + i]) ?? 0
+    let sh = u64.from(i * 8) ?? 0
+    acc = acc | (b << sh)
+  }
+  return acc
+}
+
+fn read_i64_le(data: [u8], at: i64) -> i64 {
+  let lo = read_u32_le(data, at)
+  let hi = read_u32_le(data, at + 4)
+  return lo | (hi << 32)
+}
+
+fn read_gguf_str(data: [u8], pos: i64) -> (str, i64)? {
+  if pos + 8 > data.len() { return .None }
+  let n = read_i64_le(data, pos)
+  if n < 0 or pos + 8 + n > data.len() { return .None }
+  var raw: [u8] = []
+  for i in 0..n {
+    raw.push(data[pos + 8 + i])
+  }
+  let s = sys.bytes_to_str(raw) catch _e { return .None }
+  return (s, pos + 8 + n)
+}
+
+pub fn f16_to_bits(val: f64) -> i64 {
+  if math.is_nan(val) or not math.is_finite(val) { return 0 }
+  if val == 0.0 { return 0 }
+  let sign = if val < 0.0 { 0x8000 } else { 0 }
+  let x = math.abs(val)
+  if x >= 65504.0 { return sign | 0x7BFF }
+  if x < math.pow(2.0, -24.0) { return sign }
+  if x < math.pow(2.0, -14.0) {
+    let m = to_i64(x / math.pow(2.0, -24.0))
+    let mc = if m < 0 { 0 } else if m > 1023 { 1023 } else { m }
+    return sign | mc
+  }
+  var e = i64.from(math.floor(math.log2(x))) ?? 0
+  var p = math.pow(2.0, e.to_f64())
+  while x >= p * 2.0 {
+    e += 1
+    p = math.pow(2.0, e.to_f64())
+  }
+  while x < p and e > -14 {
+    e -= 1
+    p = math.pow(2.0, e.to_f64())
+  }
+  var mant = to_i64((x / p - 1.0) * 1024.0)
+  if mant >= 1024 {
+    mant = 0
+    e += 1
+  }
+  let biased = e + 15
+  if biased >= 31 { return sign | 0x7BFF }
+  return sign | (biased << 10) | mant
+}
+
+pub fn bits_to_f16(bits: i64) -> f64 {
+  let sign = if (bits & 0x8000) != 0 { -1.0 } else { 1.0 }
+  let exp = (bits >> 10) & 31
+  let mant = bits & 1023
+  if exp == 0 {
+    if mant == 0 { return 0.0 }
+    return sign * mant.to_f64() * math.pow(2.0, -24.0)
+  }
+  if exp == 31 { return 0.0 }
+  return sign * (1.0 + mant.to_f64() / 1024.0) * math.pow(2.0, (exp - 15).to_f64())
+}
+
+pub fn f32_to_bits(val: f64) -> i64 {
+  if math.is_nan(val) or not math.is_finite(val) { return 0 }
+  if val == 0.0 { return 0 }
+  let sign = if val < 0.0 { 0x80000000 } else { 0 }
+  let x = math.abs(val)
+  if x >= 3.4028234e38 { return sign | 0x7F7FFFFF }
+  if x < math.pow(2.0, -149.0) { return sign }
+  if x < math.pow(2.0, -126.0) {
+    let m = to_i64(x / math.pow(2.0, -149.0))
+    let mc = if m < 0 { 0 } else if m > 8388607 { 8388607 } else { m }
+    return sign | mc
+  }
+  var e = i64.from(math.floor(math.log2(x))) ?? 0
+  var p = math.pow(2.0, e.to_f64())
+  while x >= p * 2.0 {
+    e += 1
+    p = math.pow(2.0, e.to_f64())
+  }
+  while x < p and e > -126 {
+    e -= 1
+    p = math.pow(2.0, e.to_f64())
+  }
+  var mant = to_i64((x / p - 1.0) * 8388608.0)
+  if mant >= 8388608 {
+    mant = 0
+    e += 1
+  }
+  let biased = e + 127
+  if biased >= 255 { return sign | 0x7F7FFFFF }
+  return sign | (biased << 23) | mant
+}
+
+pub fn bits_to_f32(bits: i64) -> f64 {
+  let sign = if (bits & 0x80000000) != 0 { -1.0 } else { 1.0 }
+  let exp = (bits >> 23) & 255
+  let mant = bits & 0x7FFFFF
+  if exp == 0 {
+    if mant == 0 { return 0.0 }
+    return sign * mant.to_f64() * math.pow(2.0, -149.0)
+  }
+  if exp == 255 { return 0.0 }
+  return sign * (1.0 + mant.to_f64() / 8388608.0) * math.pow(2.0, (exp - 127).to_f64())
+}
+
+fn push_f64_le(mut out: [u8], val: f64) {
+  if math.is_nan(val) or not math.is_finite(val) or val == 0.0 {
+    push_u32(mut out, 0)
+    push_u32(mut out, 0)
+    return
+  }
+  let sign_hi = if val < 0.0 { 0x80000000 } else { 0 }
+  let x = math.abs(val)
+  var e = i64.from(math.floor(math.log2(x))) ?? 0
+  var p = math.pow(2.0, e.to_f64())
+  while x >= p * 2.0 {
+    e += 1
+    p = math.pow(2.0, e.to_f64())
+  }
+  while x < p and e > -1022 {
+    e -= 1
+    p = math.pow(2.0, e.to_f64())
+  }
+  if e < -1022 {
+    push_u32(mut out, 0)
+    push_u32(mut out, sign_hi)
+    return
+  }
+  let norm = x / p - 1.0
+  let hi_f = math.floor(norm * 1048576.0)
+  var m_hi = i64.from(hi_f) ?? 0
+  var lo32 = to_i64((norm * 1048576.0 - hi_f) * 4294967296.0)
+  if lo32 >= 4294967296 {
+    lo32 = 0
+    m_hi += 1
+  }
+  if m_hi >= 1048576 {
+    m_hi = 0
+    e += 1
+  }
+  let hi32 = sign_hi | ((e + 1023) << 20) | m_hi
+  push_u32(mut out, lo32)
+  push_u32(mut out, hi32)
+}
+
+fn read_f64_le(data: [u8], at: i64) -> f64 {
+  let lo32 = read_u32_le(data, at)
+  let hi32 = read_u32_le(data, at + 4)
+  let sign = if (hi32 & 0x80000000) != 0 { -1.0 } else { 1.0 }
+  let exp = (hi32 >> 20) & 0x7FF
+  let m_hi = hi32 & 0xFFFFF
+  if exp == 0 {
+    if m_hi == 0 and lo32 == 0 { return 0.0 }
+    let sub = m_hi.to_f64() / 1048576.0 + lo32.to_f64() / 4503599627370496.0
+    return sign * sub * math.pow(2.0, -1022.0)
+  }
+  if exp == 0x7FF { return 0.0 }
+  let mant = 1.0 + m_hi.to_f64() / 1048576.0 + lo32.to_f64() / 4503599627370496.0
+  return sign * mant * math.pow(2.0, (exp - 1023).to_f64())
+}
+
+pub fn encode_f32(values: [f64]) -> [u8] {
+  var out: [u8] = []
+  for v in values {
+    push_u32(mut out, f32_to_bits(v))
+  }
+  return out
+}
+
+pub fn decode_f32(data: [u8], count: i64) -> [f64] {
+  var out: [f64] = []
+  var i = 0
+  while i < count and i * 4 + 4 <= data.len() {
+    out.push(bits_to_f32(read_u32_le(data, i * 4)))
+    i += 1
+  }
+  return out
+}
+
+pub fn quantize_q8_0(values: [f64]) -> [u8] {
+  let n = values.len()
+  let blocks = (n + QK - 1) / QK
+  var out: [u8] = []
+  for b in 0..blocks {
+    let base = b * QK
+    var amax = 0.0
+    for i in 0..QK {
+      if base + i < n {
+        amax = math.max(amax, math.abs(values[base + i]))
+      }
+    }
+    let d_raw = amax / 127.0
+    let d_bits = f16_to_bits(d_raw)
+    let d = bits_to_f16(d_bits)
+    let id = if d != 0.0 { 1.0 / d } else { 0.0 }
+    push_u16(mut out, d_bits)
+    for i in 0..QK {
+      let v = if base + i < n { values[base + i] } else { 0.0 }
+      var q = to_i64(v * id)
+      if q > 127 { q = 127 }
+      if q < -127 { q = -127 }
+      out.push(to_u8(q))
+    }
+  }
+  return out
+}
+
+pub fn dequantize_q8_0(data: [u8], count: i64) -> [f64] {
+  var out: [f64] = []
+  let blocks = data.len() / 34
+  for b in 0..blocks {
+    let off = b * 34
+    let d = bits_to_f16(read_u16_le(data, off))
+    for i in 0..QK {
+      if out.len() < count {
+        let raw = b_i64(data[off + 2 + i])
+        let q = if raw >= 128 { raw - 256 } else { raw }
+        out.push(d * q.to_f64())
+      }
+    }
+  }
+  return out
+}
+
+pub fn matvec_q8_0(w_q8: [u8], x: [f64], rows: i64, cols: i64) -> [f64] {
+  let bpr = (cols + QK - 1) / QK
+  let row_bytes = bpr * 34
+  var out: [f64] = []
+  for r in 0..rows {
+    let r_off = r * row_bytes
+    var acc = 0.0
+    for b in 0..bpr {
+      let off = r_off + b * 34
+      let d = bits_to_f16(read_u16_le(w_q8, off))
+      let base = b * QK
+      var block_sum = 0.0
+      for i in 0..QK {
+        if base + i < cols {
+          let raw = b_i64(w_q8[off + 2 + i])
+          let q = if raw >= 128 { raw - 256 } else { raw }
+          block_sum += q.to_f64() * x[base + i]
+        }
+      }
+      acc += d * block_sum
+    }
+    out.push(acc)
+  }
+  return out
+}
+
+pub fn quantize_q4_0(values: [f64]) -> [u8] {
+  let n = values.len()
+  let blocks = (n + QK - 1) / QK
+  var out: [u8] = []
+  for b in 0..blocks {
+    let base = b * QK
+    var amax = 0.0
+    for i in 0..QK {
+      if base + i < n {
+        amax = math.max(amax, math.abs(values[base + i]))
+      }
+    }
+    let d_raw = amax / 7.0
+    let d_bits = f16_to_bits(d_raw)
+    let d = bits_to_f16(d_bits)
+    let id = if d != 0.0 { 1.0 / d } else { 0.0 }
+    push_u16(mut out, d_bits)
+    for j in 0..16 {
+      let v0 = if base + j < n { values[base + j] } else { 0.0 }
+      let v1 = if base + j + 16 < n { values[base + j + 16] } else { 0.0 }
+      var q0 = to_i64(v0 * id) + 8
+      var q1 = to_i64(v1 * id) + 8
+      if q0 < 0 { q0 = 0 }
+      if q0 > 15 { q0 = 15 }
+      if q1 < 0 { q1 = 0 }
+      if q1 > 15 { q1 = 15 }
+      out.push(to_u8(q0 | (q1 << 4)))
+    }
+  }
+  return out
+}
+
+pub fn dequantize_q4_0(data: [u8], count: i64) -> [f64] {
+  var out: [f64] = []
+  let blocks = data.len() / 18
+  for b in 0..blocks {
+    let off = b * 18
+    let d = bits_to_f16(read_u16_le(data, off))
+    var lo: [f64] = []
+    var hi: [f64] = []
+    for j in 0..16 {
+      let byte = b_i64(data[off + 2 + j])
+      lo.push(d * ((byte & 15) - 8).to_f64())
+      hi.push(d * (((byte >> 4) & 15) - 8).to_f64())
+    }
+    for v in lo {
+      if out.len() < count { out.push(v) }
+    }
+    for v in hi {
+      if out.len() < count { out.push(v) }
+    }
+  }
+  return out
+}
+
+pub fn matvec_q4_0(w_q4: [u8], x: [f64], rows: i64, cols: i64) -> [f64] {
+  let bpr = (cols + QK - 1) / QK
+  let row_bytes = bpr * 18
+  var out: [f64] = []
+  for r in 0..rows {
+    let r_off = r * row_bytes
+    var acc = 0.0
+    for b in 0..bpr {
+      let off = r_off + b * 18
+      let d = bits_to_f16(read_u16_le(w_q4, off))
+      let base = b * QK
+      var block_sum = 0.0
+      for j in 0..16 {
+        let byte = b_i64(w_q4[off + 2 + j])
+        if base + j < cols {
+          let q0 = (byte & 15) - 8
+          block_sum += q0.to_f64() * x[base + j]
+        }
+        if base + j + 16 < cols {
+          let q1 = ((byte >> 4) & 15) - 8
+          block_sum += q1.to_f64() * x[base + j + 16]
+        }
+      }
+      acc += d * block_sum
+    }
+    out.push(acc)
+  }
+  return out
+}
+
+fn meta_type_id(v: MetaVal) -> i64 {
+  match v {
+    .Uint32(_) => return 4
+    .Int32(_) => return 5
+    .Float32(_) => return 6
+    .Bool(_) => return 7
+    .Str(_) => return 8
+    .Uint64(_) => return 10
+    .Int64(_) => return 11
+    .Float64(_) => return 12
+  }
+}
+
+fn write_meta_val(mut out: [u8], v: MetaVal) {
+  match v {
+    .Uint32(x) => push_u32(mut out, u32_to_i64(x))
+    .Int32(x) => push_u32(mut out, i32_to_i64(x))
+    .Float32(x) => push_u32(mut out, f32_to_bits(x))
+    .Bool(b) => out.push(if b { 1 } else { 0 })
+    .Str(s) => push_gguf_str(mut out, s)
+    .Uint64(x) => push_u64_val(mut out, x)
+    .Int64(x) => push_i64_le(mut out, x)
+    .Float64(x) => push_f64_le(mut out, x)
+  }
+}
+
+fn pad_to(mut out: [u8], align: i64) {
+  while out.len() % align != 0 {
+    out.push(0)
+  }
+}
+
+pub fn gguf_write(file: GgufFile) -> [u8] {
+  var out: [u8] = []
+  let ver = if file.version == 0 { GGUF_VERSION } else { file.version }
+  push_u32(mut out, u32_to_i64(GGUF_MAGIC))
+  push_u32(mut out, u32_to_i64(ver))
+  push_i64_le(mut out, file.tensors.len())
+  push_i64_le(mut out, file.kvs.len())
+  for i in 0..file.kvs.len() {
+    let kv = file.kvs[i].clone()
+    push_gguf_str(mut out, kv.key)
+    push_u32(mut out, meta_type_id(kv.val.clone()))
+    write_meta_val(mut out, kv.val)
+  }
+  var offset: i64 = 0
+  for i in 0..file.tensors.len() {
+    let t = file.tensors[i].clone()
+    push_gguf_str(mut out, t.name)
+    push_u32(mut out, t.dims.len())
+    for d in t.dims {
+      push_i64_le(mut out, d)
+    }
+    push_u32(mut out, u32_to_i64(t.kind))
+    push_i64_le(mut out, offset)
+    let sz = t.data.len()
+    let pad = (GGUF_ALIGNMENT - (sz % GGUF_ALIGNMENT)) % GGUF_ALIGNMENT
+    offset += sz + pad
+  }
+  pad_to(mut out, GGUF_ALIGNMENT)
+  for i in 0..file.tensors.len() {
+    for b in file.tensors[i].data {
+      out.push(b)
+    }
+    pad_to(mut out, GGUF_ALIGNMENT)
+  }
+  return out
+}
+
+fn skip_meta_val(data: [u8], pos: i64, vtype: i64) -> i64? {
+  if vtype == 0 or vtype == 1 or vtype == 7 {
+    if pos + 1 > data.len() { return .None }
+    return pos + 1
+  }
+  if vtype == 2 or vtype == 3 {
+    if pos + 2 > data.len() { return .None }
+    return pos + 2
+  }
+  if vtype == 4 or vtype == 5 or vtype == 6 {
+    if pos + 4 > data.len() { return .None }
+    return pos + 4
+  }
+  if vtype == 10 or vtype == 11 or vtype == 12 {
+    if pos + 8 > data.len() { return .None }
+    return pos + 8
+  }
+  if vtype == 8 {
+    let (_, next_pos) = read_gguf_str(data, pos) else { return .None }
+    return next_pos
+  }
+  if vtype == 9 {
+    if pos + 12 > data.len() { return .None }
+    let elem_type = read_u32_le(data, pos)
+    let count = read_i64_le(data, pos + 4)
+    if count < 0 { return .None }
+    var p = pos + 12
+    for _i in 0..count {
+      let np = skip_meta_val(data, p, elem_type) else { return .None }
+      p = np
+    }
+    return p
+  }
+  return .None
+}
+
+fn read_meta_val(data: [u8], pos: i64, vtype: i64) -> (MetaVal, i64)? {
+  if vtype == 4 {
+    if pos + 4 > data.len() { return .None }
+    return (.Uint32(i64_to_u32(read_u32_le(data, pos))), pos + 4)
+  }
+  if vtype == 5 {
+    if pos + 4 > data.len() { return .None }
+    var x = read_u32_le(data, pos)
+    if x >= 0x80000000 { x -= 0x100000000 }
+    return (.Int32(i64_to_i32(x)), pos + 4)
+  }
+  if vtype == 6 {
+    if pos + 4 > data.len() { return .None }
+    return (.Float32(bits_to_f32(read_u32_le(data, pos))), pos + 4)
+  }
+  if vtype == 7 {
+    if pos + 1 > data.len() { return .None }
+    return (.Bool(data[pos] != 0), pos + 1)
+  }
+  if vtype == 8 {
+    let (s, next_pos) = read_gguf_str(data, pos) else { return .None }
+    return (.Str(s), next_pos)
+  }
+  if vtype == 10 {
+    if pos + 8 > data.len() { return .None }
+    return (.Uint64(read_u64_le(data, pos)), pos + 8)
+  }
+  if vtype == 11 {
+    if pos + 8 > data.len() { return .None }
+    return (.Int64(read_i64_le(data, pos)), pos + 8)
+  }
+  if vtype == 12 {
+    if pos + 8 > data.len() { return .None }
+    return (.Float64(read_f64_le(data, pos)), pos + 8)
+  }
+  return .None
+}
+
+fn tensor_byte_len(dims: [i64], kind: u32) -> i64? {
+  if dims.is_empty() { return 0 }
+  var numel: i64 = 1
+  for d in dims {
+    if d < 0 { return .None }
+    numel *= d
+  }
+  if kind == TYPE_F32 { return numel * 4 }
+  if kind == TYPE_F16 { return numel * 2 }
+  if kind == TYPE_Q8_0 { return ((numel + QK - 1) / QK) * 34 }
+  if kind == TYPE_Q4_0 { return ((numel + QK - 1) / QK) * 18 }
+  return .None
+}
+
+pub fn gguf_read(bytes: [u8]) -> GgufFile? {
+  if bytes.len() < 24 { return .None }
+  let magic = read_u32_le(bytes, 0)
+  if magic != u32_to_i64(GGUF_MAGIC) { return .None }
+  let version = read_u32_le(bytes, 4)
+  if version < 2 or version > 3 { return .None }
+  let n_tensors = read_i64_le(bytes, 8)
+  let n_kvs = read_i64_le(bytes, 16)
+  if n_tensors < 0 or n_kvs < 0 { return .None }
+  var pos: i64 = 24
+  var kvs: [GgufKv] = []
+  var alignment = GGUF_ALIGNMENT
+  for _i in 0..n_kvs {
+    let (key, p1) = read_gguf_str(bytes, pos) else { return .None }
+    if p1 + 4 > bytes.len() { return .None }
+    let vtype = read_u32_le(bytes, p1)
+    let p2 = p1 + 4
+    if vtype == 4 or vtype == 5 or vtype == 6 or vtype == 7 or vtype == 8 or vtype == 10 or vtype == 11 or vtype == 12 {
+      let (val, p3) = read_meta_val(bytes, p2, vtype) else { return .None }
+      if key == "general.alignment" {
+        match val {
+          .Uint32(a) => { alignment = u32_to_i64(a) }
+          .Int64(a) => { alignment = a }
+          .Uint64(a) => { alignment = u64_to_i64(a) }
+          _ => {}
+        }
+      }
+      kvs.push(GgufKv { key: key, val: val })
+      pos = p3
+    } else {
+      let np = skip_meta_val(bytes, p2, vtype) else { return .None }
+      pos = np
+    }
+  }
+  var names: [str] = []
+  var dims_list: [[i64]] = []
+  var kinds: [u32] = []
+  var offsets: [i64] = []
+  for _i in 0..n_tensors {
+    let (name, p1) = read_gguf_str(bytes, pos) else { return .None }
+    if p1 + 4 > bytes.len() { return .None }
+    let ndims = read_u32_le(bytes, p1)
+    if ndims < 0 or ndims > 8 { return .None }
+    var p = p1 + 4
+    if p + ndims * 8 + 12 > bytes.len() { return .None }
+    var dims: [i64] = []
+    for _d in 0..ndims {
+      dims.push(read_i64_le(bytes, p))
+      p += 8
+    }
+    let kind = i64_to_u32(read_u32_le(bytes, p))
+    let off = read_i64_le(bytes, p + 4)
+    if off < 0 { return .None }
+    pos = p + 12
+    names.push(name)
+    dims_list.push(take dims)
+    kinds.push(kind)
+    offsets.push(off)
+  }
+  let data_start = ((pos + alignment - 1) / alignment) * alignment
+  var tensors: [GgufTensor] = []
+  for i in 0..n_tensors {
+    let dims = dims_list[i].clone()
+    let kind = kinds[i]
+    let blen = tensor_byte_len(dims, kind) else { return .None }
+    let start = data_start + offsets[i]
+    if start < 0 or start + blen > bytes.len() { return .None }
+    var tdata: [u8] = []
+    for j in 0..blen {
+      tdata.push(bytes[start + j])
+    }
+    tensors.push(GgufTensor { name: names[i].clone(), dims: dims, kind: kind, data: tdata })
+  }
+  return GgufFile { version: i64_to_u32(version), kvs: kvs, tensors: tensors }
+}
+
+pub fn get_kv(file: GgufFile, key: str) -> MetaVal? {
+  for i in 0..file.kvs.len() {
+    if file.kvs[i].key == key {
+      return file.kvs[i].val.clone()
+    }
+  }
+  return .None
+}
+
+pub fn get_tensor(file: GgufFile, name: str) -> GgufTensor? {
+  for i in 0..file.tensors.len() {
+    if file.tensors[i].name == name {
+      return file.tensors[i].clone()
+    }
+  }
+  return .None
+}
+
+pub fn rms_norm(x: [f64], weight: [f64], eps: f64) -> [f64] {
+  let n = x.len()
+  if n == 0 { return [] }
+  var ss = 0.0
+  for i in 0..n {
+    ss += x[i] * x[i]
+  }
+  let inv = 1.0 / math.sqrt(ss / n.to_f64() + eps)
+  var out: [f64] = []
+  for i in 0..n {
+    let w = if i < weight.len() { weight[i] } else { 1.0 }
+    out.push(x[i] * inv * w)
+  }
+  return out
+}
+
+pub fn softmax(x: [f64]) -> [f64] {
+  let n = x.len()
+  if n == 0 { return [] }
+  var peak = x[0]
+  for i in 1..n {
+    peak = math.max(peak, x[i])
+  }
+  var exps: [f64] = []
+  var total = 0.0
+  for i in 0..n {
+    let e = math.exp(x[i] - peak)
+    exps.push(e)
+    total += e
+  }
+  var out: [f64] = []
+  for e in exps {
+    out.push(e / total)
+  }
+  return out
+}
+
+pub fn silu(x: f64) -> f64 {
+  if x >= 0.0 {
+    return x / (1.0 + math.exp(0.0 - x))
+  }
+  let e = math.exp(x)
+  return x * e / (1.0 + e)
+}
+
+pub fn swiglu(gate: [f64], up: [f64]) -> [f64] {
+  let n = gate.len()
+  var out: [f64] = []
+  for i in 0..n {
+    out.push(silu(gate[i]) * up[i])
+  }
+  return out
+}
+
+pub fn apply_rope(vec: [f64], pos: i64, head_dim: i64, theta_base: f64) -> [f64] {
+  let n = vec.len()
+  var out: [f64] = []
+  for i in 0..n { out.push(vec[i]) }
+  if head_dim < 2 { return out }
+  var base = 0
+  while base + head_dim <= n {
+    var j = 0
+    while j + 1 < head_dim {
+      let freq = 1.0 / math.pow(theta_base, j.to_f64() / head_dim.to_f64())
+      let angle = pos.to_f64() * freq
+      let c = math.cos(angle)
+      let s = math.sin(angle)
+      let v0 = vec[base + j]
+      let v1 = vec[base + j + 1]
+      out[base + j] = v0 * c - v1 * s
+      out[base + j + 1] = v0 * s + v1 * c
+      j += 2
+    }
+    base += head_dim
+  }
+  return out
+}
+
+pub fn attention_head(q: [f64], k_cache: [[f64]], v_cache: [[f64]]) -> [f64] {
+  let hd = q.len()
+  let steps = k_cache.len()
+  if hd == 0 or steps == 0 { return [] }
+  let scale = 1.0 / math.sqrt(hd.to_f64())
+  var scores: [f64] = []
+  for t in 0..steps {
+    var dot = 0.0
+    for d in 0..hd {
+      dot += q[d] * k_cache[t][d]
+    }
+    scores.push(dot * scale)
+  }
+  let probs = softmax(scores)
+  var out: [f64] = []
+  for d in 0..hd { out.push(0.0) }
+  for t in 0..steps {
+    let p = probs[t]
+    for d in 0..hd {
+      out[d] += p * v_cache[t][d]
+    }
+  }
+  return out
+}
+
+pub fn argmax(xs: [f64]) -> i64 {
+  if xs.is_empty() { return -1 }
+  var best = 0
+  for i in 1..xs.len() {
+    if xs[i] > xs[best] { best = i }
+  }
+  return best
+}
+
+fn gen_weights(n: i64, scale: f64, seed: i64) -> ([f64], i64) {
+  var st = seed % 2147483647
+  if st <= 0 { st += 2147483646 }
+  var out: [f64] = []
+  for _i in 0..n {
+    st = (st * 48271) % 2147483647
+    let u = (st.to_f64() / 2147483647.0) * 2.0 - 1.0
+    out.push(u * scale)
+  }
+  return (out, st)
+}
+
+pub fn new_tiny_transformer(seed: i64) -> TinyTransformer {
+  let vocab_size: i64 = 32
+  let dim: i64 = 32
+  let hidden_dim: i64 = 64
+  let n_layers: i64 = 1
+  let n_heads: i64 = 2
+  let head_dim: i64 = 16
+  var st = seed
+  let (emb_f, s1) = gen_weights(vocab_size * dim, 0.2, st)
+  st = s1
+  var layers: [TinyLayer] = []
+  var k_cache: [[[f64]]] = []
+  var v_cache: [[[f64]]] = []
+  for _l in 0..n_layers {
+    var anorm: [f64] = []
+    var fnorm: [f64] = []
+    for _d in 0..dim {
+      anorm.push(1.0)
+      fnorm.push(1.0)
+    }
+    let (wq_f, sa) = gen_weights(dim * dim, 0.15, st)
+    let (wk_f, sb) = gen_weights(dim * dim, 0.15, sa)
+    let (wv_f, sc) = gen_weights(dim * dim, 0.15, sb)
+    let (wo_f, sd) = gen_weights(dim * dim, 0.15, sc)
+    let (wg_f, se) = gen_weights(hidden_dim * dim, 0.15, sd)
+    let (wu_f, sf) = gen_weights(hidden_dim * dim, 0.15, se)
+    let (wd_f, sg) = gen_weights(dim * hidden_dim, 0.15, sf)
+    st = sg
+    layers.push(TinyLayer {
+      attn_norm: anorm,
+      wq: quantize_q8_0(wq_f),
+      wk: quantize_q8_0(wk_f),
+      wv: quantize_q8_0(wv_f),
+      wo: quantize_q8_0(wo_f),
+      ffn_norm: fnorm,
+      w_gate: quantize_q8_0(wg_f),
+      w_up: quantize_q8_0(wu_f),
+      w_down: quantize_q8_0(wd_f),
+    })
+    var empty_k: [[f64]] = []
+    var empty_v: [[f64]] = []
+    k_cache.push(take empty_k)
+    v_cache.push(take empty_v)
+  }
+  var onorm: [f64] = []
+  for _d in 0..dim { onorm.push(1.0) }
+  let (lm_f, _s_end) = gen_weights(vocab_size * dim, 0.2, st)
+  return TinyTransformer {
+    vocab_size: vocab_size,
+    dim: dim,
+    hidden_dim: hidden_dim,
+    n_layers: n_layers,
+    n_heads: n_heads,
+    head_dim: head_dim,
+    rope_theta: 10000.0,
+    rms_eps: bits_to_f32(f32_to_bits(0.00001)),
+    tok_emb: quantize_q8_0(emb_f),
+    layers: layers,
+    output_norm: onorm,
+    lm_head: quantize_q8_0(lm_f),
+    k_cache: k_cache,
+    v_cache: v_cache,
+  }
+}
+
+pub fn tiny_to_gguf(m: TinyTransformer) -> [u8] {
+  var kvs: [GgufKv] = [
+    GgufKv { key: "general.architecture", val: .Str("llama") },
+    GgufKv { key: "general.alignment", val: .Uint32(32) },
+    GgufKv { key: "llama.vocab_size", val: .Uint32(i64_to_u32(m.vocab_size)) },
+    GgufKv { key: "llama.embedding_length", val: .Uint32(i64_to_u32(m.dim)) },
+    GgufKv { key: "llama.feed_forward_length", val: .Uint32(i64_to_u32(m.hidden_dim)) },
+    GgufKv { key: "llama.block_count", val: .Uint32(i64_to_u32(m.n_layers)) },
+    GgufKv { key: "llama.attention.head_count", val: .Uint32(i64_to_u32(m.n_heads)) },
+    GgufKv { key: "llama.rope.freq_base", val: .Float32(m.rope_theta) },
+    GgufKv { key: "llama.attention.layer_norm_rms_epsilon", val: .Float32(m.rms_eps) },
+  ]
+  var tensors: [GgufTensor] = [
+    GgufTensor { name: "token_embd.weight", dims: [m.dim, m.vocab_size], kind: TYPE_Q8_0, data: m.tok_emb.clone() },
+  ]
+  for l in 0..m.n_layers {
+    let ly = m.layers[l].clone()
+    let pfx = "blk.${l}"
+    tensors.push(GgufTensor { name: "${pfx}.attn_norm.weight", dims: [m.dim], kind: TYPE_F32, data: encode_f32(ly.attn_norm) })
+    tensors.push(GgufTensor { name: "${pfx}.attn_q.weight", dims: [m.dim, m.dim], kind: TYPE_Q8_0, data: ly.wq.clone() })
+    tensors.push(GgufTensor { name: "${pfx}.attn_k.weight", dims: [m.dim, m.dim], kind: TYPE_Q8_0, data: ly.wk.clone() })
+    tensors.push(GgufTensor { name: "${pfx}.attn_v.weight", dims: [m.dim, m.dim], kind: TYPE_Q8_0, data: ly.wv.clone() })
+    tensors.push(GgufTensor { name: "${pfx}.attn_output.weight", dims: [m.dim, m.dim], kind: TYPE_Q8_0, data: ly.wo.clone() })
+    tensors.push(GgufTensor { name: "${pfx}.ffn_norm.weight", dims: [m.dim], kind: TYPE_F32, data: encode_f32(ly.ffn_norm) })
+    tensors.push(GgufTensor { name: "${pfx}.ffn_gate.weight", dims: [m.dim, m.hidden_dim], kind: TYPE_Q8_0, data: ly.w_gate.clone() })
+    tensors.push(GgufTensor { name: "${pfx}.ffn_up.weight", dims: [m.dim, m.hidden_dim], kind: TYPE_Q8_0, data: ly.w_up.clone() })
+    tensors.push(GgufTensor { name: "${pfx}.ffn_down.weight", dims: [m.hidden_dim, m.dim], kind: TYPE_Q8_0, data: ly.w_down.clone() })
+  }
+  tensors.push(GgufTensor { name: "output_norm.weight", dims: [m.dim], kind: TYPE_F32, data: encode_f32(m.output_norm) })
+  tensors.push(GgufTensor { name: "output.weight", dims: [m.dim, m.vocab_size], kind: TYPE_Q8_0, data: m.lm_head.clone() })
+  return gguf_write(GgufFile { version: GGUF_VERSION, kvs: kvs, tensors: tensors })
+}
+
+fn kv_u32_or(file: GgufFile, key: str, fallback: i64) -> i64 {
+  match get_kv(file, key) {
+    .Some(v) => match v {
+      .Uint32(x) => return u32_to_i64(x)
+      .Int32(x) => return i32_to_i64(x)
+      .Int64(x) => return x
+      _ => return fallback
+    }
+    .None => return fallback
+  }
+}
+
+fn kv_f64_or(file: GgufFile, key: str, fallback: f64) -> f64 {
+  match get_kv(file, key) {
+    .Some(v) => match v {
+      .Float32(x) => return x
+      .Float64(x) => return x
+      _ => return fallback
+    }
+    .None => return fallback
+  }
+}
+
+pub fn tiny_from_gguf(bytes: [u8]) -> TinyTransformer? {
+  let file = gguf_read(bytes) else { return .None }
+  let vocab_size = kv_u32_or(file, "llama.vocab_size", 32)
+  let dim = kv_u32_or(file, "llama.embedding_length", 32)
+  let hidden_dim = kv_u32_or(file, "llama.feed_forward_length", 64)
+  let n_layers = kv_u32_or(file, "llama.block_count", 1)
+  let n_heads = kv_u32_or(file, "llama.attention.head_count", 2)
+  if n_heads <= 0 or dim % n_heads != 0 { return .None }
+  let head_dim = dim / n_heads
+  let rope_theta = kv_f64_or(file, "llama.rope.freq_base", 10000.0)
+  let rms_eps = kv_f64_or(file, "llama.attention.layer_norm_rms_epsilon", 0.00001)
+  let emb_t = get_tensor(file, "token_embd.weight") else { return .None }
+  let onorm_t = get_tensor(file, "output_norm.weight") else { return .None }
+  let lm_t = get_tensor(file, "output.weight") else { return .None }
+  var layers: [TinyLayer] = []
+  var k_cache: [[[f64]]] = []
+  var v_cache: [[[f64]]] = []
+  for l in 0..n_layers {
+    let pfx = "blk.${l}"
+    let an_t = get_tensor(file, "${pfx}.attn_norm.weight") else { return .None }
+    let wq_t = get_tensor(file, "${pfx}.attn_q.weight") else { return .None }
+    let wk_t = get_tensor(file, "${pfx}.attn_k.weight") else { return .None }
+    let wv_t = get_tensor(file, "${pfx}.attn_v.weight") else { return .None }
+    let wo_t = get_tensor(file, "${pfx}.attn_output.weight") else { return .None }
+    let fn_t = get_tensor(file, "${pfx}.ffn_norm.weight") else { return .None }
+    let wg_t = get_tensor(file, "${pfx}.ffn_gate.weight") else { return .None }
+    let wu_t = get_tensor(file, "${pfx}.ffn_up.weight") else { return .None }
+    let wd_t = get_tensor(file, "${pfx}.ffn_down.weight") else { return .None }
+    layers.push(TinyLayer {
+      attn_norm: decode_f32(an_t.data, dim),
+      wq: wq_t.data.clone(),
+      wk: wk_t.data.clone(),
+      wv: wv_t.data.clone(),
+      wo: wo_t.data.clone(),
+      ffn_norm: decode_f32(fn_t.data, dim),
+      w_gate: wg_t.data.clone(),
+      w_up: wu_t.data.clone(),
+      w_down: wd_t.data.clone(),
+    })
+    var empty_k: [[f64]] = []
+    var empty_v: [[f64]] = []
+    k_cache.push(take empty_k)
+    v_cache.push(take empty_v)
+  }
+  return TinyTransformer {
+    vocab_size: vocab_size,
+    dim: dim,
+    hidden_dim: hidden_dim,
+    n_layers: n_layers,
+    n_heads: n_heads,
+    head_dim: head_dim,
+    rope_theta: rope_theta,
+    rms_eps: rms_eps,
+    tok_emb: emb_t.data.clone(),
+    layers: layers,
+    output_norm: decode_f32(onorm_t.data, dim),
+    lm_head: lm_t.data.clone(),
+    k_cache: k_cache,
+    v_cache: v_cache,
+  }
+}
+
+fn vec_add(a: [f64], b: [f64]) -> [f64] {
+  var out: [f64] = []
+  for i in 0..a.len() { out.push(a[i] + b[i]) }
+  return out
+}
+
+pub fn forward_token(mut m: TinyTransformer, tok: i64, pos: i64) -> [f64] {
+  let row_bytes = ((m.dim + QK - 1) / QK) * 34
+  let tok_idx = if tok >= 0 and tok < m.vocab_size { tok } else { 0 }
+  var row_slice: [u8] = []
+  let row_off = tok_idx * row_bytes
+  for i in 0..row_bytes {
+    row_slice.push(m.tok_emb[row_off + i])
+  }
+  var x = dequantize_q8_0(row_slice, m.dim)
+  for l in 0..m.n_layers {
+    let xn = rms_norm(x, m.layers[l].attn_norm, m.rms_eps)
+    let q_raw = matvec_q8_0(m.layers[l].wq, xn, m.dim, m.dim)
+    let k_raw = matvec_q8_0(m.layers[l].wk, xn, m.dim, m.dim)
+    let v = matvec_q8_0(m.layers[l].wv, xn, m.dim, m.dim)
+    let q = apply_rope(q_raw, pos, m.head_dim, m.rope_theta)
+    let k = apply_rope(k_raw, pos, m.head_dim, m.rope_theta)
+    m.k_cache[l].push(take k)
+    m.v_cache[l].push(take v)
+    let steps = m.k_cache[l].len()
+    var attn_all: [f64] = []
+    for h in 0..m.n_heads {
+      let h_off = h * m.head_dim
+      var q_h: [f64] = []
+      for d in 0..m.head_dim { q_h.push(q[h_off + d]) }
+      var kc_h: [[f64]] = []
+      var vc_h: [[f64]] = []
+      for t in 0..steps {
+        var kt: [f64] = []
+        var vt: [f64] = []
+        for d in 0..m.head_dim {
+          kt.push(m.k_cache[l][t][h_off + d])
+          vt.push(m.v_cache[l][t][h_off + d])
+        }
+        kc_h.push(take kt)
+        vc_h.push(take vt)
+      }
+      let head_out = attention_head(q_h, kc_h, vc_h)
+      for val in head_out { attn_all.push(val) }
+    }
+    let proj = matvec_q8_0(m.layers[l].wo, attn_all, m.dim, m.dim)
+    x = vec_add(x, proj)
+    let f_in = rms_norm(x, m.layers[l].ffn_norm, m.rms_eps)
+    let gate = matvec_q8_0(m.layers[l].w_gate, f_in, m.hidden_dim, m.dim)
+    let up = matvec_q8_0(m.layers[l].w_up, f_in, m.hidden_dim, m.dim)
+    let act = swiglu(gate, up)
+    let down = matvec_q8_0(m.layers[l].w_down, act, m.dim, m.hidden_dim)
+    x = vec_add(x, down)
+  }
+  let x_out = rms_norm(x, m.output_norm, m.rms_eps)
+  return matvec_q8_0(m.lm_head, x_out, m.vocab_size, m.dim)
+}

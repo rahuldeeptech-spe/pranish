@@ -1,0 +1,60 @@
+import std.math
+import std.ode
+
+fn poly3(x: f64) -> f64 {
+  return 4.0 * x * x * x
+}
+
+fn system(_t: f64, y: [f64]) -> [f64] {
+  return [1.0, 2.0 * y[0]]
+}
+
+fn osc(_t: f64, y: [f64]) -> [f64] {
+  return [y[1], 0.0 - y[0]]
+}
+
+fn main() {
+  let i1 = ode.simpson(fn(x) => 3.0, 0.0, 4.0, 2) ?? -1.0
+  let i2 = ode.simpson(fn(x) => 2.0 * x, 1.0, 5.0, 2) ?? -1.0
+  let i3 = ode.simpson(fn(x) => 3.0 * x * x, 0.0, 2.0, 4) ?? -1.0
+  let i4 = ode.simpson(poly3, -1.0, 2.0, 2) ?? -1.0
+  let i5 = ode.simpson(fn(x) => 3.0 * x * x, 2.0, 0.0, 4) ?? -1.0
+  let i6 = ode.simpson(fn(x) => x * x, 3.0, 3.0, 2) ?? -1.0
+  let factor = 2.5
+  let i7 = ode.simpson(fn(x) => factor * x, 0.0, 2.0, 2) ?? -1.0
+  print(i1, i2, i3, i4, i5, i6, i7)
+
+  print(
+    ode.simpson(poly3, 0.0, 1.0, 0) == .None,
+    ode.simpson(poly3, 0.0, 1.0, 1) == .None,
+    ode.simpson(poly3, 0.0, 1.0, 3) == .None,
+  )
+
+  let y_poly = ode.rk4(fn(t, _y) => [4.0 * t * t * t], 0.0, [1.0], 2.0, 2) ?? []
+  print(y_poly[0])
+
+  let path = ode.rk4_path(fn(t, _y) => [4.0 * t * t * t], 0.0, [1.0], 2.0, 2) ?? []
+  print(path.len(), path[0].t, path[0].y[0], path[1].t, path[1].y[0], path[2].t, path[2].y[0])
+
+  let y_sys = ode.rk4(system, 0.0, [0.0, 0.0], 2.0, 2) ?? []
+  print(y_sys[0], y_sys[1])
+
+  let step1 = ode.rk4_step(system, 0.0, [0.0, 0.0], 1.0) ?? []
+  print(step1[0], step1[1])
+
+  let y_osc = ode.rk4(osc, 0.0, [1.0, 0.0], math.pi() / 2.0, 100) ?? []
+  print(math.abs(y_osc[0]) < 0.000001, math.abs(y_osc[1] + 1.0) < 0.000001)
+
+  print(
+    ode.rk4(system, 0.0, [], 1.0, 1) == .None,
+    ode.rk4(system, 0.0, [0.0, 0.0], 1.0, 0) == .None,
+    ode.rk4(fn(_t, _y) => [1.0], 0.0, [0.0, 0.0], 1.0, 1) == .None,
+  )
+}
+
+test "ode and simpson" {
+  let area = ode.simpson(poly3, 0.0, 2.0, 2) ?? 0.0
+  assert area == 16.0
+  let y = ode.rk4(system, 0.0, [0.0, 0.0], 2.0, 2) ?? []
+  assert y == [2.0, 4.0]
+}

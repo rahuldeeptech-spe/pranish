@@ -1,0 +1,5 @@
+png 4 3 255 255 255 128
+png_crc_reject true
+ppm 4 3 255 0 0
+bmp 4 3 0 0 255 128
+ops 2 4 255 0 76

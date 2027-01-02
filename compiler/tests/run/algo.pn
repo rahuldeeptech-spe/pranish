@@ -1,0 +1,85 @@
+import std.algo
+
+struct Item {
+  name: str
+  rank: i64
+}
+
+fn main() {
+  let sorted = [2, 5, 8, 12, 16, 23, 38]
+  let empty: [i64] = []
+  print(
+    algo.binary_search(sorted, 16) ?? -1,
+    algo.binary_search(sorted, 2) ?? -1,
+    algo.binary_search(sorted, 38) ?? -1,
+    algo.binary_search(sorted, 10) ?? -1,
+    algo.binary_search(empty, 5) ?? -1,
+  )
+  print(
+    algo.lower_bound(sorted, 10),
+    algo.lower_bound([1, 2, 2, 2, 5], 2),
+    algo.lower_bound(sorted, 99),
+  )
+
+  let items = [
+    Item { name: "a", rank: 2 },
+    Item { name: "b", rank: 1 },
+    Item { name: "c", rank: 2 },
+    Item { name: "d", rank: 1 },
+    Item { name: "e", rank: 3 },
+  ]
+  let by_rank = algo.sort_by(items, fn(x) => x.rank)
+  var labels: [str] = []
+  for it in by_rank { labels.push("${it.name}:${it.rank}") }
+  print(labels)
+  print(algo.sort_by(["pear", "fig", "kiwi", "plum"], fn(s) => s.len()))
+
+  var h: algo.MinHeap<i64> = algo.MinHeap.new()
+  for v in [5, 1, 4, 1, 3] { h.push(v) }
+  var h_out: [i64] = []
+  while not h.is_empty() { h_out.push(h.pop() ?? -1) }
+  print(h_out, h.pop() == .None)
+
+  var pq: algo.PriorityQueue<i64, str> = algo.PriorityQueue.new()
+  pq.push(10, "low")
+  pq.push(1, "urgent")
+  pq.push(5, "mid")
+  print(pq.peek() ?? "-", pq.peek_priority() ?? -1)
+  var pq_out: [str] = []
+  while not pq.is_empty() { pq_out.push(pq.pop() ?? "-") }
+  print(pq_out, pq.pop() == .None)
+
+  var q: algo.Queue<i64> = algo.Queue.new()
+  q.push(10)
+  q.push(20)
+  q.push(30)
+  let first = q.pop() ?? -1
+  q.push(40)
+  var q_out: [i64] = [first]
+  while not q.is_empty() { q_out.push(q.pop() ?? -1) }
+  print(q_out, q.pop() == .None)
+
+  for i in 0..40 { q.push(i) }
+  for _i in 0..35 { let _drop = q.pop() }
+  var tail: [i64] = []
+  while not q.is_empty() { tail.push(q.pop() ?? -1) }
+  print(tail)
+
+  var s1 = algo.Set.from_list(["a", "b", "a", "c"])
+  let has_b = s1.has("b")
+  let rem1 = s1.remove("b")
+  let rem2 = s1.remove("b")
+  print(s1.len(), has_b, rem1, rem2, s1.has("b"))
+
+  let s2 = algo.Set.from_list(["c", "d"])
+  var u = s1.union(s2).values()
+  u.sort()
+  var inter = s1.intersect(s2).values()
+  inter.sort()
+  var diff = s1.difference(s2).values()
+  diff.sort()
+  print(u, inter, diff, algo.Set.from_list(["c"]).is_subset(s1))
+
+  print(algo.gcd(48, 18), algo.gcd(0, 7), algo.gcd(0, 0), algo.gcd(-24, 36), algo.lcm(12, 18), algo.lcm(0, 5))
+  print(algo.primes(1), algo.primes(2), algo.primes(30))
+}

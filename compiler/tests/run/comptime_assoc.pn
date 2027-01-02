@@ -1,0 +1,52 @@
+const fn fact(n: i64) -> i64 {
+  if n <= 1 { return 1 }
+  return n * fact(n - 1)
+}
+
+const fn fib(n: i64) -> i64 {
+  if n <= 1 { return n }
+  return fib(n - 1) + fib(n - 2)
+}
+
+const FACT_6: i64 = fact(6)
+const FIB_10: i64 = comptime { fib(10) }
+const MIXED: i64 = comptime { fact(5) + fib(8) }
+
+interface Container {
+  type Item
+  fn first(self) -> Self.Item
+}
+
+struct IntBox {
+  val: i64
+}
+
+struct StrBox {
+  val: str
+}
+
+impl Container for IntBox {
+  type Item = i64
+  fn first(self) -> Self.Item {
+    return self.val
+  }
+}
+
+impl Container for StrBox {
+  type Item = str
+  fn first(self) -> Self.Item {
+    return self.val
+  }
+}
+
+fn main() {
+  print(FACT_6)
+  print(FIB_10)
+  print(MIXED)
+  let inline_ct = comptime { fact(4) * 3 }
+  print(inline_ct)
+  let ib = IntBox { val: 42 }
+  let sb = StrBox { val: "pranish" }
+  print(ib.first())
+  print(sb.first())
+}

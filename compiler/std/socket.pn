@@ -1,0 +1,626 @@
+import std.crypto
+import std.http
+import std.sys
+
+pub const DEFAULT_MAX_MESSAGE: i64 = 1048576
+const MAX_FRAGMENTS: i64 = 4096
+const WS_GUID: str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+pub const OP_CONT: i64 = 0
+pub const OP_TEXT: i64 = 1
+pub const OP_BINARY: i64 = 2
+pub const OP_CLOSE: i64 = 8
+pub const OP_PING: i64 = 9
+pub const OP_PONG: i64 = 10
+
+pub const CLOSE_NORMAL: i64 = 1000
+pub const CLOSE_PROTOCOL: i64 = 1002
+pub const CLOSE_BAD_DATA: i64 = 1007
+pub const CLOSE_TOO_BIG: i64 = 1009
+
+pub enum SocketError {
+  BadRequest(str)
+  OriginDenied(str)
+  Protocol(i64, str)
+  TooLarge(i64)
+  Closed(i64, str)
+}
+
+pub struct Frame {
+  pub fin: bool
+  pub opcode: i64
+  pub masked: bool
+  pub payload: [u8]
+}
+
+pub struct DecodedFrame {
+  pub frame: Frame
+  pub next: i64
+}
+
+pub enum Message {
+  Text(str)
+  Binary([u8])
+  Close(i64, str)
+}
+
+struct Assembler {
+  max_bytes: i64
+  frag_op: i64
+  frag_buf: [u8]
+  frag_count: i64
+}
+
+enum StepAction {
+  NeedMore
+  SendPong([u8])
+  Got(Message)
+}
+
+pub struct Sender {
+  id: i64
+}
+
+pub struct Socket {
+  id: i64
+  pub max_bytes: i64
+  buf: [u8]
+  buf_at: i64
+  asm: Assembler
+  close_sent: bool
+  closed: bool
+}
+
+pub fn str_bytes(text: str) -> [u8] {
+  var out: [u8] = []
+  for i in 0..text.byte_len() {
+    out.push(text.byte_at(i))
+  }
+  return out
+}
+
+pub fn bytes_str(bytes: [u8]) -> str fails SocketError {
+  let text = sys.bytes_to_str(bytes) catch _e {
+    fail .Protocol(CLOSE_BAD_DATA, "invalid UTF-8")
+  }
+  return text
+}
+
+pub fn accept_key(key: str) -> str {
+  let digest = crypto.sha1_bytes(str_bytes("${key}${WS_GUID}"))
+  return crypto.base64_bytes(digest)
+}
+
+fn strip_default_port(authority: str, scheme: str) -> str {
+  if scheme == "http" and authority.ends_with(":80") {
+    return authority.slice(0, authority.byte_len() - 3)
+  }
+  if scheme == "https" and authority.ends_with(":443") {
+    return authority.slice(0, authority.byte_len() - 4)
+  }
+  return authority
+}
+
+pub fn same_origin(host_header: str?, origin_header: str?) -> bool {
+  let origin_raw = match origin_header {
+    .Some(v) => v.trim()
+    .None => return true
+  }
+  if origin_raw.is_empty() or origin_raw.lower() == "null" {
+    return false
+  }
+  let mark = origin_raw.find("://") ?? -1
+  if mark < 0 { return false }
+  let scheme = origin_raw.slice(0, mark).lower()
+  if scheme != "http" and scheme != "https" {
+    return false
+  }
+  let rest = origin_raw.slice(mark + 3, origin_raw.byte_len())
+  if rest.is_empty() { return false }
+  for i in 0..rest.byte_len() {
+    let b = rest.byte_at(i) as i64
+    if b <= 32 or b == 127 or b == 47 or b == 63 or b == 35 or b == 64 {
+      return false
+    }
+  }
+  let host_raw = (host_header ?? "").trim()
+  if host_raw.is_empty() { return false }
+  let a = strip_default_port(rest.lower(), scheme)
+  let b = strip_default_port(host_raw.lower(), scheme)
+  return a == b
+}
+
+fn valid_opcode(opcode: i64) -> bool {
+  return opcode == OP_CONT or opcode == OP_TEXT or opcode == OP_BINARY or opcode == OP_CLOSE or opcode == OP_PING or opcode == OP_PONG
+}
+
+fn valid_close_code(code: i64) -> bool {
+  if code >= 1000 and code <= 1003 { return true }
+  if code >= 1007 and code <= 1011 { return true }
+  if code >= 3000 and code <= 4999 { return true }
+  return false
+}
+
+fn encode_raw(fin: bool, opcode: i64, payload: [u8], masked: bool, mask: [u8]) -> [u8] {
+  let b0 = (if fin { 0x80 } else { 0 }) | (opcode & 0x0F)
+  let plen = payload.len()
+  let mask_bit = if masked { 0x80 } else { 0 }
+  var out: [u8] = [u8.from(b0) ?? 0]
+  if plen <= 125 {
+    out.push(u8.from(mask_bit | plen) ?? 0)
+  } else if plen <= 65535 {
+    out.push(u8.from(mask_bit | 126) ?? 0)
+    out.push(u8.from((plen >> 8) & 0xFF) ?? 0)
+    out.push(u8.from(plen & 0xFF) ?? 0)
+  } else {
+    out.push(u8.from(mask_bit | 127) ?? 0)
+    let ulen = u64.from(plen) ?? 0
+    var shift = 56
+    while shift >= 0 {
+      let s = u64.from(shift) ?? 0
+      out.push(u8.from((ulen >> s) & 0xFF) ?? 0)
+      shift -= 8
+    }
+  }
+  if masked {
+    for i in 0..4 {
+      out.push(mask[i])
+    }
+    for i in 0..plen {
+      out.push(payload[i] ^ mask[i & 3])
+    }
+  } else {
+    for i in 0..plen {
+      out.push(payload[i])
+    }
+  }
+  return out
+}
+
+pub fn encode_frame(fin: bool, opcode: i64, payload: [u8]) -> [u8] {
+  return encode_raw(fin, opcode, payload, false, [])
+}
+
+pub fn encode_masked_frame(fin: bool, opcode: i64, payload: [u8], mask: [u8]) -> [u8] fails SocketError {
+  if mask.len() != 4 {
+    fail .Protocol(CLOSE_PROTOCOL, "mask must be 4 bytes")
+  }
+  return encode_raw(fin, opcode, payload, true, mask)
+}
+
+pub fn encode_close(code: i64, reason: str) -> [u8] {
+  var payload: [u8] = [
+    u8.from((code >> 8) & 0xFF) ?? 0,
+    u8.from(code & 0xFF) ?? 0
+  ]
+  var total = 0
+  for ch in reason.chars() {
+    let clen = ch.byte_len()
+    if total + clen > 123 { break }
+    for i in 0..clen {
+      payload.push(ch.byte_at(i))
+    }
+    total += clen
+  }
+  return encode_frame(true, OP_CLOSE, payload)
+}
+
+pub fn decode_close(payload: [u8]) -> (i64, str) fails SocketError {
+  let n = payload.len()
+  if n == 0 {
+    return (1005, "")
+  }
+  if n == 1 {
+    fail .Protocol(CLOSE_PROTOCOL, "close payload cannot be 1 byte")
+  }
+  let code = ((payload[0] as i64) << 8) | (payload[1] as i64)
+  if not valid_close_code(code) {
+    fail .Protocol(CLOSE_PROTOCOL, "invalid close code")
+  }
+  var rest: [u8] = []
+  for i in 2..n {
+    rest.push(payload[i])
+  }
+  let reason = bytes_str(rest)?
+  return (code, reason)
+}
+
+pub fn decode_frame(data: [u8], at: i64, max_bytes: i64, require_mask: bool) -> DecodedFrame? fails SocketError {
+  if at < 0 {
+    fail .Protocol(CLOSE_PROTOCOL, "negative frame offset")
+  }
+  let avail = data.len()
+  if at >= avail or avail - at < 2 {
+    return .None
+  }
+  let b0 = data[at] as i64
+  let b1 = data[at + 1] as i64
+  if (b0 & 0x70) != 0 {
+    fail .Protocol(CLOSE_PROTOCOL, "reserved bits must be zero")
+  }
+  let fin = (b0 & 0x80) != 0
+  let opcode = b0 & 0x0F
+  if not valid_opcode(opcode) {
+    fail .Protocol(CLOSE_PROTOCOL, "unknown opcode")
+  }
+  let masked = (b1 & 0x80) != 0
+  if require_mask and not masked {
+    fail .Protocol(CLOSE_PROTOCOL, "client frame must be masked")
+  }
+  let len7 = b1 & 0x7F
+  if opcode >= 8 {
+    if not fin {
+      fail .Protocol(CLOSE_PROTOCOL, "control frame must not be fragmented")
+    }
+    if len7 > 125 {
+      fail .Protocol(CLOSE_PROTOCOL, "control frame payload too large")
+    }
+  }
+  var pos = at + 2
+  var plen = len7
+  if len7 == 126 {
+    if avail - pos < 2 { return .None }
+    plen = ((data[pos] as i64) << 8) | (data[pos + 1] as i64)
+    if plen < 126 {
+      fail .Protocol(CLOSE_PROTOCOL, "non-minimal 16-bit payload length")
+    }
+    pos += 2
+  } else if len7 == 127 {
+    if avail - pos < 8 { return .None }
+    if (data[pos] & 0x80) != 0 {
+      fail .Protocol(CLOSE_PROTOCOL, "64-bit payload length has high bit set")
+    }
+    var ulen: u64 = 0
+    for i in 0..8 {
+      ulen = (ulen << 8) | (data[pos + i] as u64)
+    }
+    let wide = i64.from(ulen) catch _e {
+      fail .Protocol(CLOSE_PROTOCOL, "invalid 64-bit payload length")
+    }
+    plen = wide
+    if plen < 65536 {
+      fail .Protocol(CLOSE_PROTOCOL, "non-minimal 64-bit payload length")
+    }
+    pos += 8
+  }
+  if max_bytes < 0 or plen > max_bytes {
+    fail .TooLarge(plen)
+  }
+  let mask_len = if masked { 4 } else { 0 }
+  if avail - pos < mask_len {
+    return .None
+  }
+  let mask_at = pos
+  pos += mask_len
+  if avail - pos < plen {
+    return .None
+  }
+  var payload: [u8] = []
+  if masked {
+    let m0 = data[mask_at]
+    let m1 = data[mask_at + 1]
+    let m2 = data[mask_at + 2]
+    let m3 = data[mask_at + 3]
+    for i in 0..plen {
+      let m = match i & 3 {
+        0 => m0
+        1 => m1
+        2 => m2
+        _ => m3
+      }
+      payload.push(data[pos + i] ^ m)
+    }
+  } else {
+    for i in 0..plen {
+      payload.push(data[pos + i])
+    }
+  }
+  return DecodedFrame {
+    frame: Frame { fin: fin, opcode: opcode, masked: masked, payload: payload }
+    next: pos + plen
+  }
+}
+
+impl Assembler {
+  fn step(mut self, frame: Frame) -> StepAction fails SocketError {
+    if frame.opcode == OP_PING {
+      return .SendPong(frame.payload.clone())
+    }
+    if frame.opcode == OP_PONG {
+      return .NeedMore
+    }
+    if frame.opcode == OP_CLOSE {
+      let (code, reason) = decode_close(frame.payload)?
+      return .Got(.Close(code, reason))
+    }
+    if frame.opcode == OP_CONT {
+      if self.frag_op == 0 {
+        fail .Protocol(CLOSE_PROTOCOL, "unexpected continuation frame")
+      }
+      self.frag_count += 1
+      if self.frag_count > MAX_FRAGMENTS {
+        fail .TooLarge(self.frag_buf.len())
+      }
+      if frame.payload.len() > self.max_bytes - self.frag_buf.len() {
+        fail .TooLarge(self.frag_buf.len() + frame.payload.len())
+      }
+      for b in frame.payload {
+        self.frag_buf.push(b)
+      }
+      if not frame.fin {
+        return .NeedMore
+      }
+      let op = self.frag_op
+      self.frag_op = 0
+      self.frag_count = 0
+      let full = self.frag_buf.clone()
+      self.frag_buf.clear()
+      if op == OP_TEXT {
+        return .Got(.Text(bytes_str(full)?))
+      }
+      return .Got(.Binary(full))
+    }
+    if self.frag_op != 0 {
+      fail .Protocol(CLOSE_PROTOCOL, "expected continuation frame")
+    }
+    if frame.fin {
+      if frame.opcode == OP_TEXT {
+        return .Got(.Text(bytes_str(frame.payload)?))
+      }
+      return .Got(.Binary(frame.payload.clone()))
+    }
+    self.frag_op = frame.opcode
+    self.frag_count = 1
+    self.frag_buf = frame.payload.clone()
+    return .NeedMore
+  }
+}
+
+pub fn decode_messages(data: [u8], max_bytes: i64, require_mask: bool) -> [Message] fails SocketError {
+  var asm = Assembler { max_bytes: max_bytes, frag_op: 0, frag_buf: [], frag_count: 0 }
+  var out: [Message] = []
+  var at = 0
+  let n = data.len()
+  while at < n {
+    let dec = decode_frame(data, at, max_bytes, require_mask)? else {
+      fail .Protocol(CLOSE_PROTOCOL, "incomplete frame")
+    }
+    at = dec.next
+    let act = asm.step(dec.frame)?
+    match act {
+      .NeedMore => {}
+      .SendPong(_) => {}
+      .Got(msg) => {
+        match msg {
+          .Close(code, reason) => {
+            out.push(.Close(code, reason))
+            break
+          }
+          .Text(text) => out.push(.Text(text))
+          .Binary(bytes) => out.push(.Binary(bytes.clone()))
+        }
+      }
+    }
+  }
+  if asm.frag_op != 0 {
+    fail .Protocol(CLOSE_PROTOCOL, "incomplete fragmented message")
+  }
+  return out
+}
+
+fn has_token(header: str, wanted: str) -> bool {
+  for part in header.split(",") {
+    if part.trim().lower() == wanted {
+      return true
+    }
+  }
+  return false
+}
+
+fn reject(req: http.Request, status: i64, reason: str) -> SocketError {
+  req.text(status, reason)
+  return .BadRequest(reason)
+}
+
+pub fn accept_with(req: http.Request, allow_origin: fn(str?) -> bool) -> Socket fails SocketError | IoError {
+  if req.method != "GET" {
+    req.reply_with(405, "text/plain; charset=utf-8", [("Allow", "GET")], "Method Not Allowed")
+    fail .BadRequest("method must be GET")
+  }
+  let host = (req.header("host") ?? "").trim()
+  if host.is_empty() {
+    fail reject(req, 400, "missing Host header")
+  }
+  let up = req.header("upgrade") ?? ""
+  if not has_token(up, "websocket") {
+    fail reject(req, 400, "missing Upgrade: websocket")
+  }
+  let conn = req.header("connection") ?? ""
+  if not has_token(conn, "upgrade") {
+    fail reject(req, 400, "missing Connection: Upgrade")
+  }
+  let ver = (req.header("sec-websocket-version") ?? "").trim()
+  if ver != "13" {
+    req.reply_with(426, "text/plain; charset=utf-8", [("Sec-WebSocket-Version", "13")], "Upgrade Required")
+    fail .BadRequest("expected Sec-WebSocket-Version: 13")
+  }
+  let key = (req.header("sec-websocket-key") ?? "").trim()
+  let key_bytes = crypto.from_base64_bytes(key) catch _e {
+    fail reject(req, 400, "invalid Sec-WebSocket-Key")
+  }
+  if key_bytes.len() != 16 {
+    fail reject(req, 400, "Sec-WebSocket-Key must decode to 16 bytes")
+  }
+  if not allow_origin(req.header("origin")) {
+    req.text(403, "Forbidden")
+    fail .OriginDenied(req.header("origin") ?? "")
+  }
+  let acc = accept_key(key)
+  let head = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acc}\r\n\r\n"
+  let id = req.upgrade(head)?
+  return Socket {
+    id: id
+    max_bytes: DEFAULT_MAX_MESSAGE
+    buf: []
+    buf_at: 0
+    asm: Assembler { max_bytes: DEFAULT_MAX_MESSAGE, frag_op: 0, frag_buf: [], frag_count: 0 }
+    close_sent: false
+    closed: false
+  }
+}
+
+pub fn accept(req: http.Request) -> Socket fails SocketError | IoError {
+  let host = req.header("host")
+  return accept_with(req, fn(origin) => same_origin(host, origin))?
+}
+
+impl Sender {
+  pub fn send_text(self, text: str) fails IoError {
+    sys.send_bytes(self.id, encode_frame(true, OP_TEXT, str_bytes(text)))?
+  }
+
+  pub fn send_binary(self, data: [u8]) fails IoError {
+    sys.send_bytes(self.id, encode_frame(true, OP_BINARY, data))?
+  }
+}
+
+impl Socket {
+  pub fn sender(self) -> Sender {
+    return Sender { id: self.id }
+  }
+
+  fn close_now(mut self) {
+    if not self.closed {
+      sys.close(self.id)
+      self.closed = true
+    }
+  }
+
+  pub fn close_with(mut self, code: i64, reason: str) {
+    if not self.close_sent and not self.closed {
+      sys.send_bytes(self.id, encode_close(code, reason)) catch _e {}
+      self.close_sent = true
+    }
+    self.close_now()
+  }
+
+  pub fn close(mut self) {
+    self.close_with(CLOSE_NORMAL, "")
+  }
+
+  fn abort_error(mut self, err: SocketError) {
+    match err {
+      .Protocol(code, reason) => self.close_with(code, reason)
+      .TooLarge(_) => self.close_with(CLOSE_TOO_BIG, "message too large")
+      _ => self.close_with(CLOSE_PROTOCOL, "protocol error")
+    }
+  }
+
+  fn compact(mut self) {
+    if self.buf_at <= 0 { return }
+    if self.buf_at >= self.buf.len() {
+      self.buf.clear()
+      self.buf_at = 0
+      return
+    }
+    if self.buf_at >= 4096 {
+      var rest: [u8] = []
+      for i in self.buf_at..self.buf.len() {
+        rest.push(self.buf[i])
+      }
+      self.buf = rest
+      self.buf_at = 0
+    }
+  }
+
+  fn send_raw(self, opcode: i64, payload: [u8]) fails SocketError | IoError {
+    if self.closed or self.close_sent {
+      fail .Closed(CLOSE_NORMAL, "socket is closed")
+    }
+    sys.send_bytes(self.id, encode_frame(true, opcode, payload))?
+  }
+
+  pub fn send_text(self, text: str) fails SocketError | IoError {
+    self.send_raw(OP_TEXT, str_bytes(text))?
+  }
+
+  pub fn send_binary(self, data: [u8]) fails SocketError | IoError {
+    self.send_raw(OP_BINARY, data)?
+  }
+
+  pub fn ping(self, data: [u8]) fails SocketError | IoError {
+    if data.len() > 125 {
+      fail .Protocol(CLOSE_PROTOCOL, "control frame payload too large")
+    }
+    self.send_raw(OP_PING, data)?
+  }
+
+  pub fn pong(self, data: [u8]) fails SocketError | IoError {
+    if data.len() > 125 {
+      fail .Protocol(CLOSE_PROTOCOL, "control frame payload too large")
+    }
+    self.send_raw(OP_PONG, data)?
+  }
+
+  pub fn receive(mut self) -> Message fails SocketError | IoError {
+    self.asm.max_bytes = self.max_bytes
+    if self.closed {
+      fail .Closed(CLOSE_NORMAL, "socket is closed")
+    }
+    while true {
+      self.compact()
+      let got = decode_frame(self.buf, self.buf_at, self.max_bytes, true) catch e {
+        self.abort_error(e)
+        fail e
+      }
+      match got {
+        .None => {
+          let chunk = sys.recv_bytes(self.id, 65536) catch e {
+            self.close_now()
+            fail e
+          }
+          if chunk.is_empty() {
+            self.close_now()
+            if self.close_sent and self.asm.frag_op == 0 {
+              return .Close(CLOSE_NORMAL, "")
+            }
+            fail .Closed(1006, "connection closed unexpectedly")
+          }
+          for b in chunk {
+            self.buf.push(b)
+          }
+        }
+        .Some(dec) => {
+          self.buf_at = dec.next
+          let act = self.asm.step(dec.frame) catch e {
+            self.abort_error(e)
+            fail e
+          }
+          match act {
+            .NeedMore => {}
+            .SendPong(payload) => {
+              if not self.close_sent {
+                sys.send_bytes(self.id, encode_frame(true, OP_PONG, payload))?
+              }
+            }
+            .Got(msg) => {
+              match msg {
+                .Close(code, reason) => {
+                  if not self.close_sent {
+                    let reply = if code == 1005 { encode_frame(true, OP_CLOSE, []) } else { encode_close(code, "") }
+                    sys.send_bytes(self.id, reply) catch _e {}
+                    self.close_sent = true
+                  }
+                  self.close_now()
+                  return .Close(code, reason)
+                }
+                .Text(text) => return .Text(text)
+                .Binary(bytes) => return .Binary(bytes.clone())
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

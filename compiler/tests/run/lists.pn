@@ -1,0 +1,78 @@
+struct Point {
+  x: i64
+  y: i64
+}
+
+struct Path {
+  name: str
+  points: [Point]
+}
+
+fn shift(mut p: Path, by: i64) {
+  for i in 0..p.points.len() {
+    p.points[i].x += by
+  }
+  p.name = "${p.name}+${by}"
+}
+
+fn swap(mut a: i64, mut b: i64) {
+  let t = a
+  a = b
+  b = t
+}
+
+fn consume(take xs: [i64]) -> i64 {
+  var sum = 0
+  for x in xs {
+    sum += x
+  }
+  return sum
+}
+
+fn bump(mut n: i64) -> i64 {
+  n += 1
+  return n
+}
+
+fn main() {
+  var xs = [5, 3, 9, 1]
+  xs.push(xs[0])
+  xs.insert(1, 7)
+  let gone = xs.remove(0)
+  xs.sort()
+  print(xs, gone, xs.contains(9), xs.contains(8))
+  xs.reverse()
+  print(xs.pop(), xs.pop(), xs.get(0), xs.get(99), xs.len())
+  var path = Path { name: "p", points: [Point { x: 1, y: 2 }, Point { x: 3, y: 4 }] }
+  let copy = path.clone()
+  shift(mut path, 10)
+  print(path)
+  print(copy, copy == path, copy == copy.clone())
+  var a = 1
+  var b = 2
+  swap(mut a, mut b)
+  print(a, b, a + bump(mut a), a)
+  var grid = [[0, 0], [0, 0]]
+  grid[1][0] = 5
+  grid[0].push(8)
+  print(grid, consume(take xs))
+  var fs = [2.5, -1.0, 0.0]
+  fs.sort()
+  print(fs)
+  var words = ["pear", "apple", "fig"]
+  words.sort()
+  print(words)
+  words.clear()
+  print(words.is_empty(), words.pop())
+  var k = 0
+  while true {
+    k += 1
+    if k == 3 {
+      continue
+    }
+    if k > 5 {
+      break
+    }
+  }
+  print(k)
+}

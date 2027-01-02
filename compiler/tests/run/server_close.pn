@@ -1,0 +1,60 @@
+import std.http
+import std.net
+
+fn web_worker(server: http.Server, gone: Channel<str>) {
+  let _request = server.next() catch _problem {
+    gone.send("web")
+    return
+  }
+}
+
+fn net_worker(listener: net.Listener, gone: Channel<str>) {
+  let _conn = listener.accept() catch _problem {
+    gone.send("net")
+    return
+  }
+}
+
+fn alone() fails IoError {
+  let other = net.listen("127.0.0.1", 0)?
+  let server = http.listen("127.0.0.1", 0)?
+  server.close()
+  let _request = server.next() catch _problem {
+    print("closed server gives no request")
+    other.close()
+    return
+  }
+  print("wrong")
+}
+
+fn together() fails IoError {
+  let server = http.listen("127.0.0.1", 0)?
+  let listener = net.listen("127.0.0.1", 0)?
+  let gone: Channel<str> = Channel.new(8)
+  scope {
+    for _ in 0..3 {
+      spawn web_worker(server, gone)
+      spawn net_worker(listener, gone)
+    }
+    server.close()
+    listener.close()
+  }
+  gone.close()
+  var all: [str] = []
+  while true {
+    let name = gone.recv() else { break }
+    all.push(name)
+  }
+  all.sort()
+  print(all)
+  print(net.is_open("127.0.0.1", server.port, 200))
+}
+
+fn main() {
+  alone() catch problem {
+    print("failed: ${problem}")
+  }
+  together() catch problem {
+    print("failed: ${problem}")
+  }
+}

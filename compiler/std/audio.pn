@@ -1,0 +1,257 @@
+import std.math
+
+pub struct WavAudio {
+  pub sample_rate: i64
+  pub channels: i64
+  pub samples: [f64]
+}
+
+pub struct FreqPeak {
+  pub hz: f64
+  pub magnitude: f64
+}
+
+pub fn synth_sine(freq_hz: f64, duration_s: f64, sample_rate: i64, amp: f64) -> WavAudio {
+  let sr_i = if sample_rate <= 0 { 44100 } else { sample_rate }
+  let n = i64.from(math.round(duration_s * (f64.from(sr_i) ?? 44100.0))) ?? 0
+  var out: [f64] = []
+  let two_pi = 2.0 * math.pi()
+  let sr = f64.from(sr_i) ?? 44100.0
+  var i: i64 = 0
+  while i < n {
+    let t = (f64.from(i) ?? 0.0) / sr
+    out.push(amp * math.sin(two_pi * freq_hz * t))
+    i = i + 1
+  }
+  return WavAudio { sample_rate: sr_i, channels: 1, samples: out }
+}
+
+pub fn synth_square(freq_hz: f64, duration_s: f64, sample_rate: i64, amp: f64) -> WavAudio {
+  let s = synth_sine(freq_hz, duration_s, sample_rate, 1.0)
+  var out: [f64] = []
+  for v in s.samples {
+    out.push(if v >= 0.0 { amp } else { -amp })
+  }
+  let sr = if sample_rate <= 0 { 44100 } else { sample_rate }
+  return WavAudio { sample_rate: sr, channels: 1, samples: out }
+}
+
+pub fn mix(a: WavAudio, b: WavAudio) -> WavAudio {
+  let n = if a.samples.len() < b.samples.len() { a.samples.len() } else { b.samples.len() }
+  var out: [f64] = []
+  var i: i64 = 0
+  while i < n {
+    var v = a.samples[i] + b.samples[i]
+    if v > 1.0 { v = 1.0 }
+    if v < -1.0 { v = -1.0 }
+    out.push(v)
+    i = i + 1
+  }
+  return WavAudio { sample_rate: a.sample_rate, channels: a.channels, samples: out }
+}
+
+pub fn rms(samples: [f64]) -> f64 {
+  if samples.is_empty() { return 0.0 }
+  var acc: f64 = 0.0
+  for v in samples { acc = acc + v * v }
+  return math.sqrt(acc / (f64.from(samples.len()) ?? 1.0))
+}
+
+pub fn normalize_peak(samples: [f64], target: f64) -> [f64] {
+  var pk: f64 = 0.0
+  for v in samples {
+    let av = math.abs(v)
+    if av > pk { pk = av }
+  }
+  if pk == 0.0 { return samples.clone() }
+  let scale = target / pk
+  var out: [f64] = []
+  for v in samples { out.push(v * scale) }
+  return out
+}
+
+pub fn lowpass_ma(samples: [f64], window: i64) -> [f64] {
+  if window <= 1 or samples.is_empty() { return samples.clone() }
+  var out: [f64] = []
+  let n = samples.len()
+  var i: i64 = 0
+  while i < n {
+    var sum: f64 = 0.0
+    var cnt: i64 = 0
+    var j = i - window + 1
+    if j < 0 { j = 0 }
+    while j <= i {
+      sum = sum + samples[j]
+      cnt = cnt + 1
+      j = j + 1
+    }
+    out.push(sum / (f64.from(cnt) ?? 1.0))
+    i = i + 1
+  }
+  return out
+}
+
+pub fn dominant_freq(audio: WavAudio, window_n: i64) -> FreqPeak {
+  let n = if window_n < audio.samples.len() { window_n } else { audio.samples.len() }
+  if n <= 1 { return FreqPeak { hz: 0.0, magnitude: 0.0 } }
+  let half = n / 2
+  let nf = f64.from(n) ?? 1.0
+  let srf = f64.from(audio.sample_rate) ?? 44100.0
+  let two_pi = 2.0 * math.pi()
+  var best_k: i64 = 0
+  var best_mag: f64 = 0.0
+  var k: i64 = 1
+  while k <= half {
+    var re: f64 = 0.0
+    var im: f64 = 0.0
+    let kf = f64.from(k) ?? 0.0
+    var t: i64 = 0
+    while t < n {
+      let ang = two_pi * kf * (f64.from(t) ?? 0.0) / nf
+      let x = audio.samples[t]
+      re = re + x * math.cos(ang)
+      im = im - x * math.sin(ang)
+      t = t + 1
+    }
+    let mag = math.sqrt(re * re + im * im) / nf
+    if mag > best_mag {
+      best_mag = mag
+      best_k = k
+    }
+    k = k + 1
+  }
+  let hz = (f64.from(best_k) ?? 0.0) * srf / nf
+  return FreqPeak { hz: hz, magnitude: best_mag }
+}
+
+fn push_u16_le(mut out: [u8], v: i64) {
+  out.push(u8.from(v & 255) ?? 0)
+  out.push(u8.from((v >> 8) & 255) ?? 0)
+}
+
+fn push_u32_le(mut out: [u8], v: i64) {
+  out.push(u8.from(v & 255) ?? 0)
+  out.push(u8.from((v >> 8) & 255) ?? 0)
+  out.push(u8.from((v >> 16) & 255) ?? 0)
+  out.push(u8.from((v >> 24) & 255) ?? 0)
+}
+
+fn read_u16_le(b: [u8], off: i64) -> i64 {
+  if off < 0 or off + 2 > b.len() { return 0 }
+  return (b[off] as i64) | ((b[off + 1] as i64) << 8)
+}
+
+fn read_u32_le(b: [u8], off: i64) -> i64 {
+  if off < 0 or off + 4 > b.len() { return 0 }
+  return (b[off] as i64) | ((b[off + 1] as i64) << 8) | ((b[off + 2] as i64) << 16) | ((b[off + 3] as i64) << 24)
+}
+
+pub fn encode_wav(audio: WavAudio) -> [u8] {
+  let channels = if audio.channels <= 0 { 1 } else { audio.channels }
+  let data_bytes = audio.samples.len() * 2
+  let riff_size = 36 + data_bytes
+  let byte_rate = audio.sample_rate * channels * 2
+  let block_align = channels * 2
+  var out: [u8] = [82, 73, 70, 70]
+  push_u32_le(mut out, riff_size)
+  out.push(87)
+  out.push(65)
+  out.push(86)
+  out.push(69)
+  out.push(102)
+  out.push(109)
+  out.push(116)
+  out.push(32)
+  push_u32_le(mut out, 16)
+  push_u16_le(mut out, 1)
+  push_u16_le(mut out, channels)
+  push_u32_le(mut out, audio.sample_rate)
+  push_u32_le(mut out, byte_rate)
+  push_u16_le(mut out, block_align)
+  push_u16_le(mut out, 16)
+  out.push(100)
+  out.push(97)
+  out.push(116)
+  out.push(97)
+  push_u32_le(mut out, data_bytes)
+  for v in audio.samples {
+    var clamped = v
+    if clamped > 1.0 { clamped = 1.0 }
+    if clamped < -1.0 { clamped = -1.0 }
+    var pcm = i64.from(math.round(clamped * 32767.0)) ?? 0
+    if pcm < 0 { pcm = pcm + 65536 }
+    push_u16_le(mut out, pcm)
+  }
+  return out
+}
+
+pub fn decode_wav(data: [u8]) -> WavAudio? {
+  if data.len() < 44 { return .None }
+  if data[0] != 82 or data[1] != 73 or data[2] != 70 or data[3] != 70 { return .None }
+  if data[8] != 87 or data[9] != 65 or data[10] != 86 or data[11] != 69 { return .None }
+  let channels = read_u16_le(data, 22)
+  let sample_rate = read_u32_le(data, 24)
+  let bits = read_u16_le(data, 34)
+  if bits != 16 { return .None }
+  if channels <= 0 or sample_rate <= 0 { return .None }
+  let data_bytes = read_u32_le(data, 40)
+  if data_bytes < 0 or 44 + data_bytes > data.len() { return .None }
+  let n = data_bytes / 2
+  var samples: [f64] = []
+  var i: i64 = 0
+  while i < n {
+    var raw = read_u16_le(data, 44 + i * 2)
+    if raw >= 32768 { raw = raw - 65536 }
+    samples.push((f64.from(raw) ?? 0.0) / 32767.0)
+    i = i + 1
+  }
+  return WavAudio { sample_rate: sample_rate, channels: channels, samples: samples }
+}
+
+pub fn duration(audio: WavAudio) -> f64 {
+  if audio.sample_rate <= 0 { return 0.0 }
+  return (f64.from(audio.samples.len()) ?? 0.0) / (f64.from(audio.sample_rate) ?? 1.0)
+}
+
+pub fn is_empty(audio: WavAudio) -> bool {
+  return audio.samples.is_empty()
+}
+
+pub fn peak(samples: [f64]) -> f64 {
+  var pk: f64 = 0.0
+  for v in samples {
+    let av = math.abs(v)
+    if av > pk { pk = av }
+  }
+  return pk
+}
+
+pub fn scale_amp(audio: WavAudio, factor: f64) -> WavAudio {
+  var out: [f64] = []
+  for v in audio.samples { out.push(v * factor) }
+  return WavAudio { sample_rate: audio.sample_rate, channels: audio.channels, samples: out }
+}
+
+pub fn concat(a: WavAudio, b: WavAudio) -> WavAudio {
+  var out: [f64] = a.samples.clone()
+  for v in b.samples { out.push(v) }
+  let sr = if a.sample_rate > 0 { a.sample_rate } else { b.sample_rate }
+  let ch = if a.channels > 0 { a.channels } else { b.channels }
+  return WavAudio { sample_rate: sr, channels: ch, samples: out }
+}
+
+pub fn trim(audio: WavAudio, start: i64, end: i64) -> WavAudio {
+  let n = audio.samples.len()
+  var s = start
+  var e = end
+  if s < 0 { s = 0 }
+  if e > n { e = n }
+  if s > e { s = e }
+  var out: [f64] = []
+  var i = s
+  while i < e {
+    out.push(audio.samples[i])
+    i = i + 1
+  }
+  return WavAudio { sample_rate: audio.sample_rate, channels: audio.channels, samples: out }
+}

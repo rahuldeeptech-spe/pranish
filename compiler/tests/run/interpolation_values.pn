@@ -1,0 +1,49 @@
+struct Pt { x: i64, y: f64, ok: bool, name: str }
+struct Line { a: Pt, tags: [str] }
+enum Color { Red, Green(i64), Named(str, f64) }
+
+fn twice(n: i64) -> i64 { return n * 2 }
+fn half(n: f64) -> f64 { return n / 2.0 }
+fn yes() -> bool { return true }
+fn hi(s: str) -> str { return "hi ${s}" }
+fn make() -> Pt { return Pt { x: 1, y: 2.5, ok: false, name: "m" } }
+
+fn main() {
+  let a = 7
+  let f = 1.5
+  let b = a > 3
+  let s = "word"
+  print("int ${a} ${a + 1} ${-a} ${a * (a - 2)} ${a % 3} ${a / 2}")
+  print("float ${f} ${f * 2.0} ${-f} ${half(f)} ${3.0} ${1.0 / 3.0}")
+  print("bool ${b} ${not b} ${a == 7} ${yes()} ${a > 1 and b} ${true} ${false or b}")
+  print("str ${s} ${hi(s)} ${s.len()} ${hi("a}b")}")
+  print("call ${twice(twice(a))}")
+  let p = Pt { x: 3, y: 0.5, ok: true, name: "n\"q" }
+  print("struct ${p}")
+  print("made ${make()}")
+  print("field ${p.x} ${p.y} ${p.ok} ${p.name} ${make().y} ${make().ok}")
+  let l = Line { a: p.clone(), tags: ["a", "b"] }
+  print("nested ${l}")
+  print("lit ${Pt { x: 9, y: 9.0, ok: true, name: "z" }}")
+  let xs = [1, 2, 3]
+  let fs = [1.5, 2.0]
+  let bs = [true, false]
+  let ps = [p.clone()]
+  print("list ${xs} ${fs} ${bs} ${ps} ${["q"]}")
+  print("index ${xs[0]} ${fs[1]} ${bs[0]} ${ps[0].y} ${xs.len()}")
+  let t = (1, 2.5, true, "x")
+  print("tuple ${t} ${t.0} ${t.1} ${t.2}")
+  var m: Map<str, f64> = Map.new()
+  m["k"] = 2.5
+  print("map ${m}")
+  let c: Color = .Green(4)
+  print("enum ${c} ${Color.Red} ${Color.Named("n", 1.5)}")
+  print("ifx ${if b { 1.5 } else { 2.5 }} ${if b { "y" } else { "n" }}")
+  print("cmp ${f > 1.0} ${s == "word"} ${xs.contains(2)}")
+  print("conv ${(f64.from(a) ?? 0.0)} ${(f64.from(a) ?? 0.0) / 2.0}")
+  print(p)
+  print(f, b, a)
+  print("nest ${"in ${a} ${"deep ${f}"}"}")
+  print("${a}${f}${b}")
+  print("esc \${a} $ {a} ${"}"}")
+}

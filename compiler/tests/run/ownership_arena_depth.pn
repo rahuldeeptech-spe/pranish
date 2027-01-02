@@ -1,0 +1,92 @@
+// Ownership and arena depth tests
+
+fn main() {
+  // Test 1: Nested arenas with scope cleanup
+  arena outer {
+    let h1 = outer.add(10)
+    arena inner {
+      let h2 = inner.add(20)
+      print(outer[h1] + inner[h2], outer.len(), inner.len())
+    }
+    print(outer[h1])
+  }
+
+  // Test 2: Move semantics with arenas
+  arena nums {
+    let a = nums.add(1)
+    let b = nums.add(2)
+    let c = nums.add(3)
+    let val = nums[c]
+    print(val)
+    print(nums.len())
+  }
+
+  // Test 3: Mut borrow within arena scope
+  arena mutables {
+    var x = mutables.add(10)
+    var y = mutables.add(20)
+    mutables[x] = 99
+    mutables[y] = 88
+    print(mutables[x], mutables[y], mutables.len())
+  }
+
+  // Test 4: Clone safety - use list with explicit values
+  arena to_clone {
+    let a = to_clone.add(1)
+    let b = to_clone.add(2)
+    var list: [i64] = []
+    list.push(to_clone[a])
+    list.push(to_clone[b])
+    print(to_clone.len(), list.len(), list[0], list[1])
+  }
+
+  // Test 5: Move between arenas
+  arena src {
+    let a = src.add(100)
+    arena dst {
+      let b = dst.add(200)
+      let _moved_val = src[a]
+      print(dst[b], src.len())
+    }
+    print("after inner:", src.len())
+  }
+
+  // Test 6: While loop with arena
+  var i = 0
+  arena steps {
+    while i < 3 {
+      let h = steps.add(i)
+      print(steps[h])
+      i += 1
+    }
+  }
+  print("done:", i)
+
+  // Test 7: For loop with arena
+  arena items {
+    var j = 0
+    for j in 0..3 {
+      let h = items.add(j * 10)
+      print(items[h])
+    }
+  }
+
+  // Test 8: If with arena mut borrow - test mutability
+  arena cond {
+    let a = cond.add(1)
+    let b = cond.add(2)
+    let c = cond.add(3)
+    cond[a] = 99
+    print(cond[a], cond[b], cond.len())
+  }
+
+  // Test 9: Arena with list operations (from arena.pn pattern)
+  arena mixed {
+    let a = mixed.add(1)
+    let b = mixed.add(2)
+    var list: [i64] = []
+    list.push(mixed[a])
+    list.push(mixed[b])
+    print(mixed.len(), list.len(), list[0], list[1])
+  }
+}

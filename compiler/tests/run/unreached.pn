@@ -1,0 +1,18 @@
+fn first() -> i64 {
+  return 1
+  var xs = [2]
+  xs.push(3)
+  let name = "x".upper()
+  print(xs, name)
+}
+
+fn main() {
+  var n = 0
+  while n < 3 {
+    n += 1
+    continue
+    let tail = [n]
+    for t in tail { print(t) }
+  }
+  print(first(), n)
+}

@@ -1,0 +1,7 @@
+fn main() {
+  var x: u64 = 10
+  let p = addr_of(x)
+  let v = volatile_read_u64(p)
+  asm("nop")
+  print(v)
+}

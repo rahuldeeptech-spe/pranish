@@ -1,0 +1,168 @@
+import std.task
+import std.time
+
+enum CancelErr {
+  Boom
+}
+
+fn check_outside() -> bool {
+  return task.cancelled()
+}
+
+fn fail_after(started: Channel<i64>) fails CancelErr {
+  let _ = started.recv()
+  time.sleep_ms(10)
+  fail CancelErr.Boom
+}
+
+fn test_recv_cancel(woke: Atomic) fails CancelErr {
+  let started: Channel<i64> = Channel.new(1)
+  let work: Channel<str> = Channel.new(1)
+  scope {
+    let a = spawn {
+      started.send(1)
+      let _got = work.recv() else {
+        if task.cancelled() {
+          woke.store(1)
+        }
+        return
+      }
+      woke.store(-1)
+    }
+    let b = spawn fail_after(started)
+    b.wait()?
+    a.wait()
+  }
+}
+
+fn test_send_cancel(woke: Atomic) fails CancelErr {
+  let started: Channel<i64> = Channel.new(1)
+  let full: Channel<[i64]> = Channel.new(1)
+  full.send([9])
+  scope {
+    let a = spawn {
+      started.send(1)
+      full.send([1, 2, 3])
+      if task.cancelled() {
+        woke.store(1)
+      }
+    }
+    let b = spawn fail_after(started)
+    a.wait()
+    b.wait()?
+  }
+}
+
+fn test_body_fail(woke: Atomic) fails ParseError {
+  let started: Channel<i64> = Channel.new(1)
+  let ch: Channel<i64> = Channel.new(1)
+  scope {
+    spawn {
+      started.send(1)
+      let _got = ch.recv() else {
+        if task.cancelled() {
+          woke.store(1)
+        }
+        return
+      }
+    }
+    let _s = started.recv()
+    time.sleep_ms(10)
+    let _n = i64.parse("nope")?
+  }
+}
+
+fn test_nested_scope(inner_woke: Atomic, after_woke: Atomic) fails CancelErr {
+  let started: Channel<i64> = Channel.new(1)
+  let ch: Channel<str> = Channel.new(1)
+  scope {
+    let a = spawn {
+      scope {
+        spawn {
+          started.send(1)
+          let _got = ch.recv() else {
+            if task.cancelled() {
+              inner_woke.store(1)
+            }
+            return
+          }
+        }
+      }
+      scope {
+        if task.cancelled() {
+          after_woke.store(1)
+        }
+      }
+    }
+    let b = spawn fail_after(started)
+    b.wait()?
+    a.wait()
+  }
+}
+
+fn bump(counter: Atomic, times: i64) {
+  for _ in 0..times {
+    counter.add(1)
+  }
+}
+
+fn steps() fails ParseError {
+  scope {
+    let first = i64.parse("4")?
+    let again = spawn bump(Atomic.new(0), first)
+    again.wait()
+    let second = i64.parse("5")?
+    print(first + second)
+  }
+  print("after the scope")
+}
+
+fn main() {
+  print(task.cancelled(), check_outside())
+  scope {
+    let inner = spawn {
+      assert not task.cancelled()
+    }
+    inner.wait()
+    print(task.cancelled())
+  }
+
+  let woke1 = Atomic.new(0)
+  test_recv_cancel(woke1) catch e {
+    print(e, woke1.load())
+  }
+
+  let woke2 = Atomic.new(0)
+  test_send_cancel(woke2) catch e {
+    print(e, woke2.load())
+  }
+
+  let woke3 = Atomic.new(0)
+  test_body_fail(woke3) catch e {
+    print(e, woke3.load())
+  }
+
+  let inner_woke = Atomic.new(0)
+  let after_woke = Atomic.new(0)
+  test_nested_scope(inner_woke, after_woke) catch e {
+    print(e, inner_woke.load(), after_woke.load())
+  }
+
+  let atom = Atomic.new(10)
+  print(atom.load())
+  atom.store(20)
+  print(atom.add(5), atom.add(-3), atom.load())
+  print(atom.swap_if(10, 99), atom.load())
+  print(atom.swap_if(22, 99), atom.load())
+
+  let shared_sum = Atomic.new(0)
+  scope {
+    for _ in 0..8 {
+      spawn bump(shared_sum, 1000)
+    }
+  }
+  print(shared_sum.load(), atom)
+  steps() catch e {
+    print(e)
+  }
+}

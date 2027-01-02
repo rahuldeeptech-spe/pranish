@@ -1,0 +1,13 @@
+fn work() {
+  print(1)
+}
+
+fn main() {
+  let m = Mutex.new(0)
+  scope {
+    m.with(fn(mut n) => {
+      n += 1
+      spawn work()
+    })
+  }
+}

@@ -1,0 +1,10 @@
+fn main() {
+  var a: [i64]? = [1]
+  match a {
+    .Some(xs) => {
+      a = .None
+      print(xs)
+    }
+    .None => {}
+  }
+}

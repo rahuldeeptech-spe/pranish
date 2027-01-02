@@ -1,0 +1,301 @@
+import std.sys
+import std.compress
+
+pub enum ZipError {
+  InvalidHeader
+  InvalidData
+  ChecksumMismatch
+  UnsupportedMethod
+  UnexpectedEof
+  EntryNotFound
+}
+
+pub struct ZipEntry {
+  pub name: str
+  pub data: [u8]
+  pub compressed: bool
+}
+
+struct ZipMeta {
+  name_bytes: [u8]
+  method: i64
+  crc: i64
+  comp_size: i64
+  uncomp_size: i64
+  local_offset: i64
+}
+
+fn append_bytes(mut out: [u8], extra: [u8]) {
+  for b in extra {
+    out.push(b)
+  }
+}
+
+fn slice_bytes(data: [u8], start: i64, len: i64) -> [u8] {
+  var out: [u8] = []
+  if start < 0 or len < 0 { return out }
+  var i = 0
+  while i < len and start + i < data.len() {
+    out.push(data[start + i])
+    i += 1
+  }
+  return out
+}
+
+fn push_u16_le(mut out: [u8], v: i64) {
+  out.push(u8.from(v & 255) ?? 0)
+  out.push(u8.from((v >> 8) & 255) ?? 0)
+}
+
+fn push_u32_le(mut out: [u8], v: i64) {
+  push_u16_le(mut out, v & 65535)
+  push_u16_le(mut out, (v >> 16) & 65535)
+}
+
+fn read_u16_le(data: [u8], at: i64) -> i64 fails ZipError {
+  if at < 0 or at + 2 > data.len() { fail .UnexpectedEof }
+  return (data[at] as i64) | ((data[at + 1] as i64) << 8)
+}
+
+fn read_u32_le(data: [u8], at: i64) -> i64 fails ZipError {
+  let low = read_u16_le(data, at)?
+  let high = read_u16_le(data, at + 2)?
+  return low | (high << 16)
+}
+
+pub fn crc32(data: [u8]) -> u32 {
+  return compress.crc32(data)
+}
+
+pub fn entry_stored(name: str, data: [u8]) -> ZipEntry {
+  return ZipEntry {
+    name: name
+    data: data.clone()
+    compressed: false
+  }
+}
+
+pub fn entry_deflated(name: str, data: [u8]) -> ZipEntry {
+  return ZipEntry {
+    name: name
+    data: data.clone()
+    compressed: true
+  }
+}
+
+pub fn entry_str(name: str, text: str, compressed: bool) -> ZipEntry {
+  return ZipEntry {
+    name: name
+    data: compress.str_bytes(text)
+    compressed: compressed
+  }
+}
+
+pub fn entry_data_str(entry: ZipEntry) -> str fails ZipError {
+  let text = sys.bytes_to_str(entry.data) catch _e { fail .InvalidData }
+  return text
+}
+
+pub fn write_zip(entries: [ZipEntry]) -> [u8] {
+  var out: [u8] = []
+  var metas: [ZipMeta] = []
+  for entry in entries {
+    let local_offset = out.len()
+    let name_bytes = compress.str_bytes(entry.name)
+    let crc = compress.crc32(entry.data) as i64
+    let uncomp_size = entry.data.len()
+    var payload: [u8] = []
+    var method = 0
+    if entry.compressed {
+      payload = compress.deflate_raw(entry.data)
+      method = 8
+    } else {
+      payload = entry.data.clone()
+    }
+    let comp_size = payload.len()
+    push_u32_le(mut out, 0x04034B50)
+    push_u16_le(mut out, 20)
+    push_u16_le(mut out, 0x0800)
+    push_u16_le(mut out, method)
+    push_u16_le(mut out, 0)
+    push_u16_le(mut out, 0x0021)
+    push_u32_le(mut out, crc)
+    push_u32_le(mut out, comp_size)
+    push_u32_le(mut out, uncomp_size)
+    push_u16_le(mut out, name_bytes.len())
+    push_u16_le(mut out, 0)
+    append_bytes(mut out, name_bytes)
+    append_bytes(mut out, payload)
+    metas.push(ZipMeta {
+      name_bytes: name_bytes
+      method: method
+      crc: crc
+      comp_size: comp_size
+      uncomp_size: uncomp_size
+      local_offset: local_offset
+    })
+  }
+  let cd_offset = out.len()
+  for m in metas {
+    push_u32_le(mut out, 0x02014B50)
+    push_u16_le(mut out, 20)
+    push_u16_le(mut out, 20)
+    push_u16_le(mut out, 0x0800)
+    push_u16_le(mut out, m.method)
+    push_u16_le(mut out, 0)
+    push_u16_le(mut out, 0x0021)
+    push_u32_le(mut out, m.crc)
+    push_u32_le(mut out, m.comp_size)
+    push_u32_le(mut out, m.uncomp_size)
+    push_u16_le(mut out, m.name_bytes.len())
+    push_u16_le(mut out, 0)
+    push_u16_le(mut out, 0)
+    push_u16_le(mut out, 0)
+    push_u16_le(mut out, 0)
+    push_u32_le(mut out, 0)
+    push_u32_le(mut out, m.local_offset)
+    append_bytes(mut out, m.name_bytes)
+  }
+  let cd_size = out.len() - cd_offset
+  push_u32_le(mut out, 0x06054B50)
+  push_u16_le(mut out, 0)
+  push_u16_le(mut out, 0)
+  push_u16_le(mut out, metas.len())
+  push_u16_le(mut out, metas.len())
+  push_u32_le(mut out, cd_size)
+  push_u32_le(mut out, cd_offset)
+  push_u16_le(mut out, 0)
+  return out
+}
+
+fn find_eocd(bytes: [u8]) -> i64 fails ZipError {
+  let n = bytes.len()
+  if n < 22 { fail .UnexpectedEof }
+  var min_pos = n - 22 - 65535
+  if min_pos < 0 { min_pos = 0 }
+  var pos = n - 22
+  while pos >= min_pos {
+    if bytes[pos] == 0x50 and bytes[pos + 1] == 0x4B and bytes[pos + 2] == 0x05 and bytes[pos + 3] == 0x06 {
+      let cmt_len = read_u16_le(bytes, pos + 20)?
+      if pos + 22 + cmt_len == n {
+        return pos
+      }
+    }
+    pos -= 1
+  }
+  fail .InvalidHeader
+}
+
+fn inflate_entry(data: [u8]) -> [u8] fails ZipError {
+  let raw = compress.inflate_raw(data) catch e {
+    match e {
+      .InvalidHeader => fail .InvalidHeader
+      .InvalidData => fail .InvalidData
+      .ChecksumMismatch => fail .ChecksumMismatch
+      .UnexpectedEof => fail .UnexpectedEof
+    }
+  }
+  return raw
+}
+
+pub fn read_zip(bytes: [u8]) -> [ZipEntry] fails ZipError {
+  let eocd = find_eocd(bytes)?
+  let disk = read_u16_le(bytes, eocd + 4)?
+  let cd_disk = read_u16_le(bytes, eocd + 6)?
+  let entries_here = read_u16_le(bytes, eocd + 8)?
+  let entries_total = read_u16_le(bytes, eocd + 10)?
+  let cd_size = read_u32_le(bytes, eocd + 12)?
+  let cd_offset = read_u32_le(bytes, eocd + 16)?
+  if disk != 0 or cd_disk != 0 or entries_here != entries_total { fail .InvalidHeader }
+  let cd_end = cd_offset + cd_size
+  if cd_end > eocd { fail .InvalidHeader }
+  var out: [ZipEntry] = []
+  var cd_pos = cd_offset
+  var idx = 0
+  while idx < entries_total {
+    if cd_pos + 46 > cd_end { fail .UnexpectedEof }
+    let sig = read_u32_le(bytes, cd_pos)?
+    if sig != 0x02014B50 { fail .InvalidHeader }
+    let flags = read_u16_le(bytes, cd_pos + 8)?
+    let method = read_u16_le(bytes, cd_pos + 10)?
+    let want_crc = read_u32_le(bytes, cd_pos + 16)?
+    let comp_size = read_u32_le(bytes, cd_pos + 20)?
+    let uncomp_size = read_u32_le(bytes, cd_pos + 24)?
+    let name_len = read_u16_le(bytes, cd_pos + 28)?
+    let extra_len = read_u16_le(bytes, cd_pos + 30)?
+    let cmt_len = read_u16_le(bytes, cd_pos + 32)?
+    let local_offset = read_u32_le(bytes, cd_pos + 42)?
+    let next_pos = cd_pos + 46 + name_len + extra_len + cmt_len
+    if next_pos > cd_end { fail .UnexpectedEof }
+    if (flags & 1) != 0 { fail .UnsupportedMethod }
+    if method != 0 and method != 8 { fail .UnsupportedMethod }
+    let name_bytes = slice_bytes(bytes, cd_pos + 46, name_len)
+    let name = sys.bytes_to_str(name_bytes) catch _e { fail .InvalidData }
+    cd_pos = next_pos
+
+    if local_offset + 30 > cd_offset { fail .UnexpectedEof }
+    let lsig = read_u32_le(bytes, local_offset)?
+    if lsig != 0x04034B50 { fail .InvalidHeader }
+    let l_name_len = read_u16_le(bytes, local_offset + 26)?
+    let l_extra_len = read_u16_le(bytes, local_offset + 28)?
+    let data_pos = local_offset + 30 + l_name_len + l_extra_len
+    if data_pos + comp_size > cd_offset { fail .UnexpectedEof }
+    var raw = slice_bytes(bytes, data_pos, comp_size)
+    if method == 8 {
+      raw = inflate_entry(raw)?
+    }
+    if raw.len() != uncomp_size { fail .InvalidData }
+    if (compress.crc32(raw) as i64) != want_crc { fail .ChecksumMismatch }
+    out.push(ZipEntry {
+      name: name
+      data: raw
+      compressed: method == 8
+    })
+    idx += 1
+  }
+  if cd_pos != cd_end { fail .InvalidHeader }
+  return out
+}
+
+pub fn find_entry(entries: [ZipEntry], name: str) -> ZipEntry? {
+  for entry in entries {
+    if entry.name == name {
+      return .Some(ZipEntry {
+        name: entry.name
+        data: entry.data.clone()
+        compressed: entry.compressed
+      })
+    }
+  }
+  return .None
+}
+
+pub fn find_entry_str(entries: [ZipEntry], name: str) -> str? {
+  for entry in entries {
+    if entry.name == name {
+      let text = entry_data_str(entry) catch _e { return .None }
+      return .Some(text)
+    }
+  }
+  return .None
+}
+
+pub fn has_entry(entries: [ZipEntry], name: str) -> bool {
+  for entry in entries {
+    if entry.name == name { return true }
+  }
+  return false
+}
+
+pub fn list_names(entries: [ZipEntry]) -> [str] {
+  var out: [str] = []
+  for entry in entries {
+    out.push(entry.name)
+  }
+  return out
+}
+
+pub fn is_valid_zip(bytes: [u8]) -> bool {
+  let _entries = read_zip(bytes) catch _e { return false }
+  return true
+}

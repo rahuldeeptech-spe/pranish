@@ -1,0 +1,332 @@
+import std.sys
+
+pub const FRAME_DATA: u8 = 0
+pub const FRAME_HEADERS: u8 = 1
+pub const FRAME_PRIORITY: u8 = 2
+pub const FRAME_RST_STREAM: u8 = 3
+pub const FRAME_SETTINGS: u8 = 4
+pub const FRAME_PING: u8 = 6
+pub const FRAME_GOAWAY: u8 = 7
+pub const FRAME_WINDOW_UPDATE: u8 = 8
+
+pub const FLAG_END_STREAM: u8 = 1
+pub const FLAG_ACK: u8 = 1
+pub const FLAG_END_HEADERS: u8 = 4
+
+pub struct H2Frame {
+  pub frame_type: u8
+  pub flags: u8
+  pub stream_id: i64
+  pub payload: [u8]
+}
+
+pub struct H2Decode {
+  pub ok: bool
+  pub consumed: i64
+  pub frame: H2Frame
+}
+
+pub struct H2Header {
+  pub name: str
+  pub value: str
+}
+
+pub fn client_preface() -> [u8] {
+  let s = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+  var out: [u8] = []
+  var i: i64 = 0
+  while i < s.byte_len() {
+    out.push(s.byte_at(i))
+    i = i + 1
+  }
+  return out
+}
+
+fn str_bytes(s: str) -> [u8] {
+  var out: [u8] = []
+  var i: i64 = 0
+  while i < s.byte_len() {
+    out.push(s.byte_at(i))
+    i = i + 1
+  }
+  return out
+}
+
+pub fn encode_frame(f: H2Frame) -> [u8] {
+  let plen = f.payload.len()
+  var out: [u8] = []
+  out.push(u8.from((plen >> 16) & 255) ?? 0)
+  out.push(u8.from((plen >> 8) & 255) ?? 0)
+  out.push(u8.from(plen & 255) ?? 0)
+  out.push(f.frame_type)
+  out.push(f.flags)
+  let sid = f.stream_id & 0x7FFFFFFF
+  out.push(u8.from((sid >> 24) & 255) ?? 0)
+  out.push(u8.from((sid >> 16) & 255) ?? 0)
+  out.push(u8.from((sid >> 8) & 255) ?? 0)
+  out.push(u8.from(sid & 255) ?? 0)
+  for b in f.payload { out.push(b) }
+  return out
+}
+
+pub fn decode_frame(buf: [u8]) -> H2Decode {
+  let empty = H2Frame { frame_type: 0, flags: 0, stream_id: 0, payload: [] }
+  if buf.len() < 9 { return H2Decode { ok: false, consumed: 0, frame: empty } }
+  let plen = ((buf[0] as i64) << 16) | ((buf[1] as i64) << 8) | (buf[2] as i64)
+  let ftype = buf[3]
+  let flags = buf[4]
+  let sid = (((buf[5] as i64) & 127) << 24) | ((buf[6] as i64) << 16) | ((buf[7] as i64) << 8) | (buf[8] as i64)
+  if buf.len() < 9 + plen { return H2Decode { ok: false, consumed: 0, frame: empty } }
+  var payload: [u8] = []
+  var i: i64 = 0
+  while i < plen {
+    payload.push(buf[9 + i])
+    i = i + 1
+  }
+  return H2Decode { ok: true, consumed: 9 + plen, frame: H2Frame { frame_type: ftype, flags: flags, stream_id: sid, payload: payload } }
+}
+
+pub fn settings_frame(max_streams: i64, init_window: i64) -> [u8] {
+  var p: [u8] = []
+  p.push(0)
+  p.push(3)
+  p.push(u8.from((max_streams >> 24) & 255) ?? 0)
+  p.push(u8.from((max_streams >> 16) & 255) ?? 0)
+  p.push(u8.from((max_streams >> 8) & 255) ?? 0)
+  p.push(u8.from(max_streams & 255) ?? 0)
+  p.push(0)
+  p.push(4)
+  p.push(u8.from((init_window >> 24) & 255) ?? 0)
+  p.push(u8.from((init_window >> 16) & 255) ?? 0)
+  p.push(u8.from((init_window >> 8) & 255) ?? 0)
+  p.push(u8.from(init_window & 255) ?? 0)
+  return encode_frame(H2Frame { frame_type: FRAME_SETTINGS, flags: 0, stream_id: 0, payload: p })
+}
+
+pub fn ping_frame(opaque: [u8], ack: bool) -> [u8] {
+  var p: [u8] = []
+  var i: i64 = 0
+  while i < 8 {
+    p.push(if i < opaque.len() { opaque[i] } else { 0 })
+    i = i + 1
+  }
+  return encode_frame(H2Frame { frame_type: FRAME_PING, flags: if ack { FLAG_ACK } else { 0 }, stream_id: 0, payload: p })
+}
+
+pub fn window_update_frame(stream_id: i64, inc: i64) -> [u8] {
+  let v = inc & 0x7FFFFFFF
+  let p: [u8] = [
+    u8.from((v >> 24) & 255) ?? 0,
+    u8.from((v >> 16) & 255) ?? 0,
+    u8.from((v >> 8) & 255) ?? 0,
+    u8.from(v & 255) ?? 0
+  ]
+  return encode_frame(H2Frame { frame_type: FRAME_WINDOW_UPDATE, flags: 0, stream_id: stream_id, payload: p })
+}
+
+pub fn goaway_frame(last_stream: i64, err_code: i64) -> [u8] {
+  let ls = last_stream & 0x7FFFFFFF
+  let p: [u8] = [
+    u8.from((ls >> 24) & 255) ?? 0,
+    u8.from((ls >> 16) & 255) ?? 0,
+    u8.from((ls >> 8) & 255) ?? 0,
+    u8.from(ls & 255) ?? 0,
+    u8.from((err_code >> 24) & 255) ?? 0,
+    u8.from((err_code >> 16) & 255) ?? 0,
+    u8.from((err_code >> 8) & 255) ?? 0,
+    u8.from(err_code & 255) ?? 0
+  ]
+  return encode_frame(H2Frame { frame_type: FRAME_GOAWAY, flags: 0, stream_id: 0, payload: p })
+}
+
+pub fn hpack_static(idx: i64) -> H2Header? {
+  if idx == 1 { return H2Header { name: ":authority", value: "" } }
+  if idx == 2 { return H2Header { name: ":method", value: "GET" } }
+  if idx == 3 { return H2Header { name: ":method", value: "POST" } }
+  if idx == 4 { return H2Header { name: ":path", value: "/" } }
+  if idx == 5 { return H2Header { name: ":path", value: "/index.html" } }
+  if idx == 6 { return H2Header { name: ":scheme", value: "http" } }
+  if idx == 7 { return H2Header { name: ":scheme", value: "https" } }
+  if idx == 8 { return H2Header { name: ":status", value: "200" } }
+  if idx == 9 { return H2Header { name: ":status", value: "204" } }
+  if idx == 10 { return H2Header { name: ":status", value: "206" } }
+  if idx == 11 { return H2Header { name: ":status", value: "304" } }
+  if idx == 12 { return H2Header { name: ":status", value: "400" } }
+  if idx == 13 { return H2Header { name: ":status", value: "404" } }
+  if idx == 14 { return H2Header { name: ":status", value: "500" } }
+  if idx == 28 { return H2Header { name: "content-length", value: "" } }
+  if idx == 31 { return H2Header { name: "content-type", value: "" } }
+  if idx == 54 { return H2Header { name: "server", value: "" } }
+  if idx == 58 { return H2Header { name: "user-agent", value: "" } }
+  return .None
+}
+
+fn hpack_push_int(mut out: [u8], prefix_bits: i64, first_mask: u8, val: i64) {
+  let max_p = (1 << prefix_bits) - 1
+  if val < max_p {
+    out.push(first_mask | (u8.from(val) ?? 0))
+    return
+  }
+  out.push(first_mask | (u8.from(max_p) ?? 0))
+  var rem = val - max_p
+  while rem >= 128 {
+    out.push(128 | (u8.from(rem & 127) ?? 0))
+    rem = rem >> 7
+  }
+  out.push(u8.from(rem) ?? 0)
+}
+
+fn hpack_read_int(buf: [u8], pos: i64, prefix_bits: i64) -> (i64, i64)? {
+  if pos >= buf.len() { return .None }
+  let max_p = (1 << prefix_bits) - 1
+  var val = (buf[pos] as i64) & max_p
+  var p = pos + 1
+  if val < max_p { return (val, p) }
+  var m: i64 = 0
+  while p < buf.len() {
+    let b = buf[p] as i64
+    p = p + 1
+    val = val + ((b & 127) << m)
+    if (b & 128) == 0 { return (val, p) }
+    m = m + 7
+    if m > 28 { return .None }
+  }
+  return .None
+}
+
+fn hpack_push_str(mut out: [u8], s: str) {
+  let b = str_bytes(s)
+  hpack_push_int(mut out, 7, 0, b.len())
+  for x in b { out.push(x) }
+}
+
+fn hpack_read_str(buf: [u8], pos: i64) -> (str, i64)? {
+  let (slen, p1) = hpack_read_int(buf, pos, 7) else { return .None }
+  if p1 + slen > buf.len() { return .None }
+  var raw: [u8] = []
+  var i: i64 = 0
+  while i < slen {
+    raw.push(buf[p1 + i])
+    i = i + 1
+  }
+  let s = sys.bytes_to_str(raw) ?? ""
+  return (s, p1 + slen)
+}
+
+pub fn hpack_encode(headers: [H2Header]) -> [u8] {
+  var out: [u8] = []
+  for h in headers {
+    if h.name == ":method" and h.value == "GET" {
+      hpack_push_int(mut out, 7, 128, 2)
+    } else if h.name == ":method" and h.value == "POST" {
+      hpack_push_int(mut out, 7, 128, 3)
+    } else if h.name == ":path" and h.value == "/" {
+      hpack_push_int(mut out, 7, 128, 4)
+    } else if h.name == ":scheme" and h.value == "https" {
+      hpack_push_int(mut out, 7, 128, 7)
+    } else if h.name == ":status" and h.value == "200" {
+      hpack_push_int(mut out, 7, 128, 8)
+    } else {
+      out.push(0)
+      hpack_push_str(mut out, h.name)
+      hpack_push_str(mut out, h.value)
+    }
+  }
+  return out
+}
+
+pub fn hpack_decode(buf: [u8]) -> [H2Header] {
+  var out: [H2Header] = []
+  var pos: i64 = 0
+  while pos < buf.len() {
+    let b = buf[pos]
+    if (b & 128) != 0 {
+      let (idx, np) = hpack_read_int(buf, pos, 7) else { break }
+      pos = np
+      let st = hpack_static(idx)
+      if st != .None {
+        out.push(st ?? H2Header { name: "", value: "" })
+      }
+    } else {
+      pos = pos + 1
+      let (name, p1) = hpack_read_str(buf, pos) else { break }
+      let (val, p2) = hpack_read_str(buf, p1) else { break }
+      pos = p2
+      out.push(H2Header { name: name, value: val })
+    }
+  }
+  return out
+}
+
+pub fn frame_type_name(t: u8) -> str {
+  if t == 0 { return "DATA" }
+  if t == 1 { return "HEADERS" }
+  if t == 2 { return "PRIORITY" }
+  if t == 3 { return "RST_STREAM" }
+  if t == 4 { return "SETTINGS" }
+  if t == 5 { return "PUSH_PROMISE" }
+  if t == 6 { return "PING" }
+  if t == 7 { return "GOAWAY" }
+  if t == 8 { return "WINDOW_UPDATE" }
+  if t == 9 { return "CONTINUATION" }
+  return "UNKNOWN"
+}
+
+pub fn is_data(f: H2Frame) -> bool {
+  return f.frame_type == FRAME_DATA
+}
+
+pub fn is_headers(f: H2Frame) -> bool {
+  return f.frame_type == FRAME_HEADERS
+}
+
+pub fn data_frame(stream_id: i64, payload: [u8], end_stream: bool) -> [u8] {
+  return encode_frame(H2Frame { frame_type: FRAME_DATA, flags: if end_stream { FLAG_END_STREAM } else { 0 }, stream_id: stream_id, payload: payload.clone() })
+}
+
+pub fn headers_frame(stream_id: i64, payload: [u8], end_stream: bool, end_headers: bool) -> [u8] {
+  var flags: u8 = 0
+  if end_stream { flags = flags | FLAG_END_STREAM }
+  if end_headers { flags = flags | FLAG_END_HEADERS }
+  return encode_frame(H2Frame { frame_type: FRAME_HEADERS, flags: flags, stream_id: stream_id, payload: payload.clone() })
+}
+
+pub fn rst_stream_frame(stream_id: i64, err_code: i64) -> [u8] {
+  let p: [u8] = [
+    u8.from((err_code >> 24) & 255) ?? 0,
+    u8.from((err_code >> 16) & 255) ?? 0,
+    u8.from((err_code >> 8) & 255) ?? 0,
+    u8.from(err_code & 255) ?? 0
+  ]
+  return encode_frame(H2Frame { frame_type: FRAME_RST_STREAM, flags: 0, stream_id: stream_id, payload: p })
+}
+
+pub fn settings_ack_frame() -> [u8] {
+  return encode_frame(H2Frame { frame_type: FRAME_SETTINGS, flags: FLAG_ACK, stream_id: 0, payload: [] })
+}
+
+pub fn ping_ack_frame(opaque: [u8]) -> [u8] {
+  return ping_frame(opaque, true)
+}
+
+pub fn decode_all(buf: [u8]) -> [H2Frame] {
+  var out: [H2Frame] = []
+  var pos: i64 = 0
+  while pos < buf.len() {
+    var sub: [u8] = []
+    var si = pos
+    while si < buf.len() {
+      sub.push(buf[si])
+      si = si + 1
+    }
+    let d = decode_frame(sub)
+    if not d.ok { break }
+    out.push(d.frame.clone())
+    pos = pos + d.consumed
+  }
+  return out
+}
+
+pub fn hpack_header_count(buf: [u8]) -> i64 {
+  return hpack_decode(buf).len()
+}

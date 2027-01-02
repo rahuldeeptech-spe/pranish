@@ -1,0 +1,9 @@
+fn main() {
+  var xs = [2, 1]
+  scope {
+    spawn {
+      xs.sort()
+    }
+  }
+  print(xs)
+}

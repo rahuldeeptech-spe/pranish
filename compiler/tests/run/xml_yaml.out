@@ -1,0 +1,106 @@
+xml.root=catalog
+xml.attr.name=Books & More
+xml.attr.code=AB
+xml.attr.missing=<none>
+xml.books=2
+xml.first_title=Pranish <1> "Guide" 'v1'
+xml.raw=<tag>&amp;literal
+xml.compact=<catalog code="AB" name="Books &amp; More"><book available="yes" id="1"><title>Pranish &lt;1&gt; "Guide" 'v1'</title><empty/><raw>&lt;tag&gt;&amp;amp;literal</raw></book><book id="2"><title>Systems &amp; Compilers</title><empty k="v"/></book></catalog>
+xml.rt1.match=true
+xml.pretty_lines:
+<catalog code="AB" name="Books &amp; More">
+  <book available="yes" id="1">
+    <title>Pranish &lt;1&gt; "Guide" 'v1'</title>
+    <empty/>
+    <raw>&lt;tag&gt;&amp;amp;literal</raw>
+  </book>
+  <book id="2">
+    <title>Systems &amp; Compilers</title>
+    <empty k="v"/>
+  </book>
+</catalog>
+xml.rt2.match=true
+xml.mixed_text=hello world!
+xml.mixed_str=<p>hello <b>world</b>!</p>
+xml.err.mismatch=true
+xml.err.unclosed=true
+yaml.app=pranish
+yaml.version=2
+yaml.neg=-42
+yaml.pi=3.14
+yaml.sci=-150.0
+yaml.enabled=true
+yaml.disabled=false
+yaml.empty=null
+yaml.quoted_bool=true
+yaml.quoted_num=123
+yaml.with_hash=foo#bar
+yaml.url=https://example.com:8080/a
+yaml.escaped=line1
+line2	"q"\
+yaml.single_q=it's #ok
+yaml.tags[0]=fast
+yaml.tags[2]=42
+yaml.inline.port=8080
+yaml.inline.tls=false
+yaml.same_indent[1]=beta
+yaml.users[1].name=Bob
+yaml.users[1].score=88
+yaml.notes=[first line
+second line
+]
+yaml.summary=[hello world
+next para
+]
+yaml.trimmed=[no newline]
+yaml.stringified:
+app: pranish
+disabled: false
+empty: null
+empty_list: []
+empty_map: {}
+enabled: true
+escaped: "line1\nline2\t\"q\"\\"
+flag: true
+inline_map:
+  host: localhost
+  port: 8080
+  tls: false
+neg: -42
+nested_flow:
+  -
+    - 1
+    - 2
+  -
+    k: v
+nil_val: null
+notes: "first line\nsecond line\n"
+pi: 3.14
+quoted_bool: "true"
+quoted_num: "123"
+same_indent:
+  - alpha
+  - beta
+sci: -150.0
+single_q: "it's #ok"
+summary: "hello world\nnext para\n"
+tags:
+  - fast
+  - safe
+  - 42
+trimmed: no newline
+url: https://example.com:8080/a
+users:
+  -
+    name: Alice
+    score: 95
+  -
+    name: Bob
+    score: 88
+version: 2
+with_hash: foo#bar
+yaml.rt.match=true
+yaml.nested_flow[0][1]=2
+yaml.nested_flow[1].k=v
+yaml.err.flow=true
+yaml.err.quote=true

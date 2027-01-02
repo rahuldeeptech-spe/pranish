@@ -1,0 +1,361 @@
+const SECONDS_PER_MINUTE: i64 = 60
+const SECONDS_PER_HOUR: i64 = 3600
+const SECONDS_PER_DAY: i64 = 86400
+const DAYS_PER_400_YEARS: i64 = 146097
+const DAYS_TO_1970: i64 = 719468
+
+pub enum TzError {
+  UnknownZone
+  InvalidFormat
+  InvalidDateTime
+}
+
+pub struct CivilDate {
+  pub year: i64
+  pub month: i64
+  pub day: i64
+}
+
+pub struct ZonedDateTime {
+  pub year: i64
+  pub month: i64
+  pub day: i64
+  pub hour: i64
+  pub minute: i64
+  pub second: i64
+  pub offset_sec: i64
+  pub is_dst: bool
+  pub zone: str
+}
+
+enum DstRule {
+  Fixed
+  Us
+  Eu
+  AuSydney
+  NzAuckland
+}
+
+struct ZoneDef {
+  std_offset: i64
+  dst_offset: i64
+  rule: DstRule
+}
+
+fn floor_div(a: i64, b: i64) -> i64 {
+  if b == 0 { return 0 }
+  var q = a / b
+  if a % b != 0 and a < 0 { q -= 1 }
+  return q
+}
+
+pub fn is_leap_year(year: i64) -> bool {
+  return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+}
+
+pub fn days_in_month(year: i64, month: i64) -> i64 {
+  return match month {
+    1 | 3 | 5 | 7 | 8 | 10 | 12 => 31
+    4 | 6 | 9 | 11 => 30
+    2 => if is_leap_year(year) { 29 } else { 28 }
+    _ => 0
+  }
+}
+
+pub fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+  let y = year - if month <= 2 { 1 } else { 0 }
+  let era = floor_div(y, 400)
+  let yoe = y - era * 400
+  let m = month + if month <= 2 { 9 } else { -3 }
+  let doy = (153 * m + 2) / 5 + day - 1
+  let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+  return era * DAYS_PER_400_YEARS + doe - DAYS_TO_1970
+}
+
+pub fn civil_from_days(days: i64) -> CivilDate {
+  let z = days + DAYS_TO_1970
+  let era = floor_div(z, DAYS_PER_400_YEARS)
+  let doe = z - era * DAYS_PER_400_YEARS
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let y = yoe + era * 400
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp = (5 * doy + 2) / 153
+  let day = doy - (153 * mp + 2) / 5 + 1
+  let month = mp + if mp < 10 { 3 } else { -9 }
+  let year = y + if month <= 2 { 1 } else { 0 }
+  return CivilDate { year: year, month: month, day: day }
+}
+
+fn weekday_sunday0(days: i64) -> i64 {
+  var w = (days + 4) % 7
+  if w < 0 { w += 7 }
+  return w
+}
+
+fn nth_sunday_days(year: i64, month: i64, n: i64) -> i64 {
+  let first = days_from_civil(year, month, 1)
+  let dow = weekday_sunday0(first)
+  let delta = (7 - dow) % 7
+  return first + delta + (n - 1) * 7
+}
+
+fn last_sunday_days(year: i64, month: i64) -> i64 {
+  let dim = days_in_month(year, month)
+  let last = days_from_civil(year, month, dim)
+  let dow = weekday_sunday0(last)
+  return last - dow
+}
+
+fn lookup_zone(zone: str) -> ZoneDef fails TzError {
+  return match zone {
+    "UTC" | "Etc/UTC" | "Z" => ZoneDef { std_offset: 0, dst_offset: 0, rule: .Fixed }
+    "Asia/Kolkata" | "Asia/Calcutta" => ZoneDef { std_offset: 19800, dst_offset: 19800, rule: .Fixed }
+    "Asia/Tokyo" => ZoneDef { std_offset: 32400, dst_offset: 32400, rule: .Fixed }
+    "Asia/Singapore" => ZoneDef { std_offset: 28800, dst_offset: 28800, rule: .Fixed }
+    "Asia/Dubai" => ZoneDef { std_offset: 14400, dst_offset: 14400, rule: .Fixed }
+    "Asia/Shanghai" => ZoneDef { std_offset: 28800, dst_offset: 28800, rule: .Fixed }
+    "Europe/London" => ZoneDef { std_offset: 0, dst_offset: 3600, rule: .Eu }
+    "Europe/Berlin" | "Europe/Paris" => ZoneDef { std_offset: 3600, dst_offset: 7200, rule: .Eu }
+    "America/New_York" => ZoneDef { std_offset: -18000, dst_offset: -14400, rule: .Us }
+    "America/Chicago" => ZoneDef { std_offset: -21600, dst_offset: -18000, rule: .Us }
+    "America/Denver" => ZoneDef { std_offset: -25200, dst_offset: -21600, rule: .Us }
+    "America/Los_Angeles" => ZoneDef { std_offset: -28800, dst_offset: -25200, rule: .Us }
+    "Australia/Sydney" => ZoneDef { std_offset: 36000, dst_offset: 39600, rule: .AuSydney }
+    "Pacific/Auckland" => ZoneDef { std_offset: 43200, dst_offset: 46800, rule: .NzAuckland }
+    _ => fail .UnknownZone
+  }
+}
+
+fn check_dst(def: ZoneDef, unix_sec: i64) -> bool {
+  let days = floor_div(unix_sec, SECONDS_PER_DAY)
+  let year = civil_from_days(days).year
+  match def.rule {
+    .Fixed => return false
+    .Us => {
+      var start_day = 0
+      var end_day = 0
+      if year >= 2007 {
+        start_day = nth_sunday_days(year, 3, 2)
+        end_day = nth_sunday_days(year, 11, 1)
+      } else {
+        start_day = nth_sunday_days(year, 4, 1)
+        end_day = last_sunday_days(year, 10)
+      }
+      let start_utc = start_day * SECONDS_PER_DAY + 2 * SECONDS_PER_HOUR - def.std_offset
+      let end_utc = end_day * SECONDS_PER_DAY + 2 * SECONDS_PER_HOUR - def.dst_offset
+      return unix_sec >= start_utc and unix_sec < end_utc
+    }
+    .Eu => {
+      let start_day = last_sunday_days(year, 3)
+      let end_day = last_sunday_days(year, 10)
+      let start_utc = start_day * SECONDS_PER_DAY + SECONDS_PER_HOUR
+      let end_utc = end_day * SECONDS_PER_DAY + SECONDS_PER_HOUR
+      return unix_sec >= start_utc and unix_sec < end_utc
+    }
+    .AuSydney => {
+      let end_day = nth_sunday_days(year, 4, 1)
+      let start_day = nth_sunday_days(year, 10, 1)
+      let end_utc = end_day * SECONDS_PER_DAY + 3 * SECONDS_PER_HOUR - def.dst_offset
+      let start_utc = start_day * SECONDS_PER_DAY + 2 * SECONDS_PER_HOUR - def.std_offset
+      return unix_sec < end_utc or unix_sec >= start_utc
+    }
+    .NzAuckland => {
+      let end_day = nth_sunday_days(year, 4, 1)
+      let start_day = last_sunday_days(year, 9)
+      let end_utc = end_day * SECONDS_PER_DAY + 3 * SECONDS_PER_HOUR - def.dst_offset
+      let start_utc = start_day * SECONDS_PER_DAY + 2 * SECONDS_PER_HOUR - def.std_offset
+      return unix_sec < end_utc or unix_sec >= start_utc
+    }
+  }
+}
+
+pub fn is_dst(zone: str, unix_sec: i64) -> bool fails TzError {
+  let def = lookup_zone(zone)?
+  return check_dst(def, unix_sec)
+}
+
+pub fn offset_seconds(zone: str, unix_sec: i64) -> i64 fails TzError {
+  let def = lookup_zone(zone)?
+  if check_dst(def, unix_sec) {
+    return def.dst_offset
+  }
+  return def.std_offset
+}
+
+pub fn to_zoned(zone: str, unix_sec: i64) -> ZonedDateTime fails TzError {
+  let def = lookup_zone(zone)?
+  let dst = check_dst(def, unix_sec)
+  let off = if dst { def.dst_offset } else { def.std_offset }
+  let local_sec = unix_sec + off
+  let days = floor_div(local_sec, SECONDS_PER_DAY)
+  var sod = local_sec % SECONDS_PER_DAY
+  if sod < 0 { sod += SECONDS_PER_DAY }
+  let hour = sod / SECONDS_PER_HOUR
+  let rem = sod % SECONDS_PER_HOUR
+  let minute = rem / SECONDS_PER_MINUTE
+  let second = rem % SECONDS_PER_MINUTE
+  let cd = civil_from_days(days)
+  return ZonedDateTime {
+    year: cd.year
+    month: cd.month
+    day: cd.day
+    hour: hour
+    minute: minute
+    second: second
+    offset_sec: off
+    is_dst: dst
+    zone: zone
+  }
+}
+
+pub fn from_unix(zone: str, unix_sec: i64) -> ZonedDateTime fails TzError {
+  return to_zoned(zone, unix_sec)?
+}
+
+pub fn is_valid_zone(zone: str) -> bool {
+  let d = lookup_zone(zone) catch _e {
+    return false
+  }
+  return true
+}
+
+pub fn list_zones() -> [str] {
+  var out: [str] = []
+  out.push("UTC")
+  out.push("Etc/UTC")
+  out.push("Z")
+  out.push("Asia/Kolkata")
+  out.push("Asia/Calcutta")
+  out.push("Asia/Tokyo")
+  out.push("Asia/Singapore")
+  out.push("Asia/Dubai")
+  out.push("Asia/Shanghai")
+  out.push("Europe/London")
+  out.push("Europe/Berlin")
+  out.push("Europe/Paris")
+  out.push("America/New_York")
+  out.push("America/Chicago")
+  out.push("America/Denver")
+  out.push("America/Los_Angeles")
+  out.push("Australia/Sydney")
+  out.push("Pacific/Auckland")
+  return out
+}
+
+fn pad2(n: i64) -> str {
+  if n >= 0 and n < 10 { return "0${n}" }
+  return "${n}"
+}
+
+fn pad4(n: i64) -> str {
+  if n < 0 {
+    if n == -9223372036854775808 { return "-9223372036854775808" }
+    return "-${pad4(-n)}"
+  }
+  if n < 10 { return "000${n}" }
+  if n < 100 { return "00${n}" }
+  if n < 1000 { return "0${n}" }
+  return "${n}"
+}
+
+pub fn format_rfc3339(dt: ZonedDateTime) -> str {
+  let base = "${pad4(dt.year)}-${pad2(dt.month)}-${pad2(dt.day)}T${pad2(dt.hour)}:${pad2(dt.minute)}:${pad2(dt.second)}"
+  if dt.offset_sec == 0 and (dt.zone == "UTC" or dt.zone == "Etc/UTC" or dt.zone == "Z" or dt.zone == "") {
+    return "${base}Z"
+  }
+  let sign = if dt.offset_sec < 0 { "-" } else { "+" }
+  let abs_off = if dt.offset_sec < 0 { -dt.offset_sec } else { dt.offset_sec }
+  let off_h = abs_off / SECONDS_PER_HOUR
+  let off_m = (abs_off % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE
+  return "${base}${sign}${pad2(off_h)}:${pad2(off_m)}"
+}
+
+fn parse_digits(text: str, from: i64, count: i64) -> i64 fails TzError {
+  if from < 0 or count < 0 or from + count > text.byte_len() { fail .InvalidFormat }
+  var val = 0
+  var i = 0
+  while i < count {
+    let c = text.byte_at(from + i) as i64
+    if c < 48 or c > 57 { fail .InvalidFormat }
+    val = val * 10 + (c - 48)
+    i += 1
+  }
+  return val
+}
+
+pub fn parse_rfc3339(s: str) -> i64 fails TzError {
+  let n = s.byte_len()
+  if n < 20 { fail .InvalidFormat }
+  if n > 40 { fail .InvalidFormat }
+  if s.byte_at(4) != 45 or s.byte_at(7) != 45 or s.byte_at(13) != 58 or s.byte_at(16) != 58 {
+    fail .InvalidFormat
+  }
+  let sep = s.byte_at(10) as i64
+  if sep != 84 and sep != 116 and sep != 32 { fail .InvalidFormat }
+  let year = parse_digits(s, 0, 4)?
+  let month = parse_digits(s, 5, 2)?
+  let day = parse_digits(s, 8, 2)?
+  let hour = parse_digits(s, 11, 2)?
+  let minute = parse_digits(s, 14, 2)?
+  let second = parse_digits(s, 17, 2)?
+  if month < 1 or month > 12 or day < 1 or day > days_in_month(year, month) {
+    fail .InvalidDateTime
+  }
+  if hour < 0 or hour > 23 or minute < 0 or minute > 59 or second < 0 or second > 59 {
+    fail .InvalidDateTime
+  }
+  var pos = 19
+  if pos < n and s.byte_at(pos) == 46 {
+    pos += 1
+    var frac_digits = 0
+    while pos < n {
+      let c = s.byte_at(pos) as i64
+      if c < 48 or c > 57 { break }
+      frac_digits += 1
+      pos += 1
+    }
+    if frac_digits == 0 { fail .InvalidFormat }
+  }
+  if pos >= n { fail .InvalidFormat }
+  var offset_sec = 0
+  let tz_ch = s.byte_at(pos) as i64
+  if tz_ch == 90 or tz_ch == 122 {
+    if pos + 1 != n { fail .InvalidFormat }
+  } else if tz_ch == 43 or tz_ch == 45 {
+    let sign = if tz_ch == 45 { -1 } else { 1 }
+    pos += 1
+    if pos + 4 > n { fail .InvalidFormat }
+    let oh = parse_digits(s, pos, 2)?
+    pos += 2
+    if pos < n and s.byte_at(pos) == 58 {
+      pos += 1
+    }
+    if pos + 2 > n { fail .InvalidFormat }
+    let om = parse_digits(s, pos, 2)?
+    pos += 2
+    if pos != n { fail .InvalidFormat }
+    if oh > 23 or om > 59 { fail .InvalidDateTime }
+    offset_sec = sign * (oh * SECONDS_PER_HOUR + om * SECONDS_PER_MINUTE)
+  } else {
+    fail .InvalidFormat
+  }
+  let days = days_from_civil(year, month, day)
+  let local_sec = days * SECONDS_PER_DAY + hour * SECONDS_PER_HOUR + minute * SECONDS_PER_MINUTE + second
+  return local_sec - offset_sec
+}
+
+impl ZonedDateTime {
+  pub fn unix(self) -> i64 {
+    let days = days_from_civil(self.year, self.month, self.day)
+    let local_sec = days * SECONDS_PER_DAY + self.hour * SECONDS_PER_HOUR + self.minute * SECONDS_PER_MINUTE + self.second
+    return local_sec - self.offset_sec
+  }
+
+  pub fn format(self) -> str {
+    return format_rfc3339(self)
+  }
+
+  pub fn is_dst_flag(self) -> bool {
+    return self.is_dst
+  }
+}

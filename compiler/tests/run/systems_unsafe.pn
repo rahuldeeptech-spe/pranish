@@ -1,0 +1,41 @@
+@packed
+struct PackedHeader {
+  tag: u8
+  flags: u8
+}
+
+@align(16)
+struct AlignedBlock {
+  a: u64
+  b: u64
+}
+
+@align(16)
+fn aligned_calc(x: u64) -> u64 {
+  return x + 10
+}
+
+fn main() {
+  let hdr = PackedHeader { tag: 7, flags: 3 }
+  var blk = AlignedBlock { a: 100, b: 200 }
+  var val: u64 = 1234
+  var byte_val: u8 = 5
+  var v16: u16 = 1
+  var v32: u32 = 2
+  var v64: u64 = 3
+  unsafe {
+    let p_val = addr_of(val)
+    let p_byte = addr_of(byte_val)
+    let p_blk = addr_of(blk)
+    volatile_write_u64(p_val, 5678)
+    let got_u64 = volatile_read_u64(p_val)
+    ptr_write_u8(p_byte, 42)
+    let got_u8 = ptr_read_u8(p_byte)
+    asm("")
+    print(hdr.tag, hdr.flags, got_u64, got_u8, p_blk % 16, aligned_calc(5))
+    volatile_write_u16(addr_of(v16), 999)
+    volatile_write_u32(addr_of(v32), 77777)
+    ptr_write_u64(addr_of(v64), 88888)
+    print(volatile_read_u16(addr_of(v16)), volatile_read_u32(addr_of(v32)), ptr_read_u64(addr_of(v64)))
+  }
+}

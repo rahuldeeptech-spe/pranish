@@ -1,0 +1,486 @@
+import std.crypto
+import std.http
+import std.net
+import std.socket
+
+fn req_with(method: str, headers: Map<str, str>) -> http.Request {
+  return http.request(method, "/ws", headers, "")
+}
+
+fn ws_headers(host: str, extra: Map<str, str>) -> Map<str, str> {
+  var h: Map<str, str> = {
+    "Host": host,
+    "Upgrade": "websocket",
+    "Connection": "Upgrade",
+    "Sec-WebSocket-Version": "13",
+    "Sec-WebSocket-Key": crypto.base64("the sample nonce")
+  }
+  for k in extra.keys() {
+    h.set(k, extra[k])
+  }
+  return h
+}
+
+fn expect_bad_req(req: http.Request) -> bool {
+  let _ws = socket.accept(req) catch e {
+    return match e {
+      socket.SocketError.BadRequest(_) => true
+      _ => false
+    }
+  }
+  return false
+}
+
+fn expect_origin_denied(req: http.Request) -> bool {
+  let _ws = socket.accept(req) catch e {
+    return match e {
+      socket.SocketError.OriginDenied(_) => true
+      _ => false
+    }
+  }
+  return false
+}
+
+fn expect_custom_origin(req: http.Request, wanted: str) -> bool {
+  let _ws = socket.accept_with(req, fn(o) => (o ?? "") == wanted) catch e {
+    return match e {
+      socket.SocketError.OriginDenied(_) => true
+      _ => false
+    }
+  }
+  return false
+}
+
+fn expect_custom_ok(req: http.Request, wanted: str) -> bool {
+  let _ws = socket.accept_with(req, fn(o) => (o ?? "") == wanted) catch e {
+    return match e {
+      IoError.Other(_) => true
+      _ => false
+    }
+  }
+  return false
+}
+
+fn expect_reaches_upgrade(req: http.Request) -> bool {
+  let _ws = socket.accept(req) catch e {
+    return match e {
+      IoError.Other(_) => true
+      _ => false
+    }
+  }
+  return false
+}
+
+fn expect_proto_frame(data: [u8], max_bytes: i64, want_code: i64) -> bool {
+  let _res = socket.decode_frame(data, 0, max_bytes, true) catch e {
+    return match e {
+      socket.SocketError.Protocol(code, _) => code == want_code
+      _ => false
+    }
+  }
+  return false
+}
+
+fn expect_too_large_frame(data: [u8], max_bytes: i64) -> bool {
+  let _res = socket.decode_frame(data, 0, max_bytes, true) catch e {
+    return match e {
+      socket.SocketError.TooLarge(_) => true
+      _ => false
+    }
+  }
+  return false
+}
+
+fn expect_proto_msgs(data: [u8], max_bytes: i64, want_code: i64) -> bool {
+  let _res = socket.decode_messages(data, max_bytes, true) catch e {
+    return match e {
+      socket.SocketError.Protocol(code, _) => code == want_code
+      _ => false
+    }
+  }
+  return false
+}
+
+fn expect_too_large_msgs(data: [u8], max_bytes: i64) -> bool {
+  let _res = socket.decode_messages(data, max_bytes, true) catch e {
+    return match e {
+      socket.SocketError.TooLarge(_) => true
+      _ => false
+    }
+  }
+  return false
+}
+
+fn append_bytes(mut dst: [u8], src: [u8]) {
+  for b in src {
+    dst.push(b)
+  }
+}
+
+fn test_handshake() {
+  let sample = socket.accept_key("dGhlIHNhbXBsZSBub25jZQ==")
+  print("key", sample == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+
+  let host = "127.0.0.1:8080"
+  let post_req = req_with("POST", ws_headers(host, Map.new()))
+  var no_up = ws_headers(host, Map.new())
+  no_up.remove("Upgrade")
+  let bad_up = ws_headers(host, {"Upgrade": "h2c"})
+  var no_conn = ws_headers(host, Map.new())
+  no_conn.remove("Connection")
+  let bad_ver = ws_headers(host, {"Sec-WebSocket-Version": "12"})
+  var no_key = ws_headers(host, Map.new())
+  no_key.remove("Sec-WebSocket-Key")
+  let short_key = ws_headers(host, {"Sec-WebSocket-Key": "AAAA"})
+  let bad_key = ws_headers(host, {"Sec-WebSocket-Key": "not-valid!"})
+
+  print(
+    "bad_hs",
+    expect_bad_req(post_req),
+    expect_bad_req(req_with("GET", no_up)),
+    expect_bad_req(req_with("GET", bad_up)),
+    expect_bad_req(req_with("GET", no_conn)),
+    expect_bad_req(req_with("GET", bad_ver)),
+    expect_bad_req(req_with("GET", no_key)),
+    expect_bad_req(req_with("GET", short_key)),
+    expect_bad_req(req_with("GET", bad_key))
+  )
+
+  let foreign = req_with("GET", ws_headers(host, {"Origin": "http://evil.com"}))
+  let null_origin = req_with("GET", ws_headers(host, {"Origin": "null"}))
+  let wrong_port = req_with("GET", ws_headers(host, {"Origin": "http://127.0.0.1:9999"}))
+  let same_orig = req_with("GET", ws_headers(host, {"Origin": "http://127.0.0.1:8080"}))
+  let no_orig = req_with("GET", ws_headers(host, Map.new()))
+
+  let custom_denied = expect_custom_origin(same_orig.clone(), "https://app.example")
+  let allowed_req = req_with("GET", ws_headers(host, {"Origin": "https://app.example"}))
+  let custom_ok = expect_custom_ok(allowed_req, "https://app.example")
+
+  print(
+    "origin",
+    expect_origin_denied(foreign),
+    expect_origin_denied(null_origin),
+    expect_origin_denied(wrong_port),
+    expect_reaches_upgrade(same_orig),
+    expect_reaches_upgrade(no_orig),
+    custom_denied,
+    custom_ok
+  )
+}
+
+fn test_round_trips() fails socket.SocketError {
+  let mask: [u8] = [0x37, 0xfa, 0x21, 0x3d]
+  let empty_f = socket.encode_masked_frame(true, socket.OP_TEXT, [], mask)?
+  let dec0 = socket.decode_frame(empty_f, 0, socket.DEFAULT_MAX_MESSAGE, true)?
+  let ok0 = match dec0 {
+    .Some(d) => d.frame.fin and d.frame.opcode == socket.OP_TEXT and d.frame.payload.is_empty() and d.next == empty_f.len()
+    .None => false
+  }
+
+  let hello = "hello नमस्ते"
+  let short_f = socket.encode_masked_frame(true, socket.OP_TEXT, socket.str_bytes(hello), mask)?
+  let dec1 = socket.decode_frame(short_f, 0, socket.DEFAULT_MAX_MESSAGE, true)?
+  let ok1 = match dec1 {
+    .Some(d) => socket.bytes_str(d.frame.payload)? == hello
+    .None => false
+  }
+
+  var med: [u8] = []
+  for i in 0..300 {
+    med.push(u8.from(i & 0xFF) ?? 0)
+  }
+  let med_f = socket.encode_masked_frame(true, socket.OP_BINARY, med, mask)?
+  let dec2 = socket.decode_frame(med_f, 0, socket.DEFAULT_MAX_MESSAGE, true)?
+  let ok2 = match dec2 {
+    .Some(d) => d.frame.opcode == socket.OP_BINARY and d.frame.payload == med
+    .None => false
+  }
+
+  var big: [u8] = []
+  for i in 0..70000 {
+    big.push(u8.from((i * 7) & 0xFF) ?? 0)
+  }
+  let big_f = socket.encode_frame(true, socket.OP_BINARY, big)
+  let dec3 = socket.decode_frame(big_f, 0, socket.DEFAULT_MAX_MESSAGE, false)?
+  let ok3 = match dec3 {
+    .Some(d) => not d.frame.masked and d.frame.payload == big
+    .None => false
+  }
+
+  let na = socket.str_bytes("नमस्ते")
+  let part1: [u8] = [na[0], na[1]]
+  var part2: [u8] = []
+  for i in 2..na.len() {
+    part2.push(na[i])
+  }
+  var stream: [u8] = []
+  append_bytes(mut stream, socket.encode_masked_frame(false, socket.OP_TEXT, part1, mask)?)
+  append_bytes(mut stream, socket.encode_masked_frame(true, socket.OP_PING, socket.str_bytes("p"), mask)?)
+  append_bytes(mut stream, socket.encode_masked_frame(true, socket.OP_CONT, part2, mask)?)
+  append_bytes(mut stream, socket.encode_masked_frame(false, socket.OP_BINARY, [1, 2], mask)?)
+  append_bytes(mut stream, socket.encode_masked_frame(true, socket.OP_CONT, [3, 4, 5], mask)?)
+  let msgs = socket.decode_messages(stream, socket.DEFAULT_MAX_MESSAGE, true)?
+  let ok_frag = msgs.len() == 2 and match msgs[0] {
+    .Text(t) => t == "नमस्ते"
+    _ => false
+  } and match msgs[1] {
+    .Binary(bs) => bs == [1, 2, 3, 4, 5]
+    _ => false
+  }
+
+  let close_f = socket.encode_close(1000, "bye")
+  let dec_c = socket.decode_frame(close_f, 0, socket.DEFAULT_MAX_MESSAGE, false)?
+  var ok_close = false
+  match dec_c {
+    .Some(d) => {
+      let (code, reason) = socket.decode_close(d.frame.payload)?
+      ok_close = code == 1000 and reason == "bye"
+    }
+    .None => {}
+  }
+  let long_close = socket.encode_close(1000, "न".repeat(60))
+  let dec_lc = socket.decode_frame(long_close, 0, socket.DEFAULT_MAX_MESSAGE, false)?
+  var ok_long_close = false
+  match dec_lc {
+    .Some(d) => {
+      ok_long_close = d.frame.payload.len() <= 125 and socket.decode_close(d.frame.payload)?.0 == 1000
+    }
+    .None => {}
+  }
+
+  print("roundtrip", ok0, ok1, ok2, ok3, ok_frag, ok_close, ok_long_close)
+}
+
+fn test_hostile_bytes() {
+  let mask: [u8] = [1, 2, 3, 4]
+  let unmasked = socket.encode_frame(true, socket.OP_TEXT, socket.str_bytes("hi"))
+  let too_big_16: [u8] = [0x82, 0xFE, 0x04, 0x01]
+  let too_big_64: [u8] = [0x82, 0xFF, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00]
+  let msb_64: [u8] = [0x82, 0xFF, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01]
+  let nonmin_16: [u8] = [0x82, 0xFE, 0x00, 0x0A]
+  let nonmin_64: [u8] = [0x82, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00]
+  let rsv1: [u8] = [0xC1, 0x80, 1, 2, 3, 4]
+  let rsv2: [u8] = [0xA1, 0x80, 1, 2, 3, 4]
+  let rsv3: [u8] = [0x91, 0x80, 1, 2, 3, 4]
+  let bad_op3: [u8] = [0x83, 0x80, 1, 2, 3, 4]
+  let bad_op11: [u8] = [0x8B, 0x80, 1, 2, 3, 4]
+  let frag_ping: [u8] = [0x09, 0x80, 1, 2, 3, 4]
+  let big_ping: [u8] = [0x89, 0xFE, 0x00, 0x7E]
+  let big_close: [u8] = [0x88, 0xFE, 0x00, 0x7E]
+
+  print(
+    "hostile_hdr",
+    expect_proto_frame(unmasked, 1024, 1002),
+    expect_too_large_frame(too_big_16, 1024),
+    expect_too_large_frame(too_big_64, socket.DEFAULT_MAX_MESSAGE),
+    expect_proto_frame(msb_64, socket.DEFAULT_MAX_MESSAGE, 1002),
+    expect_proto_frame(nonmin_16, 1024, 1002),
+    expect_proto_frame(nonmin_64, 1024, 1002),
+    expect_proto_frame(rsv1, 1024, 1002),
+    expect_proto_frame(rsv2, 1024, 1002),
+    expect_proto_frame(rsv3, 1024, 1002),
+    expect_proto_frame(bad_op3, 1024, 1002),
+    expect_proto_frame(bad_op11, 1024, 1002),
+    expect_proto_frame(frag_ping, 1024, 1002),
+    expect_proto_frame(big_ping, 1024, 1002),
+    expect_proto_frame(big_close, 1024, 1002)
+  )
+
+  let stray_cont = socket.encode_masked_frame(true, socket.OP_CONT, [1], mask) ?? []
+  var double_start: [u8] = []
+  append_bytes(mut double_start, socket.encode_masked_frame(false, socket.OP_TEXT, [65], mask) ?? [])
+  append_bytes(mut double_start, socket.encode_masked_frame(true, socket.OP_TEXT, [66], mask) ?? [])
+  var frag_too_big: [u8] = []
+  append_bytes(mut frag_too_big, socket.encode_masked_frame(false, socket.OP_BINARY, [1, 2, 3], mask) ?? [])
+  append_bytes(mut frag_too_big, socket.encode_masked_frame(true, socket.OP_CONT, [4, 5, 6], mask) ?? [])
+
+  let bad_utf1 = socket.encode_masked_frame(true, socket.OP_TEXT, [0xFF], mask) ?? []
+  let bad_utf2 = socket.encode_masked_frame(true, socket.OP_TEXT, [0xE0, 0xA4], mask) ?? []
+  let bad_utf3 = socket.encode_masked_frame(true, socket.OP_TEXT, [0xED, 0xA0, 0x80], mask) ?? []
+  let bad_utf4 = socket.encode_masked_frame(true, socket.OP_TEXT, [0xC0, 0xAF], mask) ?? []
+
+  let close_1 = socket.encode_masked_frame(true, socket.OP_CLOSE, [0x03], mask) ?? []
+  let close_1005 = socket.encode_masked_frame(true, socket.OP_CLOSE, [0x03, 0xED], mask) ?? []
+  let close_999 = socket.encode_masked_frame(true, socket.OP_CLOSE, [0x03, 0xE7], mask) ?? []
+  let close_bad_utf = socket.encode_masked_frame(true, socket.OP_CLOSE, [0x03, 0xE8, 0xFF], mask) ?? []
+
+  print(
+    "hostile_msg",
+    expect_proto_msgs(stray_cont, 1024, 1002),
+    expect_proto_msgs(double_start, 1024, 1002),
+    expect_too_large_msgs(frag_too_big, 5),
+    expect_proto_msgs(bad_utf1, 1024, 1007),
+    expect_proto_msgs(bad_utf2, 1024, 1007),
+    expect_proto_msgs(bad_utf3, 1024, 1007),
+    expect_proto_msgs(bad_utf4, 1024, 1007),
+    expect_proto_msgs(close_1, 1024, 1002),
+    expect_proto_msgs(close_1005, 1024, 1002),
+    expect_proto_msgs(close_999, 1024, 1002),
+    expect_proto_msgs(close_bad_utf, 1024, 1007)
+  )
+}
+
+fn serve_ws(take ws_in: socket.Socket) {
+  var ws = ws_in
+  while true {
+    let msg = ws.receive() catch _e { return }
+    match msg {
+      .Text(text) => {
+        ws.send_text("echo:${text}") catch _e { return }
+      }
+      .Binary(data) => {
+        ws.send_binary(data) catch _e { return }
+      }
+      .Close(_, _) => {
+        return
+      }
+    }
+  }
+}
+
+fn serve_loop(server: http.Server) {
+  scope {
+    while true {
+      let req = server.next() catch _e { return }
+      if req.path == "/ws" {
+        let ws = socket.accept(req) catch _e { continue }
+        spawn serve_ws(take ws)
+        continue
+      }
+      if req.path == "/ping" {
+        req.text(200, "pong")
+      } else if req.path == "/stop" {
+        req.text(200, "bye")
+        return
+      } else {
+        req.text(404, "missing")
+      }
+    }
+  }
+}
+
+fn find_header_end(buf: [u8]) -> i64 {
+  if buf.len() < 4 { return -1 }
+  for i in 0..buf.len() - 3 {
+    if buf[i] == 13 and buf[i + 1] == 10 and buf[i + 2] == 13 and buf[i + 3] == 10 {
+      return i
+    }
+  }
+  return -1
+}
+
+fn client_upgrade(conn: net.Conn, port: i64, mut buf: [u8]) -> str fails IoError | socket.SocketError {
+  let nonce = crypto.base64("the sample nonce")
+  let req = "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: http://127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${nonce}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+  conn.send_bytes(socket.str_bytes(req))?
+  while true {
+    let at = find_header_end(buf)
+    if at >= 0 {
+      var head_bytes: [u8] = []
+      for i in 0..at {
+        head_bytes.push(buf[i])
+      }
+      var rest: [u8] = []
+      for i in at + 4..buf.len() {
+        rest.push(buf[i])
+      }
+      buf = rest
+      return socket.bytes_str(head_bytes)?
+    }
+    let chunk = conn.receive_bytes(4096)?
+    if chunk.is_empty() { return "" }
+    append_bytes(mut buf, chunk)
+  }
+}
+
+fn client_next_frame(conn: net.Conn, mut buf: [u8]) -> socket.Frame fails IoError | socket.SocketError {
+  while true {
+    let got = socket.decode_frame(buf, 0, socket.DEFAULT_MAX_MESSAGE, false)?
+    match got {
+      .Some(d) => {
+        var rest: [u8] = []
+        for i in d.next..buf.len() {
+          rest.push(buf[i])
+        }
+        buf = rest
+        return d.frame.clone()
+      }
+      .None => {
+        let chunk = conn.receive_bytes(4096)?
+        if chunk.is_empty() {
+          fail socket.SocketError.Closed(1006, "eof")
+        }
+        append_bytes(mut buf, chunk)
+      }
+    }
+  }
+}
+
+fn read_close_code(port: i64, raw: [u8]) -> i64 fails IoError | socket.SocketError {
+  let c = net.connect("127.0.0.1", port)?
+  var buf: [u8] = []
+  let _head = client_upgrade(c, port, mut buf)?
+  c.send_bytes(raw)?
+  let f = client_next_frame(c, mut buf)?
+  c.close()
+  if f.opcode != socket.OP_CLOSE { return -1 }
+  return socket.decode_close(f.payload)?.0
+}
+
+fn test_live_server() fails IoError | socket.SocketError {
+  let server = http.listen("127.0.0.1", 0)?
+  let port = server.port
+  scope {
+    let srv = spawn serve_loop(server)
+
+    let c1 = net.connect("127.0.0.1", port)?
+    var b1: [u8] = []
+    let head = client_upgrade(c1, port, mut b1)?
+    let ok_101 = head.starts_with("HTTP/1.1 101 Switching Protocols") and head.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+
+    let c2 = net.connect("127.0.0.1", port)?
+    c2.send("GET /ping HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n")?
+    let http_ans = c2.receive_all()?
+    c2.close()
+    let ok_concurrent = http_ans.starts_with("HTTP/1.1 200 OK") and http_ans.ends_with("pong")
+
+    let mask: [u8] = [0x11, 0x22, 0x33, 0x44]
+    c1.send_bytes(socket.encode_masked_frame(true, socket.OP_PING, socket.str_bytes("hi"), mask)?)?
+    let pong_f = client_next_frame(c1, mut b1)?
+    let ok_pong = pong_f.opcode == socket.OP_PONG and socket.bytes_str(pong_f.payload)? == "hi"
+
+    c1.send_bytes(socket.encode_masked_frame(false, socket.OP_TEXT, socket.str_bytes("hello "), mask)?)?
+    c1.send_bytes(socket.encode_masked_frame(true, socket.OP_CONT, socket.str_bytes("नमस्ते"), mask)?)?
+    let echo_f = client_next_frame(c1, mut b1)?
+    let ok_text = echo_f.opcode == socket.OP_TEXT and socket.bytes_str(echo_f.payload)? == "echo:hello नमस्ते"
+
+    c1.send_bytes(socket.encode_masked_frame(true, socket.OP_BINARY, [10, 20, 30], mask)?)?
+    let bin_f = client_next_frame(c1, mut b1)?
+    let ok_bin = bin_f.opcode == socket.OP_BINARY and bin_f.payload == [10, 20, 30]
+
+    c1.send_bytes(socket.encode_masked_frame(true, socket.OP_CLOSE, [0x03, 0xE8, 100, 111, 110, 101], mask)?)?
+    let cls_f = client_next_frame(c1, mut b1)?
+    let ok_cls = cls_f.opcode == socket.OP_CLOSE and socket.decode_close(cls_f.payload)?.0 == 1000
+    c1.close()
+
+    let code_unmasked = read_close_code(port, socket.encode_frame(true, socket.OP_TEXT, socket.str_bytes("hi")))?
+    let code_bad_utf = read_close_code(port, socket.encode_masked_frame(true, socket.OP_TEXT, [0xFF], mask)?)?
+    let code_big = read_close_code(port, [0x82, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 1, 2, 3, 4])?
+
+    let stop = net.connect("127.0.0.1", port)?
+    stop.send("GET /stop HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n")?
+    let _bye = stop.receive_all()?
+    stop.close()
+    srv.wait()
+
+    print("live", ok_101, ok_concurrent, ok_pong, ok_text, ok_bin, ok_cls, code_unmasked, code_bad_utf, code_big)
+  }
+  server.close()
+}
+
+fn main() fails {
+  test_handshake()
+  test_round_trips()?
+  test_hostile_bytes()
+  test_live_server()?
+}

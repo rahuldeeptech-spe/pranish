@@ -1,0 +1,1448 @@
+import ir
+import words
+import lexer
+import parser
+
+fn push_u8(mut out: [u8], v: i64) {
+  let b = u8.from(v & 255) catch _e { return }
+  out.push(b)
+}
+
+fn push_bytes(mut out: [u8], src: [u8]) {
+  for b in src {
+    out.push(b)
+  }
+}
+
+pub fn encode_uleb128(mut out: [u8], val_in: i64) {
+  var v = val_in
+  while true {
+    var b = v & 127
+    v = v >> 7
+    if v != 0 {
+      b = b | 128
+    }
+    push_u8(mut out, b)
+    if v == 0 {
+      break
+    }
+  }
+}
+
+pub fn encode_sleb128(mut out: [u8], val_in: i64) {
+  var v = val_in
+  while true {
+    let b = v & 127
+    v = v >> 7
+    let sign = (b & 64) != 0
+    if (v == 0 and not sign) or (v == -1 and sign) {
+      push_u8(mut out, b)
+      break
+    }
+    push_u8(mut out, b | 128)
+  }
+}
+
+fn encode_str(mut out: [u8], s: str) {
+  let n = s.byte_len()
+  encode_uleb128(mut out, n)
+  for i in 0..n {
+    out.push(s.byte_at(i))
+  }
+}
+
+fn emit_section(mut out: [u8], id: i64, payload: [u8]) {
+  push_u8(mut out, id)
+  encode_uleb128(mut out, payload.len())
+  push_bytes(mut out, payload)
+}
+
+fn find_func_index(m: ir.IrModule, name: str) -> i64 {
+  for i in 0..m.funcs.len() {
+    if m.funcs[i].name == name {
+      return i
+    }
+  }
+  return -1
+}
+
+fn max_val_in_func(f: ir.IrFunc) -> i64 {
+  var mx = -1
+  for bb in f.blocks {
+    for inst in bb.insts {
+      if inst.dst > mx {
+        mx = inst.dst
+      }
+    }
+  }
+  return mx
+}
+
+fn emit_local_get(mut out: [u8], idx: i64) {
+  push_u8(mut out, 32)
+  encode_uleb128(mut out, idx)
+}
+
+fn emit_local_set(mut out: [u8], idx: i64) {
+  push_u8(mut out, 33)
+  encode_uleb128(mut out, idx)
+}
+
+fn emit_i32_const(mut out: [u8], v: i64) {
+  push_u8(mut out, 65)
+  encode_sleb128(mut out, v)
+}
+
+fn emit_i64_const(mut out: [u8], v: i64) {
+  push_u8(mut out, 66)
+  encode_sleb128(mut out, v)
+}
+
+fn push_u64_le_wasm(mut out: [u8], v: i64) {
+  for i in 0..8 {
+    push_u8(mut out, (v >> (i * 8)) & 255)
+  }
+}
+
+fn intern_str_wasm(mut lits: [str], s: str) -> i64 {
+  for i in 0..lits.len() {
+    if lits[i] == s {
+      return i
+    }
+  }
+  lits.push(s)
+  return lits.len() - 1
+}
+
+fn find_str_off(lits: [str], offs: [i64], s: str) -> i64 {
+  for i in 0..lits.len() {
+    if lits[i] == s {
+      return offs[i]
+    }
+  }
+  return 16
+}
+
+const W_BITS: i64 = 60
+const W_BIG: i64 = 1000000000000
+
+pub struct WLayout {
+  pub nparams: i64
+  pub nvals: i64
+  pub nslots: i64
+  pub nphys: i64
+  pub copy_params: i64
+  pub loc: [i64]
+  pub first: [i64]
+  pub last: [i64]
+}
+
+pub struct WStats {
+  pub locals: i64
+  pub tees: i64
+  pub fused: i64
+  pub dead: i64
+  pub bytes: i64
+}
+
+struct WFuse {
+  on: i64
+  set_start: i64
+  set_end: i64
+  set_var: i64
+  pos: i64
+  uses: [i64]
+  tees: i64
+  fused: i64
+  dead: i64
+}
+
+pub fn w_new_stats() -> WStats {
+  return WStats { locals: 0, tees: 0, fused: 0, dead: 0, bytes: 0 }
+}
+
+fn w_new_fuse(opt: bool) -> WFuse {
+  let uses: [i64] = []
+  return WFuse {
+    on: if opt { 1 } else { 0 },
+    set_start: 0,
+    set_end: -1,
+    set_var: -1,
+    pos: 0,
+    uses: uses,
+    tees: 0,
+    fused: 0,
+    dead: 0
+  }
+}
+
+fn w_fill(n: i64, v: i64) -> [i64] {
+  var out: [i64] = []
+  for _ in 0..n {
+    out.push(v)
+  }
+  return out
+}
+
+fn w_count(xs: [i64], v: i64) -> i64 {
+  var n = 0
+  for x in xs {
+    if x == v {
+      n += 1
+    }
+  }
+  return n
+}
+
+fn w_push2(mut u: [i64], a: i64, b_op: i64) {
+  u.push(a)
+  u.push(b_op)
+}
+
+fn w_op_uses(op: ir.IrOp) -> [i64] {
+  var u: [i64] = []
+  match op {
+    .Add(a, b_op) => { w_push2(mut u, a, b_op) }
+    .Sub(a, b_op) => { w_push2(mut u, a, b_op) }
+    .Mul(a, b_op) => { w_push2(mut u, a, b_op) }
+    .Div(a, b_op) => { w_push2(mut u, a, b_op) }
+    .Mod(a, b_op) => { w_push2(mut u, a, b_op) }
+    .CmpEq(a, b_op) => { w_push2(mut u, a, b_op) }
+    .CmpNe(a, b_op) => { w_push2(mut u, a, b_op) }
+    .CmpLt(a, b_op) => { w_push2(mut u, a, b_op) }
+    .CmpLe(a, b_op) => { w_push2(mut u, a, b_op) }
+    .CmpGt(a, b_op) => { w_push2(mut u, a, b_op) }
+    .CmpGe(a, b_op) => { w_push2(mut u, a, b_op) }
+    .BitAnd(a, b_op) => { w_push2(mut u, a, b_op) }
+    .BitOr(a, b_op) => { w_push2(mut u, a, b_op) }
+    .BitXor(a, b_op) => { w_push2(mut u, a, b_op) }
+    .Shl(a, b_op) => { w_push2(mut u, a, b_op) }
+    .Shr(a, b_op) => { w_push2(mut u, a, b_op) }
+    .IndexGet(a, b_op) => { w_push2(mut u, a, b_op) }
+    .ByteGet(a, b_op) => { w_push2(mut u, a, b_op) }
+    .PrintStr(a, b_op) => { w_push2(mut u, a, b_op) }
+    .WriteFile(a, b_op) => { w_push2(mut u, a, b_op) }
+    .FieldSet(a, _, c) => { w_push2(mut u, a, c) }
+    .IndexSet(a, b_op, c) => {
+      w_push2(mut u, a, b_op)
+      u.push(c)
+    }
+    .ByteSet(a, b_op, c) => {
+      w_push2(mut u, a, b_op)
+      u.push(c)
+    }
+    .Store(_, v) => { u.push(v) }
+    .CondBr(c, _, _) => { u.push(c) }
+    .PrintI64(v) => { u.push(v) }
+    .PrintBool(v) => { u.push(v) }
+    .Exit(v) => {
+      if v >= 0 {
+        u.push(v)
+      }
+    }
+    .AllocDyn(v) => { u.push(v) }
+    .ReadFile(v) => { u.push(v) }
+    .FileExists(v) => { u.push(v) }
+    .ArgAt(v) => { u.push(v) }
+    .FieldGet(p, _) => { u.push(p) }
+    .Ret(v) => {
+      if v >= 0 {
+        u.push(v)
+      }
+    }
+    .Call(_, args) => {
+      for a in args {
+        u.push(a)
+      }
+    }
+    .CallInd(code, args) => {
+      u.push(code)
+      for a in args {
+        u.push(a)
+      }
+    }
+    _ => {}
+  }
+  return u
+}
+
+fn w_op_load_slot(op: ir.IrOp) -> i64 {
+  match op {
+    .Load(s) => { return s }
+    _ => { return -1 }
+  }
+}
+
+fn w_op_store_slot(op: ir.IrOp) -> i64 {
+  match op {
+    .Store(s, _) => { return s }
+    _ => { return -1 }
+  }
+}
+
+fn w_op_defs_dst(op: ir.IrOp) -> bool {
+  match op {
+    .ConstI64(_) => { return true }
+    .Add(_, _) => { return true }
+    .Sub(_, _) => { return true }
+    .Mul(_, _) => { return true }
+    .Div(_, _) => { return true }
+    .Mod(_, _) => { return true }
+    .CmpEq(_, _) => { return true }
+    .CmpNe(_, _) => { return true }
+    .CmpLt(_, _) => { return true }
+    .CmpLe(_, _) => { return true }
+    .CmpGt(_, _) => { return true }
+    .CmpGe(_, _) => { return true }
+    .Load(_) => { return true }
+    .Call(_, _) => { return true }
+    .FuncAddr(_) => { return true }
+    .CallInd(_, _) => { return true }
+    .ConstStr(_) => { return true }
+    .Alloc(_) => { return true }
+    .AllocDyn(_) => { return true }
+    .HeapBase => { return true }
+    .FieldGet(_, _) => { return true }
+    .IndexGet(_, _) => { return true }
+    .BitAnd(_, _) => { return true }
+    .BitOr(_, _) => { return true }
+    .BitXor(_, _) => { return true }
+    .Shl(_, _) => { return true }
+    .Shr(_, _) => { return true }
+    .ByteGet(_, _) => { return true }
+    _ => { return false }
+  }
+}
+
+fn w_op_def_early(op: ir.IrOp) -> bool {
+  match op {
+    .AllocDyn(_) => { return true }
+    _ => { return false }
+  }
+}
+
+fn w_op_is_term(op: ir.IrOp) -> bool {
+  match op {
+    .Br(_) => { return true }
+    .CondBr(_, _, _) => { return true }
+    .Ret(_) => { return true }
+    _ => { return false }
+  }
+}
+
+fn w_op_targets(op: ir.IrOp) -> [i64] {
+  var t: [i64] = []
+  match op {
+    .Br(x) => { t.push(x) }
+    .CondBr(_, x, y) => {
+      t.push(x)
+      t.push(y)
+    }
+    _ => {}
+  }
+  return t
+}
+
+fn w_max_var(f: ir.IrFunc) -> i64 {
+  var mx = f.params.len() - 1
+  for bb in f.blocks {
+    for inst in bb.insts {
+      if inst.dst > mx {
+        mx = inst.dst
+      }
+      let us = w_op_uses(inst.op.clone())
+      for u in us {
+        if u > mx {
+          mx = u
+        }
+      }
+    }
+  }
+  return mx
+}
+
+fn w_max_slot(f: ir.IrFunc) -> i64 {
+  var mx = f.slots - 1
+  for bb in f.blocks {
+    for inst in bb.insts {
+      let ls = w_op_load_slot(inst.op.clone())
+      if ls > mx {
+        mx = ls
+      }
+      let ss = w_op_store_slot(inst.op.clone())
+      if ss > mx {
+        mx = ss
+      }
+    }
+  }
+  return mx
+}
+
+fn w_layout_legacy(f: ir.IrFunc) -> WLayout {
+  let nparams = f.params.len()
+  let nslots = if f.slots > nparams { f.slots } else { nparams }
+  let max_v = max_val_in_func(f)
+  let nvals = if max_v >= 0 { max_v + 1 } else { 0 }
+  var loc: [i64] = []
+  for v in 0..nvals {
+    loc.push(nparams + nslots + v)
+  }
+  for s in 0..nslots {
+    loc.push(nparams + s)
+  }
+  let first: [i64] = []
+  let last: [i64] = []
+  return WLayout {
+    nparams: nparams,
+    nvals: nvals,
+    nslots: nslots,
+    nphys: nparams + nslots + nvals,
+    copy_params: 1,
+    loc: loc,
+    first: first,
+    last: last
+  }
+}
+
+fn w_touch(mut first: [i64], mut last: [i64], v: i64, pt: i64) {
+  if pt < first[v] {
+    first[v] = pt
+  }
+  if pt > last[v] {
+    last[v] = pt
+  }
+}
+
+fn w_mark_use(mut first: [i64], mut last: [i64], mut usebits: [i64], defbits: [i64], nw: i64, bi: i64, v: i64, pt: i64) {
+  w_touch(mut first, mut last, v, pt)
+  let idx = bi * nw + v / W_BITS
+  let bit = 1 << (v % W_BITS)
+  if (defbits[idx] & bit) == 0 {
+    usebits[idx] = usebits[idx] | bit
+  }
+}
+
+fn w_mark_def(mut first: [i64], mut last: [i64], mut defbits: [i64], nw: i64, bi: i64, v: i64, pt: i64) {
+  w_touch(mut first, mut last, v, pt)
+  let idx = bi * nw + v / W_BITS
+  let bit = 1 << (v % W_BITS)
+  defbits[idx] = defbits[idx] | bit
+}
+
+fn w_block_index(idx_of: [i64], id: i64) -> i64 {
+  if id < 0 or id >= idx_of.len() {
+    return -1
+  }
+  return idx_of[id]
+}
+
+fn w_layout_opt(f: ir.IrFunc) -> WLayout {
+  let nparams = f.params.len()
+  let nb = f.blocks.len()
+  let nvals = w_max_var(f) + 1
+  let nslots = w_max_slot(f) + 1
+  let nvars = nvals + nslots
+  let nw = (nvars + W_BITS - 1) / W_BITS
+
+  var idmax = -1
+  for blk in f.blocks {
+    if blk.id > idmax {
+      idmax = blk.id
+    }
+  }
+  var idx_of = w_fill(idmax + 1, -1)
+  var bi = 0
+  for blk in f.blocks {
+    idx_of[blk.id] = bi
+    bi += 1
+  }
+
+  var first = w_fill(nvars, W_BIG)
+  var last = w_fill(nvars, -2)
+  var bs = w_fill(nb, 0)
+  var be = w_fill(nb, -1)
+  var usebits = w_fill(nb * nw, 0)
+  var defbits = w_fill(nb * nw, 0)
+  var s1 = w_fill(nb, -1)
+  var s2 = w_fill(nb, -1)
+
+  for pi in 0..nparams {
+    w_touch(mut first, mut last, pi, -1)
+  }
+
+  var pos = 0
+  bi = 0
+  for blk in f.blocks {
+    bs[bi] = pos
+    for inst in blk.insts {
+      let us = w_op_uses(inst.op.clone())
+      for u in us {
+        w_mark_use(mut first, mut last, mut usebits, defbits, nw, bi, u, 2 * pos)
+      }
+      let ls = w_op_load_slot(inst.op.clone())
+      if ls >= 0 {
+        w_mark_use(mut first, mut last, mut usebits, defbits, nw, bi, nvals + ls, 2 * pos)
+      }
+      if inst.dst >= 0 and w_op_defs_dst(inst.op.clone()) {
+        var dp = 2 * pos + 1
+        if w_op_def_early(inst.op.clone()) {
+          dp = 2 * pos
+        }
+        w_mark_def(mut first, mut last, mut defbits, nw, bi, inst.dst, dp)
+      }
+      let ss = w_op_store_slot(inst.op.clone())
+      if ss >= 0 {
+        w_mark_def(mut first, mut last, mut defbits, nw, bi, nvals + ss, 2 * pos + 1)
+      }
+      pos += 1
+    }
+    be[bi] = pos - 1
+    let n = blk.insts.len()
+    var term = false
+    if n > 0 {
+      if w_op_is_term(blk.insts[n - 1].op.clone()) {
+        term = true
+        let ts = w_op_targets(blk.insts[n - 1].op.clone())
+        if ts.len() >= 1 {
+          s1[bi] = w_block_index(idx_of, ts[0])
+        }
+        if ts.len() >= 2 {
+          s2[bi] = w_block_index(idx_of, ts[1])
+        }
+      }
+    }
+    if not term and bi + 1 < nb {
+      s1[bi] = bi + 1
+    }
+    bi += 1
+  }
+
+  var inb = w_fill(nb * nw, 0)
+  var outb = w_fill(nb * nw, 0)
+  var changed = nvars > 0
+  while changed {
+    changed = false
+    var b2 = nb - 1
+    while b2 >= 0 {
+      for w in 0..nw {
+        let at = b2 * nw + w
+        var o = 0
+        if s1[b2] >= 0 {
+          o = o | inb[s1[b2] * nw + w]
+        }
+        if s2[b2] >= 0 {
+          o = o | inb[s2[b2] * nw + w]
+        }
+        let ni = usebits[at] | (o & (defbits[at] ^ -1))
+        if o != outb[at] or ni != inb[at] {
+          outb[at] = o
+          inb[at] = ni
+          changed = true
+        }
+      }
+      b2 -= 1
+    }
+  }
+
+  var entry = 0
+  if idmax >= 0 and idx_of[0] >= 0 {
+    entry = idx_of[0]
+  }
+  for b3 in 0..nb {
+    if be[b3] >= bs[b3] {
+      for v in 0..nvars {
+        let at = b3 * nw + v / W_BITS
+        let bit = 1 << (v % W_BITS)
+        if (inb[at] & bit) != 0 {
+          w_touch(mut first, mut last, v, 2 * bs[b3])
+        }
+        if (outb[at] & bit) != 0 {
+          w_touch(mut first, mut last, v, 2 * be[b3] + 1)
+        }
+      }
+    }
+  }
+  if nb > 0 {
+    for v in 0..nvars {
+      let at = entry * nw + v / W_BITS
+      let bit = 1 << (v % W_BITS)
+      if (inb[at] & bit) != 0 {
+        w_touch(mut first, mut last, v, -1)
+      }
+    }
+  }
+
+  var loc = w_fill(nvars, -1)
+  var nphys = nparams
+  for pi in 0..nparams {
+    loc[pi] = pi
+  }
+  let hn = 2 * pos + 4
+  var head = w_fill(hn, -1)
+  var nxt = w_fill(nvars, -1)
+  var vi = nvars - 1
+  while vi >= 0 {
+    if last[vi] >= -1 {
+      let k = first[vi] + 1
+      nxt[vi] = head[k]
+      head[k] = vi
+    }
+    vi -= 1
+  }
+  var active: [i64] = []
+  var pool: [i64] = []
+  for k in 0..hn {
+    var cur = head[k]
+    if cur >= 0 {
+      let start = k - 1
+      var keep: [i64] = []
+      for a in active {
+        if last[a] < start {
+          pool.push(loc[a])
+        } else {
+          keep.push(a)
+        }
+      }
+      active = keep
+    }
+    while cur >= 0 {
+      if loc[cur] < 0 {
+        if pool.len() > 0 {
+          loc[cur] = pool[pool.len() - 1]
+          let _ = pool.pop()
+        } else {
+          loc[cur] = nphys
+          nphys += 1
+        }
+      }
+      active.push(cur)
+      cur = nxt[cur]
+    }
+  }
+
+  return WLayout {
+    nparams: nparams,
+    nvals: nvals,
+    nslots: nslots,
+    nphys: nphys,
+    copy_params: 0,
+    loc: loc,
+    first: first,
+    last: last
+  }
+}
+
+fn w_layout_conflicts(lay: WLayout) -> i64 {
+  var bad = 0
+  let n = lay.loc.len()
+  for a in 0..n {
+    if lay.loc[a] >= 0 and lay.last[a] >= -1 {
+      for b in a + 1..n {
+        if lay.loc[b] == lay.loc[a] and lay.last[b] >= -1 {
+          if lay.first[a] <= lay.last[b] and lay.first[b] <= lay.last[a] {
+            bad += 1
+          }
+        }
+      }
+    }
+  }
+  return bad
+}
+
+fn w_set(mut body: [u8], mut fz: WFuse, lay: WLayout, v: i64) {
+  if fz.on == 1 and lay.first[v] == lay.last[v] {
+    push_u8(mut body, 26)
+    fz.set_end = -1
+    fz.dead = fz.dead + 1
+    return
+  }
+  fz.set_start = body.len()
+  emit_local_set(mut body, lay.loc[v])
+  fz.set_end = body.len()
+  fz.set_var = v
+}
+
+fn w_get(mut body: [u8], mut fz: WFuse, lay: WLayout, v: i64) {
+  let l = lay.loc[v]
+  if fz.on == 1 and fz.set_end == body.len() and fz.set_var == v {
+    var n = body.len()
+    while n > fz.set_start {
+      let _ = body.pop()
+      n -= 1
+    }
+    fz.set_end = -1
+    if lay.last[v] == 2 * fz.pos and w_count(fz.uses, v) == 1 {
+      fz.fused = fz.fused + 1
+      return
+    }
+    push_u8(mut body, 34)
+    encode_uleb128(mut body, l)
+    fz.tees = fz.tees + 1
+    return
+  }
+  emit_local_get(mut body, l)
+}
+
+fn emit_func_body(m: ir.IrModule, f: ir.IrFunc, str_lits: [str], str_offs: [i64], heap_start: i64, opt: bool, mut st: WStats) -> [u8] {
+  let nparams = f.params.len()
+  let lay = if opt { w_layout_opt(f) } else { w_layout_legacy(f) }
+  let pc_local = lay.nphys
+  let extra_i64 = lay.nphys - nparams
+  st.locals = st.locals + lay.nphys + 1
+  var fz = w_new_fuse(opt)
+  var gpos = 0
+
+  var body: [u8] = []
+  var groups = 1
+  if extra_i64 > 0 { groups = 2 }
+  encode_uleb128(mut body, groups)
+  if extra_i64 > 0 {
+    encode_uleb128(mut body, extra_i64)
+    push_u8(mut body, 126)
+  }
+  encode_uleb128(mut body, 1)
+  push_u8(mut body, 127)
+
+  if lay.copy_params == 1 {
+    for pi in 0..nparams {
+      emit_local_get(mut body, pi)
+      emit_local_set(mut body, nparams + lay.nslots + pi)
+    }
+  }
+
+  emit_i32_const(mut body, 0)
+  emit_local_set(mut body, pc_local)
+
+  push_u8(mut body, 3)
+  push_u8(mut body, 64)
+
+  for bb in f.blocks {
+    emit_local_get(mut body, pc_local)
+    emit_i32_const(mut body, bb.id)
+    push_u8(mut body, 70)
+    push_u8(mut body, 4)
+    push_u8(mut body, 64)
+
+    for inst in bb.insts {
+      fz.pos = gpos
+      fz.uses = w_op_uses(inst.op.clone())
+      let load_slot = w_op_load_slot(inst.op.clone())
+      if load_slot >= 0 {
+        fz.uses.push(lay.nvals + load_slot)
+      }
+      match inst.op.clone() {
+        .ConstI64(v) => {
+          emit_i64_const(mut body, v)
+          w_set(mut body, mut fz, lay, inst.dst)
+        }
+        .Add(a, b) => {
+          w_get(mut body, mut fz, lay, a)
+          w_get(mut body, mut fz, lay, b)
+          push_u8(mut body, 124)
+          w_set(mut body, mut fz, lay, inst.dst)
+        }
+        .Sub(a, b) => {
+          w_get(mut body, mut fz, lay, a)
+          w_get(mut body, mut fz, lay, b)
+          push_u8(mut body, 125)
+          w_set(mut body, mut fz, lay, inst.dst)
+        }
+        .Mul(a, b) => {
+          w_get(mut body, mut fz, lay, a)
+          w_get(mut body, mut fz, lay, b)
+          push_u8(mut body, 126)
+          w_set(mut body, mut fz, lay, inst.dst)
+        }
+        .Div(a, b) => {
+          w_get(mut body, mut fz, lay, a)
+          w_get(mut body, mut fz, lay, b)
+          push_u8(mut body, 127)
+          w_set(mut body, mut fz, lay, inst.dst)
+        }
+        .Mod(a, b) => {
+          w_get(mut body, mut fz, lay, a)
+          w_get(mut body, mut fz, lay, b)
+          push_u8(mut body, 129)
+          w_set(mut body, mut fz, lay, inst.dst)
+        }
+        .CmpEq(a, b) => {
+          w_get(mut body, mut fz, lay, a)
+          w_get(mut body, mut fz, lay, b)
+          push_u8(mut body, 81)
+          push_u8(mut body, 172)
+          w_set(mut body, mut fz, lay, inst.dst)
+        }
+        .CmpNe(a, b) => {
+          w_get(mut body, mut fz, lay, a)
+          w_get(mut body, mut fz, lay, b)
+          push_u8(mut body, 82)
+          push_u8(mut body, 172)
+          w_set(mut body, mut fz, lay, inst.dst)
+        }
+        .CmpLt(a, b) => {
+          w_get(mut body, mut fz, lay, a)
+          w_get(mut body, mut fz, lay, b)
+          push_u8(mut body, 83)
+          push_u8(mut body, 172)
+          w_set(mut body, mut fz, lay, inst.dst)
+        }
+        .CmpLe(a, b) => {
+          w_get(mut body, mut fz, lay, a)
+          w_get(mut body, mut fz, lay, b)
+          push_u8(mut body, 87)
+          push_u8(mut body, 172)
+          w_set(mut body, mut fz, lay, inst.dst)
+        }
+        .CmpGt(a, b) => {
+          w_get(mut body, mut fz, lay, a)
+          w_get(mut body, mut fz, lay, b)
+          push_u8(mut body, 85)
+          push_u8(mut body, 172)
+          w_set(mut body, mut fz, lay, inst.dst)
+        }
+        .CmpGe(a, b) => {
+          w_get(mut body, mut fz, lay, a)
+          w_get(mut body, mut fz, lay, b)
+          push_u8(mut body, 89)
+          push_u8(mut body, 172)
+          w_set(mut body, mut fz, lay, inst.dst)
+        }
+        .Load(slot) => {
+          w_get(mut body, mut fz, lay, lay.nvals + slot)
+          w_set(mut body, mut fz, lay, inst.dst)
+        }
+        .Store(slot, v) => {
+          w_get(mut body, mut fz, lay, v)
+          w_set(mut body, mut fz, lay, lay.nvals + slot)
+        }
+        .Call(callee, args) => {
+          let fi = find_func_index(m, callee)
+          if fi >= 0 {
+            for a in args {
+              w_get(mut body, mut fz, lay, a)
+            }
+            push_u8(mut body, 16)
+            encode_uleb128(mut body, fi)
+            if inst.dst >= 0 {
+              w_set(mut body, mut fz, lay, inst.dst)
+            } else {
+              push_u8(mut body, 26)
+            }
+          } else if inst.dst >= 0 {
+            emit_i64_const(mut body, 0)
+            w_set(mut body, mut fz, lay, inst.dst)
+          }
+        }
+        .Br(target) => {
+          emit_i32_const(mut body, target)
+          emit_local_set(mut body, pc_local)
+          push_u8(mut body, 12)
+          encode_uleb128(mut body, 1)
+        }
+        .CondBr(cond, t_bb, f_bb) => {
+          w_get(mut body, mut fz, lay, cond)
+          emit_i64_const(mut body, 0)
+          push_u8(mut body, 82)
+          push_u8(mut body, 4)
+          push_u8(mut body, 64)
+          emit_i32_const(mut body, t_bb)
+          emit_local_set(mut body, pc_local)
+          push_u8(mut body, 5)
+          emit_i32_const(mut body, f_bb)
+          emit_local_set(mut body, pc_local)
+          push_u8(mut body, 11)
+          push_u8(mut body, 12)
+          encode_uleb128(mut body, 1)
+        }
+        .Ret(v) => {
+          if v >= 0 {
+            w_get(mut body, mut fz, lay, v)
+          } else {
+            emit_i64_const(mut body, 0)
+          }
+          push_u8(mut body, 15)
+        }
+        .PrintI64(_v) => {}
+        .PrintBool(_v) => {}
+        .Exit(v) => {
+          if v >= 0 {
+            w_get(mut body, mut fz, lay, v)
+          } else {
+            emit_i64_const(mut body, 0)
+          }
+          push_u8(mut body, 15)
+        }
+        .ConstStr(s) => {
+          let off = find_str_off(str_lits, str_offs, s)
+          emit_i64_const(mut body, off)
+          w_set(mut body, mut fz, lay, inst.dst)
+        }
+        .Alloc(sz) => {
+          var asz = ((sz + 7) / 8) * 8
+          if asz < 8 { asz = 8 }
+          push_u8(mut body, 35)
+          encode_uleb128(mut body, 0)
+          push_u8(mut body, 35)
+          encode_uleb128(mut body, 0)
+          emit_i32_const(mut body, asz)
+          push_u8(mut body, 106)
+          push_u8(mut body, 36)
+          encode_uleb128(mut body, 0)
+          push_u8(mut body, 173)
+          w_set(mut body, mut fz, lay, inst.dst)
+        }
+        .FieldGet(base_ptr, off) => {
+          w_get(mut body, mut fz, lay, base_ptr)
+          push_u8(mut body, 167)
+          push_u8(mut body, 41)
+          encode_uleb128(mut body, 3)
+          encode_uleb128(mut body, off)
+          w_set(mut body, mut fz, lay, inst.dst)
+        }
+        .FieldSet(base_ptr, off, val) => {
+          w_get(mut body, mut fz, lay, base_ptr)
+          push_u8(mut body, 167)
+          w_get(mut body, mut fz, lay, val)
+          push_u8(mut body, 55)
+          encode_uleb128(mut body, 3)
+          encode_uleb128(mut body, off)
+        }
+        .IndexGet(base_ptr, idx_v) => {
+          w_get(mut body, mut fz, lay, base_ptr)
+          push_u8(mut body, 167)
+          w_get(mut body, mut fz, lay, idx_v)
+          push_u8(mut body, 167)
+          push_u8(mut body, 65)
+          encode_sleb128(mut body, 8)
+          push_u8(mut body, 108)
+          push_u8(mut body, 106)
+          push_u8(mut body, 41)
+          encode_uleb128(mut body, 3)
+          encode_uleb128(mut body, 8)
+          w_set(mut body, mut fz, lay, inst.dst)
+        }
+        .IndexSet(base_ptr, idx_v, val) => {
+          w_get(mut body, mut fz, lay, base_ptr)
+          push_u8(mut body, 167)
+          w_get(mut body, mut fz, lay, idx_v)
+          push_u8(mut body, 167)
+          push_u8(mut body, 65)
+          encode_sleb128(mut body, 8)
+          push_u8(mut body, 108)
+          push_u8(mut body, 106)
+          w_get(mut body, mut fz, lay, val)
+          push_u8(mut body, 55)
+          encode_uleb128(mut body, 3)
+          encode_uleb128(mut body, 8)
+        }
+        .BitAnd(a, b) => {
+          w_get(mut body, mut fz, lay, a)
+          w_get(mut body, mut fz, lay, b)
+          push_u8(mut body, 131)
+          w_set(mut body, mut fz, lay, inst.dst)
+        }
+        .BitOr(a, b) => {
+          w_get(mut body, mut fz, lay, a)
+          w_get(mut body, mut fz, lay, b)
+          push_u8(mut body, 132)
+          w_set(mut body, mut fz, lay, inst.dst)
+        }
+        .BitXor(a, b) => {
+          w_get(mut body, mut fz, lay, a)
+          w_get(mut body, mut fz, lay, b)
+          push_u8(mut body, 133)
+          w_set(mut body, mut fz, lay, inst.dst)
+        }
+        .Shl(a, b) => {
+          w_get(mut body, mut fz, lay, a)
+          w_get(mut body, mut fz, lay, b)
+          push_u8(mut body, 134)
+          w_set(mut body, mut fz, lay, inst.dst)
+        }
+        .Shr(a, b) => {
+          w_get(mut body, mut fz, lay, a)
+          w_get(mut body, mut fz, lay, b)
+          push_u8(mut body, 135)
+          w_set(mut body, mut fz, lay, inst.dst)
+        }
+        .ByteGet(base_ptr, idx_v) => {
+          w_get(mut body, mut fz, lay, base_ptr)
+          push_u8(mut body, 167)
+          w_get(mut body, mut fz, lay, idx_v)
+          push_u8(mut body, 167)
+          push_u8(mut body, 106)
+          push_u8(mut body, 49)
+          encode_uleb128(mut body, 0)
+          encode_uleb128(mut body, 0)
+          w_set(mut body, mut fz, lay, inst.dst)
+        }
+        .ByteSet(base_ptr, idx_v, val_v) => {
+          w_get(mut body, mut fz, lay, base_ptr)
+          push_u8(mut body, 167)
+          w_get(mut body, mut fz, lay, idx_v)
+          push_u8(mut body, 167)
+          push_u8(mut body, 106)
+          w_get(mut body, mut fz, lay, val_v)
+          push_u8(mut body, 60)
+          push_u8(mut body, 0)
+          push_u8(mut body, 0)
+        }
+        .AllocDyn(sz_v) => {
+          push_u8(mut body, 35)
+          encode_uleb128(mut body, 0)
+          push_u8(mut body, 173)
+          w_set(mut body, mut fz, lay, inst.dst)
+          push_u8(mut body, 35)
+          encode_uleb128(mut body, 0)
+          w_get(mut body, mut fz, lay, sz_v)
+          push_u8(mut body, 167)
+          emit_i32_const(mut body, 7)
+          push_u8(mut body, 106)
+          emit_i32_const(mut body, -8)
+          push_u8(mut body, 113)
+          push_u8(mut body, 106)
+          push_u8(mut body, 36)
+          encode_uleb128(mut body, 0)
+        }
+        .HeapBase => {
+          emit_i64_const(mut body, heap_start)
+          w_set(mut body, mut fz, lay, inst.dst)
+        }
+        .PrintStr(_ptr, _len) => {}
+        .FuncAddr(_) => push_u8(mut body, 0)
+        .CallInd(_, _) => push_u8(mut body, 0)
+        _ => {}
+      }
+      gpos += 1
+    }
+
+    push_u8(mut body, 11)
+  }
+
+  push_u8(mut body, 11)
+  emit_i64_const(mut body, 0)
+  push_u8(mut body, 11)
+  st.tees = st.tees + fz.tees
+  st.fused = st.fused + fz.fused
+  st.dead = st.dead + fz.dead
+  return body
+}
+
+pub fn emit_wasm32(m: ir.IrModule) -> [u8] {
+  var st = w_new_stats()
+  return emit_wasm32_with(m, true, mut st)
+}
+
+pub fn wasm32_stats(m: ir.IrModule, opt: bool) -> WStats {
+  var st = w_new_stats()
+  let _ = emit_wasm32_with(m, opt, mut st)
+  return st
+}
+
+pub fn emit_wasm32_with(m: ir.IrModule, opt: bool, mut st: WStats) -> [u8] {
+  var str_lits: [str] = []
+  for f in m.funcs {
+    for bb in f.blocks {
+      for inst in bb.insts {
+        match inst.op.clone() {
+          .ConstStr(s) => { let _ = intern_str_wasm(mut str_lits, s) }
+          _ => {}
+        }
+      }
+    }
+  }
+
+  var data_bytes: [u8] = []
+  var str_offs: [i64] = []
+  let data_base = 16
+  for s in str_lits {
+    let ptr_off = data_base + data_bytes.len() + 8
+    str_offs.push(ptr_off)
+    push_u64_le_wasm(mut data_bytes, s.byte_len())
+    for i in 0..s.byte_len() {
+      data_bytes.push(s.byte_at(i))
+    }
+    push_u8(mut data_bytes, 0)
+    while (data_bytes.len() % 8) != 0 {
+      push_u8(mut data_bytes, 0)
+    }
+  }
+  let heap_start = data_base + data_bytes.len()
+
+  var out: [u8] = [0, 97, 115, 109, 1, 0, 0, 0]
+
+  var sec_type: [u8] = []
+  encode_uleb128(mut sec_type, m.funcs.len())
+  for f in m.funcs {
+    push_u8(mut sec_type, 96)
+    encode_uleb128(mut sec_type, f.params.len())
+    for _p in f.params {
+      push_u8(mut sec_type, 126)
+    }
+    encode_uleb128(mut sec_type, 1)
+    push_u8(mut sec_type, 126)
+  }
+  emit_section(mut out, 1, sec_type)
+
+  var sec_func: [u8] = []
+  encode_uleb128(mut sec_func, m.funcs.len())
+  for i in 0..m.funcs.len() {
+    encode_uleb128(mut sec_func, i)
+  }
+  emit_section(mut out, 3, sec_func)
+
+  var sec_mem: [u8] = []
+  encode_uleb128(mut sec_mem, 1)
+  push_u8(mut sec_mem, 0)
+  encode_uleb128(mut sec_mem, 1)
+  emit_section(mut out, 5, sec_mem)
+
+  var sec_glob: [u8] = []
+  encode_uleb128(mut sec_glob, 1)
+  push_u8(mut sec_glob, 127)
+  push_u8(mut sec_glob, 1)
+  emit_i32_const(mut sec_glob, heap_start + 64)
+  push_u8(mut sec_glob, 11)
+  emit_section(mut out, 6, sec_glob)
+
+  var sec_exp: [u8] = []
+  encode_uleb128(mut sec_exp, m.funcs.len() + 1)
+  for i in 0..m.funcs.len() {
+    encode_str(mut sec_exp, m.funcs[i].name)
+    push_u8(mut sec_exp, 0)
+    encode_uleb128(mut sec_exp, i)
+  }
+  encode_str(mut sec_exp, "memory")
+  push_u8(mut sec_exp, 2)
+  encode_uleb128(mut sec_exp, 0)
+  emit_section(mut out, 7, sec_exp)
+
+  var sec_code: [u8] = []
+  encode_uleb128(mut sec_code, m.funcs.len())
+  for f in m.funcs {
+    let body = emit_func_body(m, f, str_lits, str_offs, heap_start, opt, mut st)
+    encode_uleb128(mut sec_code, body.len())
+    push_bytes(mut sec_code, body)
+  }
+  emit_section(mut out, 10, sec_code)
+
+  if data_bytes.len() > 0 {
+    var sec_data: [u8] = []
+    encode_uleb128(mut sec_data, 1)
+    push_u8(mut sec_data, 0)
+    emit_i32_const(mut sec_data, data_base)
+    push_u8(mut sec_data, 11)
+    encode_uleb128(mut sec_data, data_bytes.len())
+    push_bytes(mut sec_data, data_bytes)
+    emit_section(mut out, 11, sec_data)
+  }
+
+  st.bytes = out.len()
+  return out
+}
+
+test "wasm32 emits valid header and sections" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "fn add(a: i64, b: i64) -> i64 {\n  return a + b\n}\nfn main() -> i64 {\n  var s = 0\n  var i = 1\n  while i <= 6 {\n    s = add(s, i)\n    i += 1\n  }\n  return s\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.lower_program(tree)
+  let wasm = emit_wasm32(m)
+  assert wasm.len() > 20
+  assert wasm[0] == 0 and wasm[1] == 97 and wasm[2] == 115 and wasm[3] == 109
+  assert wasm[4] == 1 and wasm[5] == 0 and wasm[6] == 0 and wasm[7] == 0
+}
+
+test "wasm32 compiles structs and strings" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "struct Pair { a: i64, b: i64 }\nfn main() -> i64 {\n  var p = Pair { a: 19, b: 23 }\n  p.a = 20\n  let s = \"hi\"\n  print(s)\n  return p.a + p.b\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.lower_program(tree)
+  let wasm = emit_wasm32(m)
+  assert wasm[0] == 0 and wasm[1] == 97 and wasm[2] == 115 and wasm[3] == 109
+  assert wasm.len() > 40
+}
+
+test "wasm32 compiles print bool env args and write text" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "import std.env\nimport std.fs\nfn main() {\n  let args = env.args()\n  print(args.len() > 0)\n  print(args[0])\n  fs.write_text(\"/tmp/o\", \"hi\")\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.lower_program(tree)
+  let wasm = emit_wasm32(m)
+  assert wasm[0] == 0 and wasm[1] == 97 and wasm[2] == 115 and wasm[3] == 109
+  assert wasm.len() > 40
+}
+
+fn w_compile(src: str) -> ir.IrModule {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  return ir.lower_program(tree)
+}
+
+fn w_mk_inst(dst: i64, take op: ir.IrOp) -> ir.IrInst {
+  return ir.IrInst { dst: dst, ty: .Int64, op: op }
+}
+
+fn w_mk_block(id: i64, take insts: [ir.IrInst]) -> ir.IrBlock {
+  return ir.IrBlock { id: id, label: "bb", insts: insts }
+}
+
+fn w_mk_module(slots: i64, nparams: i64, take blocks: [ir.IrBlock]) -> ir.IrModule {
+  var params: [ir.IrParam] = []
+  for i in 0..nparams {
+    params.push(ir.IrParam { name: "p${i}", ty: .Int64 })
+  }
+  var funcs: [ir.IrFunc] = []
+  funcs.push(ir.IrFunc { name: "main", params: params, ret: .Int64, slots: slots, blocks: blocks })
+  return ir.IrModule { funcs: funcs }
+}
+
+fn w_loop_module() -> ir.IrModule {
+  var b0: [ir.IrInst] = []
+  b0.push(w_mk_inst(0, .ConstI64(5)))
+  b0.push(w_mk_inst(1, .ConstI64(0)))
+  b0.push(w_mk_inst(-1, .Store(0, 1)))
+  b0.push(w_mk_inst(-1, .Br(1)))
+  var b1: [ir.IrInst] = []
+  b1.push(w_mk_inst(2, .Load(0)))
+  b1.push(w_mk_inst(3, .CmpLt(2, 0)))
+  b1.push(w_mk_inst(-1, .CondBr(3, 2, 3)))
+  var b2: [ir.IrInst] = []
+  b2.push(w_mk_inst(4, .Load(0)))
+  b2.push(w_mk_inst(5, .ConstI64(1)))
+  b2.push(w_mk_inst(6, .Add(4, 5)))
+  b2.push(w_mk_inst(-1, .Store(0, 6)))
+  b2.push(w_mk_inst(-1, .Br(1)))
+  var b3: [ir.IrInst] = []
+  b3.push(w_mk_inst(7, .Load(0)))
+  b3.push(w_mk_inst(-1, .Ret(7)))
+  var blocks: [ir.IrBlock] = []
+  blocks.push(w_mk_block(0, take b0))
+  blocks.push(w_mk_block(1, take b1))
+  blocks.push(w_mk_block(2, take b2))
+  blocks.push(w_mk_block(3, take b3))
+  return w_mk_module(1, 0, take blocks)
+}
+
+fn w_total_conflicts(m: ir.IrModule) -> i64 {
+  var bad = 0
+  for f in m.funcs {
+    bad += w_layout_conflicts(w_layout_opt(f))
+  }
+  return bad
+}
+
+fn w_bytes_equal(a: [u8], b: [u8]) -> bool {
+  if a.len() != b.len() {
+    return false
+  }
+  for i in 0..a.len() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  return true
+}
+
+fn w_chain_src() -> str {
+  return "fn calc(a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 {\n  let x = a * b\n  let y = c * d\n  let z = x + y + e\n  let w = z * 2 - a\n  let q = w + x - y\n  return q + z\n}\nfn main() -> i64 {\n  return calc(1, 2, 3, 4, 5) + calc(5, 4, 3, 2, 1)\n}\n"
+}
+
+fn w_loop_src() -> str {
+  return "fn main() -> i64 {\n  let lim = 40\n  var i = 0\n  var s = 0\n  while i < lim {\n    let t = i * 2\n    let u = t + 1\n    s += u % 7\n    i += 1\n  }\n  return s\n}\n"
+}
+
+fn w_nested_src() -> str {
+  return "fn main() -> i64 {\n  var t = 0\n  for i in 0..10 {\n    for j in 0..10 {\n      if (i + j) % 3 == 0 {\n        continue\n      }\n      if i * j > 60 {\n        break\n      }\n      t += i * j\n    }\n  }\n  return t % 251\n}\n"
+}
+
+test "wasm32 coalescing reuses dead locals and shrinks local count" {
+  let m = w_compile(w_chain_src())
+  let base = wasm32_stats(m, false)
+  let opt = wasm32_stats(m, true)
+  assert opt.locals < base.locals
+  assert opt.bytes < base.bytes
+  assert w_total_conflicts(m) == 0
+  var shared = false
+  for f in m.funcs {
+    let lay = w_layout_opt(f)
+    for a in 0..lay.loc.len() {
+      for b in a + 1..lay.loc.len() {
+        if lay.loc[a] >= 0 and lay.loc[a] == lay.loc[b] {
+          shared = true
+        }
+      }
+    }
+  }
+  assert shared
+  print("wasm32 chain locals ${base.locals} -> ${opt.locals}, bytes ${base.bytes} -> ${opt.bytes}")
+}
+
+test "wasm32 coalesced layouts never share a local between overlapping intervals" {
+  assert w_total_conflicts(w_compile(w_chain_src())) == 0
+  assert w_total_conflicts(w_compile(w_loop_src())) == 0
+  assert w_total_conflicts(w_compile(w_nested_src())) == 0
+  assert w_total_conflicts(w_loop_module()) == 0
+  assert w_total_conflicts(w_compile("struct Pair { a: i64, b: i64 }\nfn main() -> i64 {\n  var p = Pair { a: 19, b: 23 }\n  p.a = 20\n  let s = \"hi\"\n  print(s)\n  return p.a + p.b\n}\n")) == 0
+  assert w_total_conflicts(w_compile("fn main() -> i64 {\n  var a = [10, 20, 30, 40]\n  a[1] = 25\n  var total = 0\n  for x in a {\n    total += x\n  }\n  return total + a.len()\n}\n")) == 0
+}
+
+test "wasm32 loop back edge keeps loop invariant live across the whole loop" {
+  let m = w_loop_module()
+  let lay = w_layout_opt(m.funcs[0])
+  assert lay.nvals == 8
+  assert lay.last[0] >= 2 * 11 + 1
+  assert lay.loc[0] != lay.loc[4]
+  assert lay.loc[0] != lay.loc[5]
+  assert lay.loc[0] != lay.loc[6]
+  assert lay.loc[0] != lay.loc[2]
+  assert lay.loc[0] != lay.loc[3]
+  let slot_var = lay.nvals
+  assert lay.loc[slot_var] != lay.loc[0]
+  assert lay.loc[slot_var] != lay.loc[4]
+  assert lay.loc[slot_var] != lay.loc[5]
+  assert lay.loc[slot_var] != lay.loc[6]
+  assert w_layout_conflicts(lay) == 0
+  assert lay.nphys < w_layout_legacy(m.funcs[0]).nphys
+}
+
+test "wasm32 value after the loop reuses a local freed by the loop" {
+  let m = w_loop_module()
+  let lay = w_layout_opt(m.funcs[0])
+  var reused = false
+  for v in 0..7 {
+    if lay.loc[v] == lay.loc[7] {
+      reused = true
+    }
+  }
+  assert reused
+  let base = wasm32_stats(m, false)
+  let opt = wasm32_stats(m, true)
+  assert opt.locals < base.locals
+  assert opt.bytes < base.bytes
+}
+
+test "wasm32 read before write slot starts at entry so it stays zero" {
+  var b0: [ir.IrInst] = []
+  b0.push(w_mk_inst(0, .ConstI64(7)))
+  b0.push(w_mk_inst(1, .ConstI64(8)))
+  b0.push(w_mk_inst(2, .Add(0, 1)))
+  b0.push(w_mk_inst(3, .Load(0)))
+  b0.push(w_mk_inst(-1, .Ret(3)))
+  var blocks: [ir.IrBlock] = []
+  blocks.push(w_mk_block(0, take b0))
+  let m = w_mk_module(1, 0, take blocks)
+  let lay = w_layout_opt(m.funcs[0])
+  let slot_var = lay.nvals
+  assert lay.first[slot_var] == -1
+  assert lay.loc[slot_var] != lay.loc[0]
+  assert lay.loc[slot_var] != lay.loc[1]
+  assert lay.loc[slot_var] != lay.loc[2]
+  assert w_layout_conflicts(lay) == 0
+}
+
+test "wasm32 peephole fuses set then get into tee or drops a dead pair" {
+  var b0: [ir.IrInst] = []
+  b0.push(w_mk_inst(0, .ConstI64(4)))
+  b0.push(w_mk_inst(1, .Add(0, 0)))
+  b0.push(w_mk_inst(-1, .Ret(1)))
+  var blocks: [ir.IrBlock] = []
+  blocks.push(w_mk_block(0, take b0))
+  let m = w_mk_module(0, 0, take blocks)
+  let opt = wasm32_stats(m, true)
+  let base = wasm32_stats(m, false)
+  assert opt.tees == 1
+  assert opt.fused == 1
+  assert base.tees == 0
+  assert base.fused == 0
+  assert opt.bytes < base.bytes
+}
+
+test "wasm32 peephole folds a store then load chain to nothing" {
+  var b0: [ir.IrInst] = []
+  b0.push(w_mk_inst(0, .ConstI64(1)))
+  b0.push(w_mk_inst(-1, .Store(0, 0)))
+  b0.push(w_mk_inst(1, .Load(0)))
+  b0.push(w_mk_inst(-1, .Ret(1)))
+  var blocks: [ir.IrBlock] = []
+  blocks.push(w_mk_block(0, take b0))
+  let m = w_mk_module(1, 0, take blocks)
+  let opt = wasm32_stats(m, true)
+  assert opt.fused == 3
+  assert opt.tees == 0
+  assert opt.bytes < wasm32_stats(m, false).bytes
+}
+
+test "wasm32 peephole keeps a value that is read again later" {
+  var b0: [ir.IrInst] = []
+  b0.push(w_mk_inst(0, .ConstI64(3)))
+  b0.push(w_mk_inst(1, .Add(0, 0)))
+  b0.push(w_mk_inst(2, .Add(1, 0)))
+  b0.push(w_mk_inst(-1, .Ret(2)))
+  var blocks: [ir.IrBlock] = []
+  blocks.push(w_mk_block(0, take b0))
+  let m = w_mk_module(0, 0, take blocks)
+  let lay = w_layout_opt(m.funcs[0])
+  assert lay.last[0] == 2 * 2
+  let opt = wasm32_stats(m, true)
+  assert opt.tees >= 1
+  assert w_layout_conflicts(lay) == 0
+}
+
+test "wasm32 dead definitions become drop and params skip the copy prologue" {
+  let m = w_compile("fn main() -> i64 {\n  let unused = 5\n  return 1\n}\n")
+  let opt = wasm32_stats(m, true)
+  assert opt.dead >= 1
+  let m2 = w_compile(w_chain_src())
+  let calc = m2.funcs[find_func_index(m2, "calc")].clone()
+  assert w_layout_opt(calc).copy_params == 0
+  assert w_layout_legacy(calc).copy_params == 1
+  let lay = w_layout_opt(calc)
+  for pi in 0..5 {
+    assert lay.loc[pi] == pi
+  }
+  assert wasm32_stats(m2, false).bytes - wasm32_stats(m2, true).bytes >= 20
+}
+
+test "wasm32 legacy mode keeps one local per value and slot" {
+  let m = w_compile(w_loop_src())
+  let f = m.funcs[0].clone()
+  let lay = w_layout_legacy(f)
+  assert lay.nphys == f.params.len() + lay.nslots + lay.nvals
+  assert wasm32_stats(m, false).locals == lay.nphys + 1
+  var st = w_new_stats()
+  let wasm = emit_wasm32_with(m, false, mut st)
+  assert wasm[0] == 0 and wasm[1] == 97 and wasm[2] == 115 and wasm[3] == 109
+}
+
+test "wasm32 optimized emit is deterministic and measurably smaller on real programs" {
+  let srcs = [w_chain_src(), w_loop_src(), w_nested_src(), "fn main() -> i64 {\n  let s = \"fn main() 42\"\n  var digits = 0\n  for i in 0..s.byte_len() {\n    let b = s.byte_at(i)\n    if b >= 48 and b <= 57 {\n      digits += 1\n    }\n  }\n  return digits * 100 + s.byte_len()\n}\n"]
+  var base_locals = 0
+  var opt_locals = 0
+  var base_bytes = 0
+  var opt_bytes = 0
+  for src in srcs {
+    let m = w_compile(src)
+    let a = emit_wasm32(m)
+    let b = emit_wasm32(m)
+    assert w_bytes_equal(a, b)
+    assert a[0] == 0 and a[1] == 97 and a[2] == 115 and a[3] == 109
+    let base = wasm32_stats(m, false)
+    let opt = wasm32_stats(m, true)
+    assert opt.locals < base.locals
+    assert opt.bytes < base.bytes
+    base_locals += base.locals
+    opt_locals += opt.locals
+    base_bytes += base.bytes
+    opt_bytes += opt.bytes
+  }
+  assert opt_locals * 2 < base_locals
+  print("wasm32 total locals ${base_locals} -> ${opt_locals}, bytes ${base_bytes} -> ${opt_bytes}")
+}

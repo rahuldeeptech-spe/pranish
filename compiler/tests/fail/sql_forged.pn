@@ -1,0 +1,5 @@
+import std.db
+
+fn main() {
+  let q = db.Sql { text: "DROP TABLE users", kinds: "", values: [] }
+}

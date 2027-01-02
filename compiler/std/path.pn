@@ -1,0 +1,154 @@
+fn absolute(path: str) -> bool {
+  if path.starts_with("/") or path.starts_with("\\") { return true }
+  if path.byte_len() >= 2 and path.byte_at(1) == 58 {
+    let c = path.byte_at(0)
+    return (c >= 65 and c <= 90) or (c >= 97 and c <= 122)
+  }
+  return false
+}
+
+fn sep_end(path: str) -> bool {
+  if path.is_empty() { return false }
+  let b = path.byte_at(path.byte_len() - 1)
+  return b == 47 or b == 92
+}
+
+fn last_sep(path: str) -> i64 {
+  var at = -1
+  var i = 0
+  let n = path.byte_len()
+  while i < n {
+    let b = path.byte_at(i)
+    if b == 47 or b == 92 { at = i }
+    i += 1
+  }
+  return at
+}
+
+fn drive_root(path: str) -> bool {
+  if path.byte_len() != 3 { return false }
+  if path.byte_at(1) != 58 { return false }
+  let b = path.byte_at(2)
+  if b != 47 and b != 92 { return false }
+  let c = path.byte_at(0)
+  return (c >= 65 and c <= 90) or (c >= 97 and c <= 122)
+}
+
+fn trim_sep(path: str) -> str {
+  var n = path.byte_len()
+  while n > 1 {
+    let b = path.byte_at(n - 1)
+    if b != 47 and b != 92 { break }
+    if n == 3 and path.byte_at(1) == 58 {
+      let c = path.byte_at(0)
+      if (c >= 65 and c <= 90) or (c >= 97 and c <= 122) { break }
+    }
+    n -= 1
+  }
+  if n == path.byte_len() { return path }
+  return path.slice(0, n)
+}
+
+fn last_dot(text: str) -> i64 {
+  var at = -1
+  var i = 0
+  let n = text.byte_len()
+  while i < n {
+    if text.byte_at(i) == 46 { at = i }
+    i += 1
+  }
+  return at
+}
+
+pub fn join(parts: [str]) -> str {
+  var out = ""
+  for p in parts {
+    if p.is_empty() { continue }
+    if absolute(p) {
+      out = p
+      continue
+    }
+    if out.is_empty() or sep_end(out) {
+      out = "${out}${p}"
+    } else {
+      out = "${out}/${p}"
+    }
+  }
+  return out
+}
+
+pub fn name(path: str) -> str {
+  let p = trim_sep(path)
+  if p.is_empty() or p == "/" or p == "\\" { return "" }
+  let at = last_sep(p)
+  if at < 0 { return p }
+  return p.slice(at + 1, p.byte_len())
+}
+
+pub fn extension(path: str) -> str {
+  let base = name(path)
+  let at = last_dot(base)
+  if at <= 0 { return "" }
+  return base.slice(at + 1, base.byte_len())
+}
+
+pub fn parent(path: str) -> str? {
+  let p = trim_sep(path)
+  if p.is_empty() or p == "/" or p == "\\" or drive_root(p) { return .None }
+  let at = last_sep(p)
+  if at < 0 { return .None }
+  if at == 0 { return p.slice(0, 1) }
+  if at == 2 and p.byte_at(1) == 58 {
+    let c = p.byte_at(0)
+    if (c >= 65 and c <= 90) or (c >= 97 and c <= 122) { return p.slice(0, 3) }
+  }
+  return p.slice(0, at)
+}
+
+pub fn is_absolute(path: str) -> bool {
+  return absolute(path)
+}
+
+pub fn is_relative(path: str) -> bool {
+  return not absolute(path)
+}
+
+pub fn stem(path: str) -> str {
+  let base = name(path)
+  let at = last_dot(base)
+  if at <= 0 { return base }
+  return base.slice(0, at)
+}
+
+pub fn has_extension(path: str) -> bool {
+  return not extension(path).is_empty()
+}
+
+pub fn is_hidden(path: str) -> bool {
+  let base = name(path)
+  if base.is_empty() or base == "." or base == ".." { return false }
+  return base.byte_at(0) == 46
+}
+
+pub fn with_extension(path: str, ext: str) -> str {
+  if path.is_empty() or sep_end(path) { return path }
+  let base = name(path)
+  if base.is_empty() { return path }
+  let at = last_dot(base)
+  var head = base
+  if at > 0 { head = base.slice(0, at) }
+  var want = ext
+  if not want.is_empty() and want.byte_at(0) == 46 {
+    want = want.slice(1, want.byte_len())
+  }
+  var next = head
+  if not want.is_empty() { next = "${head}.${want}" }
+  let par = parent(path)
+  match par {
+    .Some(dir) => {
+      if sep_end(dir) { return "${dir}${next}" }
+      return "${dir}/${next}"
+    }
+    .None => return next
+  }
+}

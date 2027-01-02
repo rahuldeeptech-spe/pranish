@@ -1,0 +1,35 @@
+{
+  "name": "tree-sitter-pranish",
+  "version": "0.2.0",
+  "description": "Tree-sitter grammar for the Pranish (.pn) programming language (English, Hindi, Sanskrit)",
+  "keywords": [
+    "incremental",
+    "parsing",
+    "tree-sitter",
+    "pranish"
+  ],
+  "license": "MIT",
+  "main": "bindings/node",
+  "files": [
+    "grammar.js",
+    "queries",
+    "tree-sitter.json"
+  ],
+  "tree-sitter": [
+    {
+      "scope": "source.pranish",
+      "file-types": [
+        "pn"
+      ],
+      "highlights": [
+        "queries/highlights.scm"
+      ],
+      "locals": [
+        "queries/locals.scm"
+      ],
+      "folds": [
+        "queries/folds.scm"
+      ]
+    }
+  ]
+}

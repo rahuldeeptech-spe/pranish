@@ -1,0 +1,100 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+          - name: macos-arm64
+            os: macos-14
+          - name: macos-x86_64
+            os: macos-15-intel
+          - name: windows-x86_64
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        id: msys
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc
+
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-Content $env:GITHUB_PATH "${{ steps.msys.outputs.msys2-location }}\ucrt64\bin"
+
+      - if: runner.os != 'Windows'
+        run: |
+          cd compiler
+          cargo build --release
+          cargo test --release
+
+      - if: runner.os != 'Windows'
+        run: sh tools/package.sh dist
+
+      - if: matrix.name == 'linux-x86_64'
+        run: |
+          python3 tools/vsix.py
+          cp editors/vscode/*.vsix dist/
+
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PRANISH_TEST_SANITIZE: ""
+        run: |
+          Push-Location compiler
+          cargo build --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          $ver = (Select-String -Path compiler\Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          $pkg = "pranish-$ver-windows-x86_64"
+          $stage = Join-Path $env:RUNNER_TEMP $pkg
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage 'docs'), (Join-Path $stage 'examples'), 'dist' | Out-Null
+          Copy-Item compiler\target\release\pranish.exe (Join-Path $stage 'pranish.exe')
+          Copy-Item README.md, LICENSE-MIT, LICENSE-APACHE $stage
+          Copy-Item docs\LANGUAGE.md, docs\INSTALL.md (Join-Path $stage 'docs')
+          Copy-Item -Recurse examples\* (Join-Path $stage 'examples')
+          Compress-Archive -Force -Path $stage -DestinationPath "dist\$pkg.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.name }}
+          path: dist/*
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" dist/* --clobber

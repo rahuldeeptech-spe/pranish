@@ -1,0 +1,640 @@
+import std.sys
+
+const MAX_DEPTH: i64 = 200
+
+pub enum Toml {
+  Text(str)
+  Int(i64)
+  Float(f64)
+  Bool(bool)
+  List([Toml])
+  Table(Map<str, Toml>)
+}
+
+pub enum TomlError {
+  Invalid(str, i64)
+}
+
+struct Node {
+  explicit: bool
+  keys: [str]
+  values: Map<str, Toml>
+  children: Map<str, i64>
+}
+
+struct Reader {
+  text: str
+  at: i64
+  nodes: [Node]
+  cur: i64
+}
+
+fn is_ws(b: u8) -> bool {
+  return b == 32 or b == 9
+}
+
+fn is_bare(b: u8) -> bool {
+  if b >= 65 and b <= 90 { return true }
+  if b >= 97 and b <= 122 { return true }
+  if b >= 48 and b <= 57 { return true }
+  return b == 95 or b == 45
+}
+
+fn is_digit(b: u8) -> bool {
+  return b >= 48 and b <= 57
+}
+
+fn is_end(b: u8) -> bool {
+  return b == 0 or b == 32 or b == 9 or b == 10 or b == 13 or b == 35 or b == 44 or b == 93
+}
+
+fn build_table(nodes: [Node], idx: i64) -> Toml {
+  var out: Map<str, Toml> = Map.new()
+  for k in nodes[idx].keys {
+    if nodes[idx].values.has(k) {
+      out.set(k, nodes[idx].values[k].clone())
+    } else {
+      let child = nodes[idx].children[k]
+      out.set(k, build_table(nodes, child))
+    }
+  }
+  return .Table(out)
+}
+
+pub fn parse(text: str) -> Toml fails TomlError {
+  var body = text
+  if body.byte_len() >= 3 and body.byte_at(0) == 239 and body.byte_at(1) == 187 and body.byte_at(2) == 191 {
+    body = body.slice(3, body.byte_len())
+  }
+  var nodes: [Node] = []
+  nodes.push(Node { explicit: true, keys: [], values: Map.new(), children: Map.new() })
+  var r = Reader { text: body, at: 0, nodes: nodes, cur: 0 }
+  r.document()?
+  return build_table(r.nodes, 0)
+}
+
+impl Reader {
+  fn peek(self) -> u8 {
+    if self.at >= self.text.byte_len() { return 0 }
+    return self.text.byte_at(self.at)
+  }
+
+  fn peek_at(self, offset: i64) -> u8 {
+    let idx = self.at + offset
+    if idx < 0 or idx >= self.text.byte_len() { return 0 }
+    return self.text.byte_at(idx)
+  }
+
+  fn skip_ws(mut self) {
+    while is_ws(self.peek()) {
+      self.at += 1
+    }
+  }
+
+  fn skip_comment(mut self) fails TomlError {
+    self.at += 1
+    while self.at < self.text.byte_len() {
+      let b = self.peek()
+      if b == 10 or b == 13 { return }
+      if (b < 32 and b != 9) or b == 127 {
+        fail .Invalid("control character in comment", self.at)
+      }
+      self.at += 1
+    }
+  }
+
+  fn finish_line(mut self) fails TomlError {
+    self.skip_ws()
+    if self.peek() == 35 { self.skip_comment()? }
+    if self.at >= self.text.byte_len() { return }
+    let b = self.peek()
+    if b == 10 {
+      self.at += 1
+      return
+    }
+    if b == 13 {
+      if self.peek_at(1) == 10 {
+        self.at += 2
+        return
+      }
+      fail .Invalid("bare carriage return is not allowed", self.at)
+    }
+    fail .Invalid("unexpected text after expression", self.at)
+  }
+
+  fn hex(mut self, count: i64) -> i64 fails TomlError {
+    let start = self.at
+    var n = 0
+    for _i in 0..count {
+      let c = self.peek() as i64
+      let d = match c {
+        _ if c >= 48 and c <= 57 => c - 48
+        _ if c >= 65 and c <= 70 => c - 55
+        _ if c >= 97 and c <= 102 => c - 87
+        _ => { fail .Invalid("expected hex digits in unicode escape", self.at) }
+      }
+      n = n * 16 + d
+      self.at += 1
+    }
+    if n > 0x10FFFF or (n >= 0xD800 and n <= 0xDFFF) {
+      fail .Invalid("invalid unicode scalar value", start)
+    }
+    return n
+  }
+
+  fn basic_string(mut self) -> str fails TomlError {
+    if self.peek_at(1) == 34 and self.peek_at(2) == 34 {
+      fail .Invalid("multiline strings are not supported", self.at)
+    }
+    let open_at = self.at
+    self.at += 1
+    var out = ""
+    var start = self.at
+    while true {
+      if self.at >= self.text.byte_len() {
+        fail .Invalid("unclosed string", open_at)
+      }
+      let c = self.text.byte_at(self.at)
+      if c == 10 or c == 13 {
+        fail .Invalid("unclosed string", open_at)
+      }
+      if (c < 32 and c != 9) or c == 127 {
+        fail .Invalid("control character in string", self.at)
+      }
+      if c != 34 and c != 92 {
+        self.at += 1
+        continue
+      }
+      let part = self.text.slice(start, self.at)
+      self.at += 1
+      if c == 34 {
+        return "${out}${part}"
+      }
+      if self.at >= self.text.byte_len() {
+        fail .Invalid("unfinished escape", self.at - 1)
+      }
+      let e = self.peek()
+      self.at += 1
+      let extra = match e {
+        34 => "\""
+        92 => "\\"
+        98 => sys.from_code(8)
+        102 => sys.from_code(12)
+        110 => "\n"
+        114 => "\r"
+        116 => "\t"
+        117 => sys.from_code(self.hex(4)?)
+        85 => sys.from_code(self.hex(8)?)
+        _ => { fail .Invalid("unknown escape", self.at - 2) }
+      }
+      out = "${out}${part}${extra}"
+      start = self.at
+    }
+  }
+
+  fn literal_string(mut self) -> str fails TomlError {
+    if self.peek_at(1) == 39 and self.peek_at(2) == 39 {
+      fail .Invalid("multiline strings are not supported", self.at)
+    }
+    let open_at = self.at
+    self.at += 1
+    let start = self.at
+    while self.at < self.text.byte_len() {
+      let c = self.text.byte_at(self.at)
+      if c == 10 or c == 13 {
+        fail .Invalid("unclosed string", open_at)
+      }
+      if (c < 32 and c != 9) or c == 127 {
+        fail .Invalid("control character in string", self.at)
+      }
+      if c == 39 {
+        let out = self.text.slice(start, self.at)
+        self.at += 1
+        return out
+      }
+      self.at += 1
+    }
+    fail .Invalid("unclosed string", open_at)
+  }
+
+  fn key(mut self) -> str fails TomlError {
+    let b = self.peek()
+    if b == 34 { return self.basic_string()? }
+    if b == 39 { return self.literal_string()? }
+    let start = self.at
+    while is_bare(self.peek()) {
+      self.at += 1
+    }
+    if self.at == start {
+      fail .Invalid("expected a key", start)
+    }
+    return self.text.slice(start, self.at)
+  }
+
+  fn matches_word(self, w: str) -> bool {
+    if self.at + w.byte_len() > self.text.byte_len() { return false }
+    for i in 0..w.byte_len() {
+      if self.text.byte_at(self.at + i) != w.byte_at(i) { return false }
+    }
+    return is_end(self.peek_at(w.byte_len()))
+  }
+
+  fn word(mut self, w: str, res: bool) -> Toml fails TomlError {
+    if not self.matches_word(w) {
+      fail .Invalid("invalid value", self.at)
+    }
+    self.at += w.byte_len()
+    return .Bool(res)
+  }
+
+  fn scan_digits(mut self) -> str fails TomlError {
+    let start = self.at
+    if not is_digit(self.peek()) {
+      fail .Invalid("expected a digit", start)
+    }
+    var out = ""
+    while true {
+      let d_start = self.at
+      while is_digit(self.peek()) {
+        self.at += 1
+      }
+      let seg = self.text.slice(d_start, self.at)
+      out = "${out}${seg}"
+      if self.peek() != 95 { break }
+      self.at += 1
+      if not is_digit(self.peek()) {
+        fail .Invalid("invalid underscore in number", self.at - 1)
+      }
+    }
+    return out
+  }
+
+  fn number(mut self) -> Toml fails TomlError {
+    let start = self.at
+    var sign = ""
+    var has_sign = false
+    if self.peek() == 43 or self.peek() == 45 {
+      if self.peek() == 45 { sign = "-" }
+      has_sign = true
+      self.at += 1
+    }
+    if self.matches_word("inf") or self.matches_word("nan") {
+      fail .Invalid("special float values are not supported", start)
+    }
+    if self.peek() == 48 {
+      let nxt = self.peek_at(1)
+      if nxt == 120 or nxt == 88 or nxt == 111 or nxt == 79 or nxt == 98 or nxt == 66 {
+        fail .Invalid("hex, octal, and binary integers are not supported", start)
+      }
+    }
+    if not is_digit(self.peek()) {
+      fail .Invalid("invalid number", start)
+    }
+    var int_digits = "0"
+    if self.peek() == 48 {
+      self.at += 1
+      let nxt = self.peek()
+      if is_digit(nxt) or nxt == 95 {
+        fail .Invalid("leading zeros are not allowed", start)
+      }
+    } else {
+      int_digits = self.scan_digits()?
+    }
+    if not has_sign and (self.peek() == 45 or self.peek() == 58) {
+      fail .Invalid("dates and times are not supported", start)
+    }
+    var clean = "${sign}${int_digits}"
+    var is_float = false
+    if self.peek() == 46 {
+      is_float = true
+      self.at += 1
+      if not is_digit(self.peek()) {
+        fail .Invalid("expected digits after decimal point", self.at)
+      }
+      let frac = self.scan_digits()?
+      clean = "${clean}.${frac}"
+    }
+    if self.peek() == 101 or self.peek() == 69 {
+      is_float = true
+      self.at += 1
+      var esign = ""
+      if self.peek() == 43 or self.peek() == 45 {
+        if self.peek() == 45 { esign = "-" }
+        self.at += 1
+      }
+      if not is_digit(self.peek()) {
+        fail .Invalid("expected digits in exponent", self.at)
+      }
+      let exp_digits = self.scan_digits()?
+      clean = "${clean}e${esign}${exp_digits}"
+    }
+    if not is_end(self.peek()) {
+      fail .Invalid("unexpected character in number", self.at)
+    }
+    if is_float {
+      let v = f64.parse(clean) catch _e {
+        fail .Invalid("decimal number out of range", start)
+      }
+      return .Float(v)
+    }
+    let v = i64.parse(clean) catch _e {
+      fail .Invalid("whole number out of range", start)
+    }
+    return .Int(v)
+  }
+
+  fn array(mut self) -> [Toml] fails TomlError {
+    self.at += 1
+    self.skip_ws()
+    if self.peek() == 10 or self.peek() == 13 {
+      fail .Invalid("multiline arrays are not supported", self.at)
+    }
+    if self.peek() == 35 {
+      fail .Invalid("comments inside arrays are not supported", self.at)
+    }
+    var items: [Toml] = []
+    if self.peek() == 93 {
+      self.at += 1
+      return items
+    }
+    while true {
+      let b = self.peek()
+      if b == 91 {
+        fail .Invalid("nested arrays are not supported", self.at)
+      }
+      if b == 123 {
+        fail .Invalid("inline tables are not supported", self.at)
+      }
+      if b == 10 or b == 13 {
+        fail .Invalid("multiline arrays are not supported", self.at)
+      }
+      if b == 35 {
+        fail .Invalid("comments inside arrays are not supported", self.at)
+      }
+      items.push(self.value()?)
+      self.skip_ws()
+      let sep = self.peek()
+      if sep == 93 {
+        self.at += 1
+        break
+      }
+      if sep == 44 {
+        self.at += 1
+        self.skip_ws()
+        let nxt = self.peek()
+        if nxt == 10 or nxt == 13 {
+          fail .Invalid("multiline arrays are not supported", self.at)
+        }
+        if nxt == 35 {
+          fail .Invalid("comments inside arrays are not supported", self.at)
+        }
+        if nxt == 93 {
+          self.at += 1
+          break
+        }
+        continue
+      }
+      if sep == 10 or sep == 13 {
+        fail .Invalid("multiline arrays are not supported", self.at)
+      }
+      if sep == 35 {
+        fail .Invalid("comments inside arrays are not supported", self.at)
+      }
+      if sep == 0 {
+        fail .Invalid("unclosed array", self.at)
+      }
+      fail .Invalid("expected `,` or `]` in array", self.at)
+    }
+    return items
+  }
+
+  fn value(mut self) -> Toml fails TomlError {
+    let b = self.peek()
+    if b == 34 { return .Text(self.basic_string()?) }
+    if b == 39 { return .Text(self.literal_string()?) }
+    if b == 91 { return .List(self.array()?) }
+    if b == 123 { fail .Invalid("inline tables are not supported", self.at) }
+    if b == 116 { return self.word("true", true)? }
+    if b == 102 { return self.word("false", false)? }
+    if b == 105 and self.matches_word("inf") { fail .Invalid("special float values are not supported", self.at) }
+    if b == 110 and self.matches_word("nan") { fail .Invalid("special float values are not supported", self.at) }
+    if b == 43 or b == 45 or is_digit(b) { return self.number()? }
+    fail .Invalid("expected a value", self.at)
+  }
+
+  fn table_header(mut self) fails TomlError {
+    let head_at = self.at
+    self.at += 1
+    self.skip_ws()
+    var path: [str] = []
+    while true {
+      path.push(self.key()?)
+      if path.len() > MAX_DEPTH {
+        fail .Invalid("table nested too deeply", head_at)
+      }
+      self.skip_ws()
+      let b = self.peek()
+      if b == 46 {
+        self.at += 1
+        self.skip_ws()
+        continue
+      }
+      if b == 93 {
+        self.at += 1
+        break
+      }
+      fail .Invalid("expected `.` or `]` in table header", self.at)
+    }
+    var idx = 0
+    for seg in path {
+      if self.nodes[idx].values.has(seg) {
+        fail .Invalid("`${seg}` is already defined as a value", head_at)
+      }
+      if self.nodes[idx].children.has(seg) {
+        idx = self.nodes[idx].children[seg]
+      } else {
+        let next_idx = self.nodes.len()
+        self.nodes.push(Node { explicit: false, keys: [], values: Map.new(), children: Map.new() })
+        self.nodes[idx].keys.push(seg)
+        self.nodes[idx].children.set(seg, next_idx)
+        idx = next_idx
+      }
+    }
+    if self.nodes[idx].explicit {
+      fail .Invalid("table is already defined", head_at)
+    }
+    self.nodes[idx].explicit = true
+    self.cur = idx
+  }
+
+  fn assignment(mut self) fails TomlError {
+    let key_at = self.at
+    let name = self.key()?
+    self.skip_ws()
+    let b = self.peek()
+    if b == 46 {
+      fail .Invalid("dotted keys are not supported", self.at)
+    }
+    if b != 61 {
+      fail .Invalid("expected `=` after key", self.at)
+    }
+    self.at += 1
+    self.skip_ws()
+    let val = self.value()?
+    let cur = self.cur
+    if self.nodes[cur].values.has(name) or self.nodes[cur].children.has(name) {
+      fail .Invalid("duplicate key `${name}`", key_at)
+    }
+    self.nodes[cur].keys.push(name)
+    self.nodes[cur].values.set(name, take val)
+  }
+
+  fn document(mut self) fails TomlError {
+    while self.at < self.text.byte_len() {
+      self.skip_ws()
+      if self.at >= self.text.byte_len() { break }
+      let b = self.peek()
+      if b == 10 {
+        self.at += 1
+        continue
+      }
+      if b == 13 {
+        if self.peek_at(1) == 10 {
+          self.at += 2
+          continue
+        }
+        fail .Invalid("bare carriage return is not allowed", self.at)
+      }
+      if b == 35 {
+        self.skip_comment()?
+        self.finish_line()?
+        continue
+      }
+      if b == 91 {
+        if self.peek_at(1) == 91 {
+          fail .Invalid("arrays of tables are not supported", self.at)
+        }
+        self.table_header()?
+        self.finish_line()?
+        continue
+      }
+      self.assignment()?
+      self.finish_line()?
+    }
+  }
+}
+
+impl Toml {
+  pub fn field(self, name: str) -> Toml? {
+    match self {
+      .Table(items) => {
+        if items.has(name) { return items[name].clone() }
+        return .None
+      }
+      _ => return .None
+    }
+  }
+
+  pub fn text(self) -> str? {
+    match self {
+      .Text(s) => return s
+      _ => return .None
+    }
+  }
+
+  pub fn int(self) -> i64? {
+    match self {
+      .Int(n) => return n
+      _ => return .None
+    }
+  }
+
+  pub fn float(self) -> f64? {
+    match self {
+      .Float(n) => return n
+      _ => return .None
+    }
+  }
+
+  pub fn bool(self) -> bool? {
+    match self {
+      .Bool(b) => return b
+      _ => return .None
+    }
+  }
+
+  pub fn items(self) -> [Toml] {
+    match self {
+      .List(xs) => return xs.clone()
+      _ => return []
+    }
+  }
+
+  pub fn keys(self) -> [str] {
+    match self {
+      .Table(items) => return items.keys()
+      _ => return []
+    }
+  }
+
+  pub fn has(self, name: str) -> bool {
+    match self {
+      .Table(items) => return items.has(name)
+      _ => return false
+    }
+  }
+
+  pub fn len(self) -> i64 {
+    match self {
+      .List(xs) => return xs.len()
+      .Table(items) => return items.len()
+      .Text(s) => return s.len()
+      .Int(_n) => return 0
+      .Float(_f) => return 0
+      .Bool(_b) => return 0
+    }
+  }
+
+  pub fn type_name(self) -> str {
+    match self {
+      .Text(_s) => return "text"
+      .Int(_n) => return "int"
+      .Float(_f) => return "float"
+      .Bool(_b) => return "bool"
+      .List(_xs) => return "list"
+      .Table(_items) => return "table"
+    }
+  }
+
+  pub fn text_field(self, name: str) -> str? {
+    let v = self.field(name)
+    match v {
+      .Some(x) => return x.text()
+      .None => return .None
+    }
+  }
+
+  pub fn int_field(self, name: str) -> i64? {
+    let v = self.field(name)
+    match v {
+      .Some(x) => return x.int()
+      .None => return .None
+    }
+  }
+
+  pub fn float_field(self, name: str) -> f64? {
+    let v = self.field(name)
+    match v {
+      .Some(x) => return x.float()
+      .None => return .None
+    }
+  }
+
+  pub fn bool_field(self, name: str) -> bool? {
+    let v = self.field(name)
+    match v {
+      .Some(x) => return x.bool()
+      .None => return .None
+    }
+  }
+}

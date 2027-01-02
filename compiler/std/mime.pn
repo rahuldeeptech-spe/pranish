@@ -1,0 +1,222 @@
+import std.sys
+
+pub struct MimePart {
+  pub name: str
+  pub filename: str
+  pub content_type: str
+  pub body: str
+}
+
+pub struct EmailMsg {
+  pub from: str
+  pub to: str
+  pub subject: str
+  pub date: str
+  pub body: str
+}
+
+fn slice_s(s: str, start: i64, end_pos: i64) -> str {
+  var out: [u8] = []
+  var i = start
+  while i < end_pos and i < s.byte_len() {
+    out.push(s.byte_at(i))
+    i = i + 1
+  }
+  return sys.bytes_to_str(out) ?? ""
+}
+
+fn find_sub(s: str, pat: str, start: i64) -> i64 {
+  let n = s.byte_len()
+  let m = pat.byte_len()
+  if m == 0 { return start }
+  if start < 0 { return -1 }
+  var i = start
+  while i + m <= n {
+    var ok = true
+    var j: i64 = 0
+    while j < m {
+      if s.byte_at(i + j) != pat.byte_at(j) {
+        ok = false
+        break
+      }
+      j = j + 1
+    }
+    if ok { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+pub fn build_multipart(boundary: str, parts: [MimePart]) -> str {
+  var out = ""
+  for p in parts {
+    out = "${out}--${boundary}\r\n"
+    if p.filename.byte_len() > 0 {
+      out = "${out}Content-Disposition: form-data; name=\"${p.name}\"; filename=\"${p.filename}\"\r\n"
+    } else {
+      out = "${out}Content-Disposition: form-data; name=\"${p.name}\"\r\n"
+    }
+    if p.content_type.byte_len() > 0 {
+      out = "${out}Content-Type: ${p.content_type}\r\n"
+    }
+    out = "${out}\r\n${p.body}\r\n"
+  }
+  out = "${out}--${boundary}--\r\n"
+  return out
+}
+
+fn extract_quoted(line: str, key: str) -> str {
+  let pat = "${key}=\""
+  let idx = find_sub(line, pat, 0)
+  if idx < 0 { return "" }
+  let start = idx + pat.byte_len()
+  if start > line.byte_len() { return "" }
+  let end_q = find_sub(line, "\"", start)
+  if end_q < 0 { return "" }
+  return slice_s(line, start, end_q)
+}
+
+pub fn parse_multipart(boundary: str, raw: str) -> [MimePart] {
+  var out: [MimePart] = []
+  if boundary.byte_len() == 0 or raw.byte_len() == 0 { return out }
+  let delim = "--${boundary}"
+  var pos: i64 = 0
+  while true {
+    let p1 = find_sub(raw, delim, pos)
+    if p1 < 0 { break }
+    let after = p1 + delim.byte_len()
+    if after + 2 <= raw.byte_len() and slice_s(raw, after, after + 2) == "--" {
+      break
+    }
+    let hdr_start = if after + 2 <= raw.byte_len() and slice_s(raw, after, after + 2) == "\r\n" { after + 2 } else { after }
+    let p2 = find_sub(raw, delim, hdr_start)
+    if p2 < 0 { break }
+    let sep = find_sub(raw, "\r\n\r\n", hdr_start)
+    if sep < 0 or sep >= p2 {
+      pos = p2
+      continue
+    }
+    let hdrs = slice_s(raw, hdr_start, sep)
+    var body_end = p2
+    if body_end >= 2 and slice_s(raw, body_end - 2, body_end) == "\r\n" {
+      body_end = body_end - 2
+    }
+    if body_end < sep + 4 { body_end = sep + 4 }
+    let body = slice_s(raw, sep + 4, body_end)
+    var name = ""
+    var filename = ""
+    var ctype = "text/plain"
+    for hl in hdrs.split("\r\n") {
+      let lo = hl.lower()
+      if lo.starts_with("content-disposition:") {
+        name = extract_quoted(hl, "name")
+        filename = extract_quoted(hl, "filename")
+      } else if lo.starts_with("content-type:") {
+        ctype = slice_s(hl, 13, hl.byte_len()).trim()
+        if ctype.byte_len() == 0 { ctype = "text/plain" }
+      }
+    }
+    out.push(MimePart { name: name, filename: filename, content_type: ctype, body: body })
+    pos = p2
+  }
+  return out
+}
+
+pub fn build_email(m: EmailMsg) -> str {
+  return "From: ${m.from}\r\nTo: ${m.to}\r\nSubject: ${m.subject}\r\nDate: ${m.date}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${m.body}\r\n"
+}
+
+pub fn parse_email(raw: str) -> EmailMsg {
+  var from = ""
+  var to = ""
+  var subject = ""
+  var date = ""
+  var body = ""
+  var sep = find_sub(raw, "\r\n\r\n", 0)
+  var hdr_end = 0
+  var body_start = 0
+  if sep >= 0 {
+    hdr_end = sep
+    body_start = sep + 4
+  } else {
+    sep = find_sub(raw, "\n\n", 0)
+    if sep >= 0 {
+      hdr_end = sep
+      body_start = sep + 2
+    } else {
+      hdr_end = raw.byte_len()
+      body_start = raw.byte_len()
+    }
+  }
+  let hdrs = slice_s(raw, 0, hdr_end)
+  body = slice_s(raw, body_start, raw.byte_len())
+  for hl in hdrs.split("\n") {
+    let line = hl.trim()
+    let lo = line.lower()
+    if lo.starts_with("from:") {
+      from = slice_s(line, 5, line.byte_len()).trim()
+    } else if lo.starts_with("to:") {
+      to = slice_s(line, 3, line.byte_len()).trim()
+    } else if lo.starts_with("subject:") {
+      subject = slice_s(line, 8, line.byte_len()).trim()
+    } else if lo.starts_with("date:") {
+      date = slice_s(line, 5, line.byte_len()).trim()
+    }
+  }
+  return EmailMsg { from: from, to: to, subject: subject, date: date, body: body }
+}
+
+pub fn part_count(parts: [MimePart]) -> i64 {
+  return parts.len()
+}
+
+pub fn part_names(parts: [MimePart]) -> [str] {
+  var out: [str] = []
+  for p in parts { out.push(p.name) }
+  return out
+}
+
+pub fn find_part(parts: [MimePart], name: str) -> MimePart? {
+  for p in parts {
+    if p.name == name { return .Some(p.clone()) }
+  }
+  return .None
+}
+
+pub fn has_part(parts: [MimePart], name: str) -> bool {
+  for p in parts {
+    if p.name == name { return true }
+  }
+  return false
+}
+
+pub fn body_of(parts: [MimePart], name: str) -> str {
+  for p in parts {
+    if p.name == name { return p.body }
+  }
+  return ""
+}
+
+pub fn is_multipart(raw: str, boundary: str) -> bool {
+  if boundary.byte_len() == 0 or raw.byte_len() == 0 { return false }
+  let delim = "--${boundary}"
+  return find_sub(raw, delim, 0) >= 0
+}
+
+pub fn mime_type_for_ext(ext: str) -> str {
+  let e = ext.lower()
+  if e == "html" or e == "htm" { return "text/html" }
+  if e == "css" { return "text/css" }
+  if e == "js" { return "application/javascript" }
+  if e == "json" { return "application/json" }
+  if e == "xml" { return "application/xml" }
+  if e == "txt" { return "text/plain" }
+  if e == "png" { return "image/png" }
+  if e == "jpg" or e == "jpeg" { return "image/jpeg" }
+  if e == "gif" { return "image/gif" }
+  if e == "svg" { return "image/svg+xml" }
+  if e == "pdf" { return "application/pdf" }
+  if e == "zip" { return "application/zip" }
+  if e == "wasm" { return "application/wasm" }
+  return "application/octet-stream"
+}

@@ -1,0 +1,856 @@
+import words
+
+pub struct Diag {
+  pub code: str
+  pub lo: i64
+  pub hi: i64
+  pub msg: str
+}
+
+pub struct StrSeg {
+  pub text: str
+  pub at: i64
+}
+
+pub enum Tok {
+  Name(str)
+  Type(str)
+  Const(str)
+  Int(u64)
+  Float(f64)
+  Str(str, str, i64)
+  MStr(str, [StrSeg])
+  Kw(str)
+  Punct(str)
+  Nl
+  Eof
+}
+
+pub struct Token {
+  pub t: Tok
+  pub lo: i64
+  pub hi: i64
+}
+
+fn is_ascii_alpha(b: u8) -> bool {
+  return (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+}
+
+fn is_ascii_upper(b: u8) -> bool {
+  return b >= 65 and b <= 90
+}
+
+fn is_ascii_lower(b: u8) -> bool {
+  return b >= 97 and b <= 122
+}
+
+fn is_ascii_digit(b: u8) -> bool {
+  return b >= 48 and b <= 57
+}
+
+fn is_ascii_alnum(b: u8) -> bool {
+  return is_ascii_alpha(b) or is_ascii_digit(b)
+}
+
+fn has_upper(s: str) -> bool {
+  for i in 0..s.byte_len() {
+    if is_ascii_upper(s.byte_at(i)) { return true }
+  }
+  return false
+}
+
+fn has_lower(s: str) -> bool {
+  for i in 0..s.byte_len() {
+    if is_ascii_lower(s.byte_at(i)) { return true }
+  }
+  return false
+}
+
+fn is_continues(p: str) -> bool {
+  let list = [
+    "{", "(", "[", ",", "=", "=>", "->", "??", "..", "+", "-", "*", "/", "%", "&", "|", "^", "<<",
+    "==", "!=", "<=", ">=", "<", "+%", "-%", "*%", "+|", "-|", "+=", "-=", "*=", "/=", ".", ":",
+    "and", "or", "not"
+  ]
+  for x in list {
+    if p == x { return true }
+  }
+  return false
+}
+
+fn last_continues(out: [Token]) -> bool {
+  if out.is_empty() { return true }
+  let last = out[out.len() - 1].clone()
+  match last.t {
+    .Punct(p) => return is_continues(p)
+    .Kw(p) => return is_continues(p)
+    _ => return false
+  }
+}
+
+fn last_is_dot(out: [Token]) -> bool {
+  if out.is_empty() { return false }
+  let last = out[out.len() - 1].clone()
+  match last.t {
+    .Punct(p) => return p == "."
+    _ => return false
+  }
+}
+
+fn last_is_nl(out: [Token]) -> bool {
+  if out.is_empty() { return false }
+  let last = out[out.len() - 1].clone()
+  match last.t {
+    .Nl => return true
+    _ => return false
+  }
+}
+
+fn match_punct(src: str, i: i64) -> str? {
+  if src.byte_at(i) >= 128 { return .None }
+  let punct = [
+    "??", "->", "=>", "..", "+%", "-%", "*%", "+|", "-|", "==", "!=", "<=", ">=", "<<", ">>",
+    "+=", "-=", "*=", "/=", "+", "-", "*", "/", "%", "&", "|", "^", "~", "<", ">", "=", "?",
+    ".", ",", ":", ";", "(", ")", "[", "]", "{", "}", "@"
+  ]
+  let rem = src.byte_len() - i
+  for p in punct {
+    let plen = p.byte_len()
+    if rem >= plen {
+      var ok = true
+      for k in 0..plen {
+        if src.byte_at(i + k) != p.byte_at(k) {
+          ok = false
+          break
+        }
+      }
+      if ok { return p }
+    }
+  }
+  return .None
+}
+
+fn escaped(src: str, i: i64) -> bool {
+  let n = src.byte_len()
+  return src.byte_at(i) == 92 and i + 1 < n and src.byte_at(i + 1) != 10
+}
+
+fn closing_quote(src: str, from: i64, depth: i64) -> i64 {
+  let n = src.byte_len()
+  var i = from
+  var open = 0
+  while i < n and src.byte_at(i) != 10 {
+    if escaped(src, i) {
+      i += 2
+      continue
+    }
+    let b = src.byte_at(i)
+    if b == 34 and open == 0 {
+      return i
+    }
+    if b == 34 and depth < 8 {
+      let next_i = closing_quote(src, i + 1, depth + 1)
+      if next_i < 0 { return -1 }
+      i = next_i
+    } else if b == 36 and open == 0 and i + 1 < n and src.byte_at(i + 1) == 123 {
+      open = 1
+      i += 1
+    } else if b == 123 and open > 0 {
+      open += 1
+    } else if b == 125 and open > 0 {
+      open -= 1
+    }
+    i += 1
+  }
+  return -1
+}
+
+fn starts_triple_quote(src: str, i: i64) -> bool {
+  let n = src.byte_len()
+  return i + 3 <= n and src.byte_at(i) == 34 and src.byte_at(i + 1) == 34 and src.byte_at(i + 2) == 34
+}
+fn align_char_boundary(src: str, idx: i64) -> i64 {
+  let n = src.byte_len()
+  var i = idx
+  while i < n and ((src.byte_at(i) as i64) & 192) == 128 {
+    i += 1
+  }
+  return i
+}
+
+fn lex_string(src: str, i_ref: i64, prefix: str, base: i64, mut ds: [Diag]) -> (Tok, i64) {
+  let n = src.byte_len()
+  let st = i_ref
+  var i = closing_quote(src, st + 1, 0)
+  if i < 0 {
+    var j = st + 1
+    while j < n and src.byte_at(j) != 34 and src.byte_at(j) != 10 {
+      if escaped(src, j) { j += 2 } else { j += 1 }
+    }
+    if j > n { j = n }
+    i = j
+  }
+  i = align_char_boundary(src, i)
+  let inner = src.slice(st + 1, i)
+  if i < n and src.byte_at(i) == 34 {
+    i += 1
+  } else {
+    ds.push(Diag { code: "E0003", lo: base + st, hi: base + i, msg: "this text has no closing quote" })
+  }
+  return (Tok.Str(prefix, inner, base + st + 1), i)
+}
+
+fn lex_multiline_string(src: str, i_ref: i64, prefix: str, base: i64, mut ds: [Diag]) -> (Tok, i64) {
+  let n = src.byte_len()
+  let st = i_ref
+  var k = st + 3
+  var body_start = -1
+  if k < n and src.byte_at(k) == 10 {
+    body_start = k + 1
+  } else if k + 1 < n and src.byte_at(k) == 13 and src.byte_at(k + 1) == 10 {
+    body_start = k + 2
+  } else {
+    while k < n and src.byte_at(k) != 10 and not starts_triple_quote(src, k) {
+      k += 1
+    }
+    if starts_triple_quote(src, k) {
+      k += 3
+    }
+    k = align_char_boundary(src, k)
+    ds.push(Diag { code: "E0003", lo: base + st, hi: base + k, msg: "multiline text must start with a new line after `\"\"\"`" })
+    return (Tok.MStr(prefix, []), k)
+  }
+
+  k = body_start
+  var line_start = body_start
+  var open = 0
+  var in_quote = false
+  var line_los: [i64] = []
+  var line_his: [i64] = []
+  var close_lo = -1
+  var close_hi = -1
+  var end_i = n
+
+  while k < n {
+    if open == 0 and k == line_start {
+      var ws = line_start
+      while ws < n and (src.byte_at(ws) == 32 or src.byte_at(ws) == 9) {
+        ws += 1
+      }
+      if starts_triple_quote(src, ws) {
+        close_lo = line_start
+        close_hi = ws
+        end_i = ws + 3
+        break
+      }
+    }
+    let bk = src.byte_at(k)
+    if bk == 10 {
+      line_los.push(line_start)
+      line_his.push(k)
+      k += 1
+      line_start = k
+      in_quote = false
+      continue
+    }
+    if open == 0 {
+      if escaped(src, k) {
+        let cl = if k + 1 < n { words.utf8_len(src, k + 1) } else { 0 }
+        k += 1 + cl
+        continue
+      }
+      if bk == 36 and k + 1 < n and src.byte_at(k + 1) == 123 {
+        open = 1
+        k += 2
+        continue
+      }
+    } else if in_quote {
+      if escaped(src, k) {
+        let cl = if k + 1 < n { words.utf8_len(src, k + 1) } else { 0 }
+        k += 1 + cl
+        continue
+      }
+      if bk == 34 {
+        in_quote = false
+      }
+    } else {
+      if bk == 34 {
+        in_quote = true
+      } else if bk == 123 {
+        open += 1
+      } else if bk == 125 {
+        open -= 1
+      }
+    }
+    k += 1
+  }
+
+  if close_lo < 0 {
+    ds.push(Diag { code: "E0003", lo: base + st, hi: base + n, msg: "this multiline text has no closing `\"\"\"`" })
+    return (Tok.MStr(prefix, []), n)
+  }
+
+  let indent = src.slice(close_lo, close_hi)
+  var segs: [StrSeg] = []
+  for idx in 0..line_los.len() {
+    let lo = line_los[idx]
+    let hi = line_his[idx]
+    let end = if hi > lo and src.byte_at(hi - 1) == 13 { hi - 1 } else { hi }
+    let line = src.slice(lo, end)
+    if line.is_empty() {
+      segs.push(StrSeg { text: "\n", at: base + lo })
+    } else if line.starts_with(indent) {
+      let rest = line.slice(indent.byte_len(), line.byte_len())
+      segs.push(StrSeg { text: "${rest}\n", at: base + lo + indent.byte_len() })
+    } else {
+      var had = 0
+      while had < line.byte_len() and (line.byte_at(had) == 32 or line.byte_at(had) == 9) {
+        had += 1
+      }
+      var mark_hi = lo + had
+      var min_hi = lo + 1
+      if min_hi > end { min_hi = end }
+      if mark_hi < min_hi { mark_hi = min_hi }
+      ds.push(Diag { code: "E0021", lo: base + lo, hi: base + mark_hi, msg: "this line has less indentation than the closing `\"\"\"`" })
+      let rest = line.slice(had, line.byte_len())
+      segs.push(StrSeg { text: "${rest}\n", at: base + lo + had })
+    }
+  }
+  return (Tok.MStr(prefix, segs), end_i)
+}
+
+fn lex_text(src: str, i: i64, prefix: str, base: i64, mut ds: [Diag]) -> (Tok, i64) {
+  if starts_triple_quote(src, i) {
+    return lex_multiline_string(src, i, prefix, base, mut ds)
+  }
+  return lex_string(src, i, prefix, base, mut ds)
+}
+
+fn parse_u64_radix(digits: str, radix: u64, lo: i64, hi: i64, text: str, mut ds: [Diag]) -> Tok {
+  if digits.is_empty() {
+    ds.push(Diag { code: "E0005", lo: lo, hi: hi, msg: "`${text}` is not a valid number" })
+    return Tok.Int(0)
+  }
+  var high: u64 = 0
+  var low: u64 = 0
+  let half: u64 = 4294967295
+  for idx in 0..digits.byte_len() {
+    let b = digits.byte_at(idx)
+    var d: u64 = 99
+    if b >= 48 and b <= 57 {
+      d = (b - 48) as u64
+    } else if b >= 97 and b <= 102 {
+      d = (b - 97 + 10) as u64
+    } else if b >= 65 and b <= 70 {
+      d = (b - 65 + 10) as u64
+    }
+    if d >= radix {
+      ds.push(Diag { code: "E0005", lo: lo, hi: hi, msg: "`${text}` is not a valid number" })
+      return Tok.Int(0)
+    }
+    low = low * radix + d
+    high = high * radix + (low >> 32)
+    low = low & half
+    if high > half {
+      ds.push(Diag { code: "E0103", lo: lo, hi: hi, msg: "this number is too large for any integer type" })
+      return Tok.Int(0)
+    }
+  }
+  return Tok.Int((high << 32) | low)
+}
+
+fn lex_number(src: str, i_ref: i64, base: i64, mut ds: [Diag], no_float: bool) -> (Tok, i64) {
+  let n = src.byte_len()
+  let st = i_ref
+  var i = st
+  var radix: u64 = 10
+  if i + 2 <= n {
+    let p2 = src.slice(i, i + 2)
+    if p2 == "0x" {
+      radix = 16
+      i += 2
+    } else if p2 == "0b" {
+      radix = 2
+      i += 2
+    }
+  }
+  var is_float = false
+  while i < n {
+    let c = src.byte_at(i)
+    if c == 95 or is_ascii_alnum(c) {
+      i += 1
+    } else if not no_float and radix == 10 and not is_float and c == 46 and i + 1 < n and is_ascii_digit(src.byte_at(i + 1)) {
+      is_float = true
+      i += 1
+    } else if is_float and (c == 43 or c == 45) and (src.byte_at(i - 1) == 101 or src.byte_at(i - 1) == 69) and i + 1 < n and is_ascii_digit(src.byte_at(i + 1)) {
+      i += 1
+    } else {
+      break
+    }
+  }
+  var parts: [str] = []
+  for k in st..i {
+    if src.byte_at(k) != 95 {
+      parts.push(src.slice(k, k + 1))
+    }
+  }
+  let text = parts.join("")
+  let lo = base + st
+  let hi = base + i
+  if is_float {
+    let v = f64.parse(text) catch _e {
+      ds.push(Diag { code: "E0005", lo: lo, hi: hi, msg: "`${text}` is not a valid number" })
+      return (Tok.Int(0), i)
+    }
+    return (Tok.Float(v), i)
+  }
+  let digits = if radix == 10 { text } else { text.slice(2, text.byte_len()) }
+  let tok = parse_u64_radix(digits, radix, lo, hi, text, mut ds)
+  return (tok, i)
+}
+
+pub fn token_from_word(wm: words.WordMap, word: str) -> Tok {
+  let en_opt = words.lookup_en(wm, word)
+  let en = en_opt else { return Tok.Name(words.plain(word)) }
+  if words.is_keyword(wm, en) { return Tok.Kw(en) }
+  let b0 = en.byte_at(0)
+  if is_ascii_upper(b0) { return Tok.Type(en) }
+  return Tok.Name(en)
+}
+
+pub fn lex(src: str, base: i64, wm: words.WordMap, mut ds: [Diag]) -> [Token] {
+  let n = src.byte_len()
+  var out: [Token] = []
+  var stack: [u8] = []
+  var i = 0
+  var nl = -1
+
+  while i < n {
+    let c = src.byte_at(i)
+    if c == 10 {
+      var in_group = false
+      if not stack.is_empty() {
+        let top = stack[stack.len() - 1]
+        if top == 40 or top == 91 { in_group = true }
+      }
+      if not last_continues(out) and not in_group {
+        if nl < 0 { nl = i }
+      }
+      i += 1
+      continue
+    }
+    if c == 32 or c == 9 or c == 13 {
+      i += 1
+      continue
+    }
+    if c == 47 and i + 1 < n and src.byte_at(i + 1) == 47 {
+      while i < n and src.byte_at(i) != 10 {
+        i += 1
+      }
+      continue
+    }
+    if nl >= 0 {
+      let p = nl
+      nl = -1
+      if c != 125 {
+        out.push(Token { t: Tok.Nl, lo: base + p, hi: base + p + 1 })
+      }
+    }
+
+    let st = i
+    if is_ascii_alpha(c) or c == 95 {
+      while i < n and (is_ascii_alnum(src.byte_at(i)) or src.byte_at(i) == 95) {
+        i += 1
+      }
+      let w = src.slice(st, i)
+      if i < n and src.byte_at(i) == 34 and (w == "sql" or w == "html" or w == "b") {
+        let (tok, next_i) = lex_text(src, i, w, base, mut ds)
+        i = next_i
+        out.push(Token { t: tok, lo: base + st, hi: base + i })
+        continue
+      }
+      var tok = Tok.Name(w)
+      if words.is_keyword(wm, w) {
+        tok = Tok.Kw(w)
+      } else if is_ascii_upper(w.byte_at(0)) {
+        if has_lower(w) {
+          if w.contains("_") {
+            ds.push(Diag { code: "E0006", lo: base + st, hi: base + i, msg: "type names do not use `_`: `${w}`" })
+          }
+          tok = Tok.Type(w)
+        } else {
+          tok = Tok.Const(w)
+        }
+      } else {
+        if has_upper(w) {
+          ds.push(Diag { code: "E0006", lo: base + st, hi: base + i, msg: "names of values use lower_case: `${w}`" })
+        }
+        tok = Tok.Name(w)
+      }
+      out.push(Token { t: tok, lo: base + st, hi: base + i })
+      continue
+    }
+
+    if is_ascii_digit(c) {
+      let no_float = last_is_dot(out)
+      let (tok, next_i) = lex_number(src, i, base, mut ds, no_float)
+      i = next_i
+      out.push(Token { t: tok, lo: base + st, hi: base + i })
+      continue
+    }
+
+    if c == 34 {
+      let (tok, next_i) = lex_text(src, i, "", base, mut ds)
+      i = next_i
+      out.push(Token { t: tok, lo: base + st, hi: base + i })
+      continue
+    }
+
+    if i + 2 <= n {
+      let b0 = src.byte_at(i)
+      let b1 = src.byte_at(i + 1)
+      if b0 == 38 and b1 == 38 {
+        i += 2
+        ds.push(Diag { code: "E0002", lo: base + st, hi: base + i, msg: "Pranish writes `and` instead of `&&`" })
+        out.push(Token { t: Tok.Kw("and"), lo: base + st, hi: base + i })
+        continue
+      }
+      if b0 == 124 and b1 == 124 {
+        i += 2
+        ds.push(Diag { code: "E0002", lo: base + st, hi: base + i, msg: "Pranish writes `or` instead of `||`" })
+        out.push(Token { t: Tok.Kw("or"), lo: base + st, hi: base + i })
+        continue
+      }
+    }
+
+    if c == 33 and (i + 1 >= n or src.byte_at(i + 1) != 61) {
+      i += 1
+      ds.push(Diag { code: "E0002", lo: base + st, hi: base + i, msg: "Pranish writes `not` instead of `!`" })
+      out.push(Token { t: Tok.Kw("not"), lo: base + st, hi: base + i })
+      continue
+    }
+
+    if c == 39 {
+      var j = i + 1
+      while j < n and src.byte_at(j) != 39 and src.byte_at(j) != 10 {
+        j += 1
+      }
+      let closed = j < n and src.byte_at(j) == 39
+      let inner = src.slice(i + 1, j)
+      i = if closed { j + 1 } else { j }
+      ds.push(Diag { code: "E0003", lo: base + st, hi: base + i, msg: "text uses double quotes" })
+      out.push(Token { t: Tok.Str("", inner, base + st + 1), lo: base + st, hi: base + i })
+      continue
+    }
+
+    let mp = match_punct(src, i)
+    if mp != .None {
+      let p = mp ?? ""
+      i += p.byte_len()
+      if p == "(" or p == "[" or p == "{" {
+        stack.push(c)
+      } else if p == ")" or p == "]" or p == "}" {
+        if not stack.is_empty() {
+          stack.pop()
+        }
+      } else if p == ";" {
+        var in_brack = false
+        if not stack.is_empty() and stack[stack.len() - 1] == 91 {
+          in_brack = true
+        }
+        if not in_brack {
+          ds.push(Diag { code: "E0004", lo: base + st, hi: base + i, msg: "semicolons are not needed: a new line ends the statement" })
+          if not out.is_empty() and not last_is_nl(out) {
+            if nl < 0 { nl = st }
+          }
+          continue
+        }
+      }
+      out.push(Token { t: Tok.Punct(p), lo: base + st, hi: base + i })
+      continue
+    }
+
+    let clen = words.utf8_len(src, i)
+    let cp = words.utf8_cp(src, i)
+    if words.starts(cp) {
+      while i < n {
+        let next_cp = words.utf8_cp(src, i)
+        if not words.goes_on(next_cp) { break }
+        i += words.utf8_len(src, i)
+      }
+      let word = src.slice(st, i)
+      out.push(Token { t: token_from_word(wm, word), lo: base + st, hi: base + i })
+      continue
+    }
+
+    let d0 = words.digit_str(cp)
+    if d0 != .None {
+      let no_float = last_is_dot(out)
+      var p_parts: [str] = []
+      while i < n {
+        let c_len = words.utf8_len(src, i)
+        let c_cp = words.utf8_cp(src, i)
+        let ds_opt = words.digit_str(c_cp)
+        if ds_opt != .None {
+          p_parts.push(ds_opt ?? "")
+          i += c_len
+        } else if c_cp == 95 {
+          p_parts.push("_")
+          i += c_len
+        } else if not no_float and c_cp == 46 and i + 1 < n and words.digit_str(words.utf8_cp(src, i + 1)) != .None {
+          p_parts.push(".")
+          i += c_len
+        } else {
+          break
+        }
+      }
+      let plain_num = p_parts.join("")
+      let (tok, _unused) = lex_number(plain_num, 0, base + st, mut ds, no_float)
+      out.push(Token { t: tok, lo: base + st, hi: base + i })
+      continue
+    }
+
+    let bad = src.slice(i, i + clen)
+    i += clen
+    ds.push(Diag { code: "E0001", lo: base + st, hi: base + i, msg: "`${bad}` is not part of the language" })
+  }
+
+  out.push(Token { t: Tok.Eof, lo: base + n, hi: base + n })
+  return out
+}
+
+pub fn declare(src: str, wm: words.WordMap, mut types: Map<str, bool>, mut consts: Map<str, bool>) {
+  var ds: [Diag] = []
+  let toks = lex(src, 0, wm, mut ds)
+  var depth = 0
+  var inside = false
+  var first = false
+  for idx in 0..toks.len() {
+    var after = ""
+    if idx > 0 {
+      let prev = toks[idx - 1].clone()
+      match prev.t {
+        .Kw(k) => { after = k }
+        _ => {}
+      }
+    }
+    let cur = toks[idx].clone()
+    match cur.t {
+      .Name(n) => {
+        if words.native(n) {
+          if after == "struct" or after == "enum" or after == "interface" {
+            types.set(n, true)
+          } else if after == "const" {
+            consts.set(n, true)
+          } else if inside and depth == 1 and first {
+            types.set(n, true)
+          }
+        }
+      }
+      _ => {}
+    }
+    match cur.t {
+      .Kw(k) => {
+        if k == "enum" { inside = true }
+      }
+      .Punct(p) => {
+        if inside {
+          if p == "{" or p == "(" or p == "[" {
+            depth += 1
+          } else if p == "}" or p == ")" or p == "]" {
+            depth -= 1
+            inside = depth > 0
+          }
+        }
+      }
+      _ => {}
+    }
+    first = false
+    match cur.t {
+      .Nl => { first = true }
+      .Punct(p) => {
+        if p == "{" or p == "," { first = true }
+      }
+      _ => {}
+    }
+  }
+}
+
+test "lexer basic and hindi" {
+  let wm = words.build_word_map()
+  var ds: [Diag] = []
+  let toks = lex("फलन जोड़() {\n  मान x = १२\n  let y = 0xFF\n}\n", 0, wm, mut ds)
+  assert ds.is_empty()
+  assert toks.len() > 4
+}
+
+test "lexer multiline string and comments" {
+  let wm = words.build_word_map()
+  var ds: [Diag] = []
+  let s1 = "let s = \"\"\"\n  hello \${name}\n  \"\"\"\n"
+  let t1 = lex(s1, 0, wm, mut ds)
+  assert ds.is_empty()
+  var saw_mstr = false
+  for tk in t1 {
+    match tk.t {
+      .MStr(_, segs) => {
+        saw_mstr = segs.len() == 1
+      }
+      _ => {}
+    }
+  }
+  assert saw_mstr
+}
+
+test "lexer devanagari identifiers" {
+  let wm = words.build_word_map()
+  var ds: [Diag] = []
+  let src = "फलन गिनती(संख्या: पूर्णांक) -> पूर्णांक {\n  मान परिणाम = संख्या\n  लौटाओ परिणाम\n}\n"
+  let toks = lex(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  var names: [str] = []
+  for tk in toks {
+    match tk.t {
+      .Name(n) => names.push(n)
+      _ => {}
+    }
+  }
+  assert names.len() == 7
+  assert names[0] == "गिनती"
+  assert names[1] == "संख्या"
+  assert names[2] == "i64"
+  assert names[3] == "i64"
+  assert names[4] == "परिणाम"
+  assert names[5] == "संख्या"
+  assert names[6] == "परिणाम"
+}
+
+test "lexer string escapes" {
+  let wm = words.build_word_map()
+  var ds: [Diag] = []
+  let src = "let s = \"a\\\"b\\\\c\\nd\\te\"\n"
+  let toks = lex(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  var count = 0
+  var raw = ""
+  var prefix = "x"
+  for tk in toks {
+    match tk.t {
+      .Str(_pre, inner, _) => {
+        count += 1
+        raw = inner
+        prefix = _pre
+      }
+      _ => {}
+    }
+  }
+  assert count == 1
+  assert prefix == ""
+  assert raw == "a\\\"b\\\\c\\nd\\te"
+}
+
+test "lexer escaped quote does not close string" {
+  let wm = words.build_word_map()
+  var ds: [Diag] = []
+  let src = "let s = \"a\\\"b\"\nlet t = \"c\"\n"
+  let toks = lex(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  var first = ""
+  var second = ""
+  var count = 0
+  for tk in toks {
+    match tk.t {
+      .Str(_, inner, _) => {
+        count += 1
+        if count == 1 { first = inner }
+        if count == 2 { second = inner }
+      }
+      _ => {}
+    }
+  }
+  assert count == 2
+  assert first == "a\\\"b"
+  assert second == "c"
+}
+
+test "lexer raw text keeps interpolation and escapes" {
+  let wm = words.build_word_map()
+  var ds: [Diag] = []
+  let toks = lex("sql\"a \${x} \\n\" html\"<b>\" b\"\"\n", 0, wm, mut ds)
+  assert ds.is_empty()
+  var prefixes: [str] = []
+  var raws: [str] = []
+  for tk in toks {
+    match tk.t {
+      .Str(pre, raw, _) => {
+        prefixes.push(pre)
+        raws.push(raw)
+      }
+      _ => {}
+    }
+  }
+  assert prefixes.join(",") == "sql,html,b"
+  assert raws.len() == 3
+  assert raws[0] == "a \${x} \\n"
+  assert raws[1] == "<b>"
+  assert raws[2] == ""
+}
+
+test "lexer f and r are not text prefixes" {
+  let wm = words.build_word_map()
+  var ds: [Diag] = []
+  let toks = lex("f\"a\" r\"b\"\n", 0, wm, mut ds)
+  assert ds.is_empty()
+  var seen: [str] = []
+  for tk in toks {
+    match tk.t {
+      .Name(n) => seen.push(n)
+      .Str(pre, raw, _) => seen.push("${pre}:${raw}")
+      _ => {}
+    }
+  }
+  assert seen.join(" ") == "f :a r :b"
+}
+
+test "lexer unclosed text is reported once" {
+  let wm = words.build_word_map()
+  var one: [Diag] = []
+  lex("let a = \"open\nlet b = 1\n", 0, wm, mut one)
+  assert one.len() == 1
+  assert one[0].code == "E0003"
+  var many: [Diag] = []
+  lex("let a = \"\"\"\n  open\n", 0, wm, mut many)
+  assert many.len() == 1
+  assert many[0].code == "E0003"
+}
+
+test "lexer devanagari digits inside names and numbers" {
+  let wm = words.build_word_map()
+  var ds: [Diag] = []
+  let toks = lex("मान बिंदु२ = १_००० + २.५\n", 0, wm, mut ds)
+  assert ds.is_empty()
+  var names: [str] = []
+  var whole: u64 = 0
+  var real = 0.0
+  for tk in toks {
+    match tk.t {
+      .Name(n) => names.push(n)
+      .Int(v) => { whole = v }
+      .Float(v) => { real = v }
+      _ => {}
+    }
+  }
+  assert names.len() == 1
+  assert names[0] == "बिंदु2"
+  assert whole == 1000
+  assert real == 2.5
+}
+
+test "integer literals use all 64 bits" {
+  var ds: [Diag] = []
+  let _a = parse_u64_radix("18446744073709551615", 10, 0, 20, "max", mut ds)
+  let _b = parse_u64_radix("ffffffffffffffff", 16, 0, 18, "max", mut ds)
+  assert ds.is_empty()
+  let _c = parse_u64_radix("18446744073709551616", 10, 0, 20, "over", mut ds)
+  assert ds.len() == 1 and ds[0].code == "E0103"
+}

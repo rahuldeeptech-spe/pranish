@@ -1,0 +1,6 @@
+import std.db
+
+fn main() fails IoError {
+  let conn = db.open(":memory:")?
+  conn.exec("DELETE FROM users")?
+}

@@ -1,0 +1,166 @@
+import std.math
+import std.nn
+import std.tensor
+
+fn show(name: str, got: [[f64]]?) {
+  let m = got.clone() else {
+    print("${name}: none")
+    return
+  }
+  var rows: [str] = []
+  for row in m {
+    var cells: [str] = []
+    for v in row { cells.push(v.fixed(4)) }
+    rows.push(cells.join(" "))
+  }
+  print("${name}: ${rows.join(" | ")}")
+}
+
+fn number(name: str, got: f64?) {
+  let v = got else {
+    print("${name}: none")
+    return
+  }
+  print("${name}: ${v.fixed(6)}")
+}
+
+fn must(got: [[f64]]?) -> [[f64]] {
+  let m = got.clone() else { panic("a shape did not fit") }
+  return m
+}
+
+fn weigh(y: [[f64]], r: [[f64]]) -> f64 {
+  let total = tensor.sum(must(tensor.multiply(y, r))) else { panic("no sum") }
+  return total
+}
+
+fn loss(kind: str, p: [[[f64]]]) -> f64 {
+  match kind {
+    "dense" => {
+      let layer = nn.Dense { w: p[0].clone(), b: p[1].clone() }
+      return weigh(must(nn.dense_forward(layer, p[2])), p[3])
+    }
+    "relu" => return weigh(must(tensor.relu(p[0])), p[1])
+    "sigmoid" => return weigh(must(tensor.sigmoid(p[0])), p[1])
+    "tanh" => return weigh(must(tensor.tanh(p[0])), p[1])
+    "softmax" => return weigh(must(tensor.softmax(p[0])), p[1])
+    "mse" => {
+      let v = nn.mse(p[0], p[1]) else { panic("no mse") }
+      return v
+    }
+    "entropy" => {
+      let v = nn.cross_entropy(p[0], p[1]) else { panic("no entropy") }
+      return v
+    }
+    "logits" => {
+      let v = nn.logit_loss(p[0], p[1]) else { panic("no loss") }
+      return v
+    }
+    "embed" => return weigh(must(nn.embed_forward(p[0], [2, 0, 2])), p[1])
+    "attention" => {
+      let model = nn.Attention { wq: p[0].clone(), wk: p[1].clone(), wv: p[2].clone(), wo: p[3].clone() }
+      return weigh(must(nn.attend(model, p[4])), p[5])
+    }
+    _ => panic("unknown kind")
+  }
+}
+
+fn check(kind: str, p: [[[f64]]], grads: [[[f64]]]) {
+  let h = 0.000001
+  var worst = 0.0
+  var checked = 0
+  for which in 0..grads.len() {
+    assert grads[which].len() == p[which].len()
+    for i in 0..p[which].len() {
+      assert grads[which][i].len() == p[which][i].len()
+      for j in 0..p[which][i].len() {
+        var up = p.clone()
+        up[which][i][j] += h
+        var down = p.clone()
+        down[which][i][j] -= h
+        let slope = (loss(kind, up) - loss(kind, down)) / (2.0 * h)
+        worst = math.max(worst, math.abs(slope - grads[which][i][j]))
+        checked += 1
+      }
+    }
+  }
+  let verdict = if worst < 0.000001 { "agrees" } else { "WRONG by ${worst}" }
+  print("gradient ${kind}: ${checked} numbers, ${verdict}")
+}
+
+fn random(rows: i64, cols: i64, seed: i64) -> [[f64]] {
+  return must(tensor.add(must(tensor.random(rows, cols, seed)), must(tensor.scale(must(tensor.random(rows, cols, seed + 500)), -1.0))))
+}
+
+fn basics() {
+  let a = [[1.0, 2.0], [3.0, 4.0]]
+  let b = [[5.0, 6.0], [7.0, 8.0]]
+  show("matmul", tensor.matmul(a, b))
+  show("multiply", tensor.multiply(a, b))
+  show("add", tensor.add(a, b))
+  show("subtract", tensor.subtract(a, b))
+  show("transpose", tensor.transpose(a))
+  number("sum", tensor.sum(a))
+  show("softmax", tensor.softmax([[0.0, 0.0]]))
+  show("sigmoid", tensor.sigmoid([[0.0]]))
+  show("relu", tensor.relu([[-1.0, 2.0]]))
+  show("bad shape", tensor.matmul(a, [[1.0, 2.0]]))
+  show("ragged", tensor.create([[1.0], [1.0, 2.0]]))
+  number("mse", nn.mse([[1.0, 2.0]], [[0.0, 0.0]]))
+  number("entropy", nn.cross_entropy([[0.5, 0.5]], [[1.0, 0.0]]))
+  let start = nn.adam(1, 1, 0.1) else { return }
+  let step = nn.adam_apply(start, [[1.0]], [[2.0]]) else { return }
+  show("adam", step.value.clone())
+}
+
+fn gradients() {
+  let x = random(3, 4, 1)
+  let layer = nn.dense(4, 2, 7) else { return }
+  let r = random(3, 2, 2)
+  let g = nn.dense_backward(layer, x, r) else { return }
+  check("dense", [layer.w.clone(), layer.b.clone(), x.clone(), r.clone()], [g.dw.clone(), g.db.clone(), g.dx.clone()])
+  let weights = random(3, 4, 3)
+  let away = [[0.5, -0.5, 1.5, -1.5], [0.25, -0.25, 2.0, -2.0], [0.75, -0.75, 1.0, -1.0]]
+  check("relu", [away.clone(), weights.clone()], [must(nn.relu_grad(away, weights))])
+  check("sigmoid", [x.clone(), weights.clone()], [must(nn.sigmoid_grad(x, weights))])
+  check("tanh", [x.clone(), weights.clone()], [must(nn.tanh_grad(x, weights))])
+  check("softmax", [x.clone(), weights.clone()], [must(nn.softmax_grad(must(tensor.softmax(x)), weights))])
+  check("mse", [x.clone(), weights.clone()], [must(nn.mse_grad(x, weights))])
+  let probs = must(tensor.softmax(x))
+  let target = [[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.25, 0.25, 0.5]]
+  check("entropy", [probs.clone(), target.clone()], [must(nn.cross_entropy_grad(probs, target))])
+  check("logits", [x.clone(), target.clone()], [must(nn.logit_grad(x, target))])
+  let table = random(3, 4, 4)
+  check("embed", [table.clone(), weights.clone()], [must(nn.embed_backward(table, [2, 0, 2], weights))])
+  let model = nn.attention(4, 11) else { return }
+  let wanted = random(3, 4, 5)
+  let a = nn.attend_backward(model, x, wanted) else { return }
+  check("attention", [model.wq.clone(), model.wk.clone(), model.wv.clone(), model.wo.clone(), x.clone(), wanted.clone()], [a.dwq.clone(), a.dwk.clone(), a.dwv.clone(), a.dwo.clone(), a.dx.clone()])
+}
+
+fn keeping() {
+  let layer = nn.dense(3, 2, 5) else { return }
+  let back = nn.load_dense(nn.save_dense(layer)) else {
+    print("lost the layer")
+    return
+  }
+  print("layer saved and read: ${back.w == layer.w and back.b == layer.b}")
+  let text = nn.save_named(["first", "second"], [[[1.5]], [[2.0, -3.0]]]) else { return }
+  let named = nn.load_named(text) else { return }
+  print("named: ${named.names.join(",")} ${named.values.len()}")
+  print("broken file: ${nn.load_dense("{") == .None}")
+  let words = nn.words_of("chai aur coffee aur chai")
+  let known = nn.vocab_of(words)
+  let ids = nn.encode(known, words) else { return }
+  let again = nn.decode(known, ids) else { return }
+  var shown: [str] = []
+  for id in ids { shown.push("${id}") }
+  print("words: ${known.tokens.join(" ")} -> ${shown.join("")} -> ${again.join(" ")}")
+  print("unknown word: ${nn.encode(known, ["doodh"]) == .None}")
+}
+
+fn main() {
+  basics()
+  gradients()
+  keeping()
+}

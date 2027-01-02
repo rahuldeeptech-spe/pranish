@@ -1,0 +1,23 @@
+import std.json
+
+fn show(text: str) {
+  let v = json.parse(text) catch e {
+    print("bad", e)
+    return
+  }
+  print(v.to_text())
+}
+
+fn main() {
+  show(" { \"a\" : [1, -2.5, 1e3, true, null], \"b\": {\"c\": \"d\\n\\u0928\\ud83d\\ude00\\/\"} } ")
+  show("[]")
+  show("{}")
+  for t in ["", "[1,]", "{\"a\"}", "01", "1.", "-", "tru", "\"abc", "\"\\q\"", "\"\\ud800\"", "[1] 2", "1e999", "{\"a\":1,}"] {
+    show(t)
+  }
+  show("[".repeat(100000))
+  let v = json.parse("{\"name\": \"Asha\", \"age\": 30, \"tags\": [\"x\", \"y\"]}") catch _e { return }
+  print((v.field("name") ?? json.Json.Null).text(), (v.field("age") ?? json.Json.Null).number(), v.field("nope"))
+  for t in (v.field("tags") ?? json.Json.Null).items() { print(t.text() ?? "-") }
+  print(json.quote("a\"b\\\t"))
+}

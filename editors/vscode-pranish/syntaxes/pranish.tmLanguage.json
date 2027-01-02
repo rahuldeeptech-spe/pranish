@@ -1,0 +1,106 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Pranish",
+  "scopeName": "source.pranish",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#attributes" },
+    { "include": "#strings" },
+    { "include": "#numbers" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#functions" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.pranish",
+          "match": "//.*$"
+        }
+      ]
+    },
+    "attributes": {
+      "patterns": [
+        {
+          "name": "entity.other.attribute-name.pranish",
+          "match": "@[a-zA-Z_][a-zA-Z0-9_]*"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.triple.pranish",
+          "begin": "(sql|html|b)?\"\"\"",
+          "end": "\"\"\"",
+          "patterns": [
+            { "name": "constant.character.escape.pranish", "match": "\\\\." },
+            { "name": "meta.embedded.expression.pranish", "begin": "\\$\\{", "end": "\\}" }
+          ]
+        },
+        {
+          "name": "string.quoted.double.pranish",
+          "begin": "(sql|html|b)?\"",
+          "end": "\"",
+          "patterns": [
+            { "name": "constant.character.escape.pranish", "match": "\\\\." },
+            { "name": "meta.embedded.expression.pranish", "begin": "\\$\\{", "end": "\\}" }
+          ]
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.pranish",
+          "match": "\\b0x[0-9a-fA-F_]+\\b"
+        },
+        {
+          "name": "constant.numeric.float.pranish",
+          "match": "\\b[0-9\\u0966-\\u096F][0-9\\u0966-\\u096F_]*\\.[0-9\\u0966-\\u096F][0-9\\u0966-\\u096F_]*\\b"
+        },
+        {
+          "name": "constant.numeric.integer.pranish",
+          "match": "\\b[0-9\\u0966-\\u096F][0-9\\u0966-\\u096F_]*\\b"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.pranish",
+          "match": "\\b(import|as|pub|const|comptime|type|struct|enum|interface|impl|for|extern|fn|test|fails|needs|let|var|catch|else|return|fail|break|continue|if|in|while|scope|arena|unsafe|defer|assert|spawn|match|and|or|not|self|mut|take)\\b|(लाओ|आनय|जैसे|इव|खुला|प्रकट|स्थिर|नित्य|संकलनकाल|सङ्कलनकाल|प्रकार|प्रकारः|ढाँचा|रचना|विकल्प|अनुबंध|सन्धि|लागू|साधय|हर|प्रति|बाहरी|बाह्य|फलन|विधि|जाँच|परीक्षा|विफलता|स्खलति|ज़रूरत|अपेक्षा|मान|अस्तु|चर|चल|पकड़ो|गृहाण|वरना|अन्यथा|लौटाओ|प्रतिदेहि|विफल|स्खल|रुको|विरम|आगे|अनुवर्त|अगर|यदि|में|अन्तः|जबतक|यावत्|दायरा|क्षेत्र|अखाड़ा|रङ्ग|कच्चा|असुरक्षित|बादमें|पश्चात्|पक्का|प्रतिज्ञा|शुरू|सृज|मिलाओ|अन्वय|और|तथा|या|अथवा|नहीं|नहि|खुद|स्व|बदल|विकार्य|सौंपो|आदान|आयात|बतौर|सार्वजनिक|अचर|किस्म|संरचना|समझौता|कार्यान्वयन|प्रत्येक|फ़ंक्शन|परीक्षण|परख|असफलता|आवश्यकता|पकड़|वापस|लौटा|चूक|असफल|बस|रोक|अगला|जारी|जो|भीतर|सुनिश्चित|आरंभ|मिलान|एवं|स्वयं)"
+        },
+        {
+          "name": "constant.language.boolean.pranish",
+          "match": "\\b(true|false)\\b|(सही|सत्य|गलत|असत्य|सच|झूठ)"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "storage.type.primitive.pranish",
+          "match": "\\b(i8|i16|i32|i64|u8|u16|u32|u64|usize|f32|f64|bool|str|Map|Self)\\b|(पूर्ण8|अङ्क8|पूर्ण16|अङ्क16|पूर्ण32|अङ्क32|पूर्णांक|पूर्णाङ्क|धन8|धनाङ्क8|धन16|धनाङ्क16|धन32|धनाङ्क32|धन64|धनाङ्क64|सूचकांक|सूचकाङ्क|दशमलव32|दशांश32|दशमलव|दशांश|तर्क|तार्किक|पाठ|वाक्य|कोश|खुदप्रकार|स्वप्रकार)"
+        },
+        {
+          "name": "entity.name.type.pranish",
+          "match": "\\b[A-Z][a-zA-Z0-9_]*\\b"
+        }
+      ]
+    },
+    "functions": {
+      "patterns": [
+        {
+          "name": "entity.name.function.pranish",
+          "match": "\\b([a-z_][a-zA-Z0-9_]*)\\s*(?=\\()"
+        },
+        {
+          "name": "entity.name.function.pranish",
+          "match": "(छापो|बताओ|नवीन)\\s*(?=\\()"
+        }
+      ]
+    }
+  }
+}

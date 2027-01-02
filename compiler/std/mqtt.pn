@@ -1,0 +1,211 @@
+import std.sys
+
+pub struct MqttConnect {
+  pub client_id: str
+  pub keep_alive: i64
+  pub clean_session: bool
+}
+
+pub struct MqttPublish {
+  pub topic: str
+  pub payload: [u8]
+  pub qos: i64
+  pub retain: bool
+  pub packet_id: i64
+}
+
+pub struct MqttSubscribe {
+  pub packet_id: i64
+  pub topic_filter: str
+  pub qos: i64
+}
+
+pub struct VarInt {
+  pub value: i64
+  pub consumed: i64
+}
+
+fn to_u8(v: i64) -> u8 {
+  return u8.from(v % 256) ?? 0
+}
+
+pub fn str_bytes(s: str) -> [u8] {
+  var out: [u8] = []
+  var i: i64 = 0
+  while i < s.byte_len() {
+    out.push(s.byte_at(i))
+    i = i + 1
+  }
+  return out
+}
+
+pub fn bytes_str(b: [u8]) -> str {
+  return sys.bytes_to_str(b) ?? ""
+}
+
+pub fn encode_varint(n: i64) -> [u8] {
+  var out: [u8] = []
+  var x = n
+  while true {
+    var b = x % 128
+    x = x / 128
+    if x > 0 { b = b + 128 }
+    out.push(to_u8(b))
+    if x == 0 { break }
+  }
+  return out
+}
+
+pub fn decode_varint(buf: [u8], offset: i64) -> VarInt fails ParseError {
+  var mult: i64 = 1
+  var val: i64 = 0
+  var i: i64 = 0
+  while i < 4 {
+    if offset + i >= buf.len() { fail .Invalid("truncated varint") }
+    let b = buf[offset + i] as i64
+    val = val + (b % 128) * mult
+    i = i + 1
+    if b < 128 {
+      return VarInt { value: val, consumed: i }
+    }
+    mult = mult * 128
+  }
+  fail .Invalid("malformed mqtt varint")
+}
+
+fn push_u16(mut out: [u8], v: i64) {
+  out.push(to_u8(v / 256))
+  out.push(to_u8(v))
+}
+
+fn read_u16(buf: [u8], off: i64) -> i64 {
+  if off < 0 or off + 1 >= buf.len() { return 0 }
+  return (buf[off] as i64) * 256 + (buf[off + 1] as i64)
+}
+
+fn push_mqtt_str(mut out: [u8], s: str) {
+  let bs = str_bytes(s)
+  push_u16(mut out, bs.len())
+  for b in bs { out.push(b) }
+}
+
+fn slice_bytes(buf: [u8], start: i64, end_pos: i64) -> [u8] {
+  var out: [u8] = []
+  var i = start
+  while i < end_pos and i < buf.len() {
+    out.push(buf[i])
+    i = i + 1
+  }
+  return out
+}
+
+pub fn encode_connect(c: MqttConnect) -> [u8] {
+  var body: [u8] = []
+  push_mqtt_str(mut body, "MQTT")
+  body.push(4)
+  let flags: u8 = if c.clean_session { 2 } else { 0 }
+  body.push(flags)
+  push_u16(mut body, c.keep_alive)
+  push_mqtt_str(mut body, c.client_id)
+  var pkt: [u8] = [16]
+  for b in encode_varint(body.len()) { pkt.push(b) }
+  for b in body { pkt.push(b) }
+  return pkt
+}
+
+pub fn decode_connect(pkt: [u8]) -> MqttConnect fails ParseError {
+  if pkt.len() < 4 or pkt[0] != 16 { fail .Invalid("not mqtt connect") }
+  let vi = decode_varint(pkt, 1)?
+  var off = 1 + vi.consumed
+  if off + 10 > pkt.len() { fail .Invalid("connect too short") }
+  let proto_len = read_u16(pkt, off)
+  off = off + 2
+  let proto = sys.bytes_to_str(slice_bytes(pkt, off, off + proto_len)) ?? ""
+  if proto != "MQTT" { fail .Invalid("bad protocol name") }
+  off = off + proto_len
+  if off + 4 > pkt.len() { fail .Invalid("connect too short") }
+  let level = pkt[off]
+  if level != 4 { fail .Invalid("unsupported mqtt level") }
+  let flags = pkt[off + 1] as i64
+  let keep_alive = read_u16(pkt, off + 2)
+  off = off + 4
+  if off + 2 > pkt.len() { fail .Invalid("connect too short") }
+  let cid_len = read_u16(pkt, off)
+  off = off + 2
+  let cid = sys.bytes_to_str(slice_bytes(pkt, off, off + cid_len)) ?? ""
+  return MqttConnect { client_id: cid, keep_alive: keep_alive, clean_session: ((flags / 2) % 2) == 1 }
+}
+
+pub fn encode_connack(session_present: bool, return_code: u8) -> [u8] {
+  let sp: u8 = if session_present { 1 } else { 0 }
+  return [32, 2, sp, return_code]
+}
+
+pub fn encode_publish(p: MqttPublish) -> [u8] {
+  var body: [u8] = []
+  push_mqtt_str(mut body, p.topic)
+  if p.qos > 0 {
+    push_u16(mut body, p.packet_id)
+  }
+  for b in p.payload { body.push(b) }
+  let hdr = 48 + (p.qos % 4) * 2 + (if p.retain { 1 } else { 0 })
+  var pkt: [u8] = [to_u8(hdr)]
+  for b in encode_varint(body.len()) { pkt.push(b) }
+  for b in body { pkt.push(b) }
+  return pkt
+}
+
+pub fn decode_publish(pkt: [u8]) -> MqttPublish fails ParseError {
+  if pkt.len() < 4 { fail .Invalid("publish too short") }
+  let h = pkt[0] as i64
+  if h / 16 != 3 { fail .Invalid("not mqtt publish") }
+  let qos = (h / 2) % 4
+  let retain = (h % 2) == 1
+  let vi = decode_varint(pkt, 1)?
+  var off = 1 + vi.consumed
+  let end_pos = off + vi.value
+  if end_pos > pkt.len() { fail .Invalid("truncated publish") }
+  if off + 2 > end_pos { fail .Invalid("truncated publish") }
+  let tlen = read_u16(pkt, off)
+  off = off + 2
+  if off + tlen > end_pos { fail .Invalid("truncated publish") }
+  let topic = sys.bytes_to_str(slice_bytes(pkt, off, off + tlen)) ?? ""
+  off = off + tlen
+  var pid: i64 = 0
+  if qos > 0 {
+    if off + 2 > end_pos { fail .Invalid("truncated publish") }
+    pid = read_u16(pkt, off)
+    off = off + 2
+  }
+  let payload = slice_bytes(pkt, off, end_pos)
+  return MqttPublish { topic: topic, payload: payload, qos: qos, retain: retain, packet_id: pid }
+}
+
+pub fn encode_subscribe(s: MqttSubscribe) -> [u8] {
+  var body: [u8] = []
+  push_u16(mut body, s.packet_id)
+  push_mqtt_str(mut body, s.topic_filter)
+  body.push(to_u8(s.qos))
+  var pkt: [u8] = [130]
+  for b in encode_varint(body.len()) { pkt.push(b) }
+  for b in body { pkt.push(b) }
+  return pkt
+}
+
+pub fn encode_pingreq() -> [u8] { return [192, 0] }
+pub fn encode_pingresp() -> [u8] { return [208, 0] }
+pub fn encode_disconnect() -> [u8] { return [224, 0] }
+
+pub fn topic_matches(filter: str, topic: str) -> bool {
+  let fparts = filter.split("/")
+  let tparts = topic.split("/")
+  var i: i64 = 0
+  while i < fparts.len() {
+    let fp = fparts[i]
+    if fp == "#" { return true }
+    if i >= tparts.len() { return false }
+    if fp != "+" and fp != tparts[i] { return false }
+    i = i + 1
+  }
+  return i == tparts.len()
+}

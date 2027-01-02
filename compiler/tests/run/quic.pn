@@ -1,0 +1,517 @@
+import std.net
+import std.quic
+import std.tls
+
+fn bytes_to_ascii(data: [u8]) -> str {
+  return quic.bytes_to_str(data)
+}
+
+fn ascii_to_bytes(s: str) -> [u8] {
+  return quic.str_bytes(s)
+}
+
+fn expect_varint_err(buf: [u8], off: i64) -> bool {
+  let _v = quic.varint_decode(buf, off) catch _e {
+    return true
+  }
+  return false
+}
+
+fn expect_unprotect_err(keys: quic.PacketKeys, pn: u64, aad: [u8], ct: [u8]) -> bool {
+  let _p = quic.unprotect_payload(keys, pn, aad, ct) catch _e {
+    return true
+  }
+  return false
+}
+
+fn check(cond: bool, msg: str) {
+  if not cond {
+    print("FAIL: ${msg}")
+  }
+}
+
+fn test_varints() {
+  let v1 = quic.varint_encode(151288809941952652)
+  check(tls.hex_encode(v1) == "c2197c5eff14e88c", "rfc9000 A.1 8-byte encode")
+  let d1 = quic.varint_decode(v1, 0) catch _e { return }
+  check(d1.0 == 151288809941952652 and d1.1 == 8, "rfc9000 A.1 8-byte decode")
+
+  let v2 = quic.varint_encode(494878333)
+  check(tls.hex_encode(v2) == "9d7f3e7d", "rfc9000 A.1 4-byte encode")
+  let d2 = quic.varint_decode(v2, 0) catch _e { return }
+  check(d2.0 == 494878333 and d2.1 == 4, "rfc9000 A.1 4-byte decode")
+
+  let v3 = quic.varint_encode(15293)
+  check(tls.hex_encode(v3) == "7bbd", "rfc9000 A.1 2-byte encode")
+  let d3 = quic.varint_decode(v3, 0) catch _e { return }
+  check(d3.0 == 15293 and d3.1 == 2, "rfc9000 A.1 2-byte decode")
+
+  let v4 = quic.varint_encode(37)
+  check(tls.hex_encode(v4) == "25", "rfc9000 A.1 1-byte encode")
+  let d4 = quic.varint_decode(v4, 0) catch _e { return }
+  check(d4.0 == 37 and d4.1 == 1, "rfc9000 A.1 1-byte decode")
+
+  let non_min = tls.hex_decode("4025") catch _e { return }
+  let d5 = quic.varint_decode(non_min, 0) catch _e { return }
+  check(d5.0 == 37 and d5.1 == 2, "rfc9000 A.1 non-minimal 2-byte decode")
+
+  for val in [0 as u64, 63, 64, 16383, 16384, 1073741823, 1073741824, 4611686018427387903] {
+    let enc = quic.varint_encode(val)
+    let dec = quic.varint_decode(enc, 0) catch _e { return }
+    check(dec.0 == val and dec.1 == enc.len(), "varint boundary ${val}")
+  }
+
+  check(expect_varint_err([0x40], 0), "truncated varint rejected")
+  print("varints: ok")
+}
+
+fn test_headers() {
+  let dcid: [u8] = [0x83, 0x94, 0xc8, 0xf0, 0x3e, 0x51, 0x57, 0x08]
+  let scid: [u8] = [0x11, 0x22, 0x33, 0x44]
+  let token: [u8] = [0xaa, 0xbb]
+  let payload: [u8] = [0x01, 0x02, 0x03, 0x04]
+
+  let init_hdr = quic.LongHeader {
+    packet_type: .Initial,
+    version: quic.QUIC_VERSION_1,
+    dcid: dcid.clone(),
+    scid: scid.clone(),
+    token: token.clone(),
+    packet_number: 42,
+    pn_len: 2,
+    payload: payload.clone()
+  }
+  let init_wire = quic.encode_long_header(init_hdr) catch _e { return }
+  let init_dec = quic.decode_long_header(init_wire) catch _e { return }
+  check(init_dec.version == quic.QUIC_VERSION_1, "initial version")
+  check(tls.ct_equal(init_dec.dcid, dcid), "initial dcid")
+  check(tls.ct_equal(init_dec.scid, scid), "initial scid")
+  check(tls.ct_equal(init_dec.token, token), "initial token")
+  check(init_dec.packet_number == 42 and init_dec.pn_len == 2, "initial pn")
+  check(tls.ct_equal(init_dec.payload, payload), "initial payload")
+
+  let zrtt_hdr = quic.LongHeader {
+    packet_type: .ZeroRtt,
+    version: quic.QUIC_VERSION_1,
+    dcid: dcid.clone(),
+    scid: scid.clone(),
+    token: [],
+    packet_number: 1000,
+    pn_len: 2,
+    payload: payload.clone()
+  }
+  let zrtt_wire = quic.encode_long_header(zrtt_hdr) catch _e { return }
+  let zrtt_dec = quic.decode_long_header(zrtt_wire) catch _e { return }
+  check(zrtt_dec.packet_number == 1000 and tls.ct_equal(zrtt_dec.payload, payload), "0-rtt round-trip")
+
+  let hs_hdr = quic.LongHeader {
+    packet_type: .Handshake,
+    version: quic.QUIC_VERSION_1,
+    dcid: dcid.clone(),
+    scid: scid.clone(),
+    token: [],
+    packet_number: 7,
+    pn_len: 1,
+    payload: payload.clone()
+  }
+  let hs_wire = quic.encode_long_header(hs_hdr) catch _e { return }
+  let hs_dec = quic.decode_long_header(hs_wire) catch _e { return }
+  check(hs_dec.packet_number == 7 and tls.ct_equal(hs_dec.payload, payload), "handshake round-trip")
+
+  let tag16 = tls.hex_decode("000102030405060708090a0b0c0d0e0f") catch _e { return }
+  let retry_hdr = quic.LongHeader {
+    packet_type: .Retry,
+    version: quic.QUIC_VERSION_1,
+    dcid: dcid.clone(),
+    scid: scid.clone(),
+    token: token.clone(),
+    packet_number: 0,
+    pn_len: 0,
+    payload: tag16.clone()
+  }
+  let retry_wire = quic.encode_long_header(retry_hdr) catch _e { return }
+  let retry_dec = quic.decode_long_header(retry_wire) catch _e { return }
+  check(tls.ct_equal(retry_dec.token, token) and tls.ct_equal(retry_dec.payload, tag16), "retry round-trip")
+
+  let short_hdr = quic.ShortHeader {
+    spin: true,
+    key_phase: true,
+    dcid: dcid.clone(),
+    packet_number: 0x010203,
+    pn_len: 3,
+    payload: payload.clone()
+  }
+  let short_wire = quic.encode_short_header(short_hdr) catch _e { return }
+  let short_dec = quic.decode_short_header(short_wire, dcid.len()) catch _e { return }
+  check(short_dec.spin and short_dec.key_phase, "short header bits")
+  check(tls.ct_equal(short_dec.dcid, dcid), "short dcid")
+  check(short_dec.packet_number == 0x010203 and short_dec.pn_len == 3, "short pn")
+  check(tls.ct_equal(short_dec.payload, payload), "short payload")
+  print("headers: ok")
+}
+
+fn test_frames() {
+  let frames: [quic.QuicFrame] = [
+    .Ping,
+    .Ack(100, 25, 4),
+    .Crypto(0, ascii_to_bytes("clienthello")),
+    .Stream(4, 12, true, ascii_to_bytes("stream-data")),
+    .MaxData(65536),
+    .ConnectionClose(0x0A, "done")
+  ]
+  var wire = quic.encode_frames(frames)
+  wire.push(0x00)
+  let decoded = quic.decode_frames(wire) catch _e { return }
+  check(decoded.len() == 6, "decoded 6 frames")
+  match decoded[0] {
+    .Ping => {}
+    _ => { check(false, "expected Ping") }
+  }
+  match decoded[1] {
+    .Ack(l, d, f) => {
+      check(l == 100 and d == 25 and f == 4, "Ack fields")
+    }
+    _ => { check(false, "expected Ack") }
+  }
+  match decoded[2] {
+    .Crypto(off, data) => {
+      check(off == 0 and bytes_to_ascii(data) == "clienthello", "Crypto fields")
+    }
+    _ => { check(false, "expected Crypto") }
+  }
+  match decoded[3] {
+    .Stream(id, off, fin, data) => {
+      check(id == 4 and off == 12 and fin and bytes_to_ascii(data) == "stream-data", "Stream fields")
+    }
+    _ => { check(false, "expected Stream") }
+  }
+  match decoded[4] {
+    .MaxData(m) => {
+      check(m == 65536, "MaxData field")
+    }
+    _ => { check(false, "expected MaxData") }
+  }
+  match decoded[5] {
+    .ConnectionClose(code, reason) => {
+      check(code == 0x0A and reason == "done", "ConnectionClose fields")
+    }
+    _ => { check(false, "expected ConnectionClose") }
+  }
+  print("frames: ok")
+}
+
+fn test_crypto() {
+  let dcid = tls.hex_decode("8394c8f03e515708") catch _e { return }
+  let sec = quic.derive_initial_secrets(dcid) catch _e { return }
+  check(tls.hex_encode(sec.initial_secret) == "7db5df06e7a69e432496adedb00851923595221596ae2ae9fb8115c1e9ed0a44", "rfc9001 initial_secret")
+  check(tls.hex_encode(sec.client.secret) == "c00cf151ca5be075ed0ebfb5c80323c42d6b7db67881289af4008f1f6c357aea", "rfc9001 client secret")
+  check(tls.hex_encode(sec.client.key) == "1f369613dd76d5467730efcbe3b1a22d", "rfc9001 client key")
+  check(tls.hex_encode(sec.client.iv) == "fa044b2f42a3fd3b46fb255c", "rfc9001 client iv")
+  check(tls.hex_encode(sec.client.hp) == "9f50449e04a0e810283a1e9933adedd2", "rfc9001 client hp")
+  check(tls.hex_encode(sec.server.secret) == "3c199828fd139efd216c155ad844cc81fb82fa8d7446fa7d78be803acdda951b", "rfc9001 server secret")
+  check(tls.hex_encode(sec.server.key) == "cf3a5331653c364c88f0f379b6067e37", "rfc9001 server key")
+  check(tls.hex_encode(sec.server.iv) == "0ac1493ca1905853b0bba03e", "rfc9001 server iv")
+  check(tls.hex_encode(sec.server.hp) == "c206b8d9b9f0f37644430b490eeaa314", "rfc9001 server hp")
+
+  let aad: [u8] = [0xc0, 0x00, 0x00, 0x00, 0x01]
+  let pt = ascii_to_bytes("quic-secret-payload")
+  let ct = quic.protect_payload(sec.client, 2, aad, pt) catch _e { return }
+  let dec = quic.unprotect_payload(sec.client, 2, aad, ct) catch _e { return }
+  check(bytes_to_ascii(dec) == "quic-secret-payload", "aead round-trip")
+
+  var tampered = ct.clone()
+  tampered[0] = u8.from(((tampered[0] as u64) ^ 0x01) & 0xFF) ?? 0
+  check(expect_unprotect_err(sec.client, 2, aad, tampered), "tampered ciphertext rejected")
+  check(expect_unprotect_err(sec.client, 3, aad, ct), "wrong packet number rejected")
+
+  let pkt = quic.protect_long_packet(sec.client, quic.LongHeader {
+    packet_type: .Initial,
+    version: quic.QUIC_VERSION_1,
+    dcid: dcid,
+    scid: [0x01, 0x02],
+    token: [],
+    packet_number: 5,
+    pn_len: 2,
+    payload: pt
+  }) catch _e { return }
+  let unpkt = quic.unprotect_long_packet(sec.client, pkt) catch _e { return }
+  check(unpkt.packet_number == 5 and bytes_to_ascii(unpkt.payload) == "quic-secret-payload", "long packet protect/unprotect")
+  print("crypto: ok")
+}
+
+fn test_http3_qpack() {
+  let req_headers: [(str, str)] = [
+    (":method", "GET"),
+    (":scheme", "https"),
+    (":path", "/"),
+    (":authority", "example.com"),
+    ("x-custom", "hello")
+  ]
+  let q_req = quic.qpack_encode_headers(req_headers)
+  check(q_req[0] == 0 and q_req[1] == 0, "qpack prefix 00 00")
+  check(q_req[2] == 0xD1 and q_req[3] == 0xD7 and q_req[4] == 0xC1, "qpack static GET/https//")
+  let dec_req = quic.qpack_decode_headers(q_req) catch _e { return }
+  check(dec_req.len() == 5, "qpack req count")
+  check(dec_req[0].0 == ":method" and dec_req[0].1 == "GET", "qpack :method GET")
+  check(dec_req[1].0 == ":scheme" and dec_req[1].1 == "https", "qpack :scheme https")
+  check(dec_req[2].0 == ":path" and dec_req[2].1 == "/", "qpack :path /")
+  check(dec_req[3].0 == ":authority" and dec_req[3].1 == "example.com", "qpack :authority")
+  check(dec_req[4].0 == "x-custom" and dec_req[4].1 == "hello", "qpack literal header")
+
+  let resp_headers: [(str, str)] = [
+    (":method", "POST"),
+    (":status", "200"),
+    (":status", "404")
+  ]
+  let q_resp = quic.qpack_encode_headers(resp_headers)
+  check(q_resp[2] == 0xD4 and q_resp[3] == 0xD9 and q_resp[4] == 0xDB, "qpack static POST/200/404")
+  let dec_resp = quic.qpack_decode_headers(q_resp) catch _e { return }
+  check(dec_resp.len() == 3 and dec_resp[1].1 == "200" and dec_resp[2].1 == "404", "qpack resp decode")
+
+  let hf_headers = quic.h3_encode_frame(.Headers(q_req.clone()))
+  let hf_data = quic.h3_encode_frame(.Data(ascii_to_bytes("body")))
+  let hf_settings = quic.h3_encode_frame(.Settings([(1, 4096), (6, 16384)]))
+  let hf_goaway = quic.h3_encode_frame(.Goaway(4))
+
+  let d_h = quic.h3_decode_frame(hf_headers, 0) catch _e { return }
+  match d_h.0 {
+    .Headers(b) => { check(tls.ct_equal(b, q_req), "h3 Headers round-trip") }
+    _ => { check(false, "expected h3 Headers") }
+  }
+  let d_d = quic.h3_decode_frame(hf_data, 0) catch _e { return }
+  match d_d.0 {
+    .Data(b) => { check(bytes_to_ascii(b) == "body", "h3 Data round-trip") }
+    _ => { check(false, "expected h3 Data") }
+  }
+  let d_s = quic.h3_decode_frame(hf_settings, 0) catch _e { return }
+  match d_s.0 {
+    .Settings(ps) => {
+      check(ps.len() == 2 and ps[0].0 == 1 and ps[0].1 == 4096 and ps[1].0 == 6 and ps[1].1 == 16384, "h3 Settings round-trip")
+    }
+    _ => { check(false, "expected h3 Settings") }
+  }
+  let d_g = quic.h3_decode_frame(hf_goaway, 0) catch _e { return }
+  match d_g.0 {
+    .Goaway(id) => { check(id == 4, "h3 Goaway round-trip") }
+    _ => { check(false, "expected h3 Goaway") }
+  }
+  print("http3_qpack: ok")
+}
+
+fn test_udp_loopback() {
+  let server = net.udp("127.0.0.1", 0) catch _e {
+    check(false, "server udp bind")
+    return
+  }
+  let client = net.udp("127.0.0.1", 0) catch _e {
+    server.close()
+    check(false, "client udp bind")
+    return
+  }
+
+  let dcid: [u8] = [0x83, 0x94, 0xc8, 0xf0, 0x3e, 0x51, 0x57, 0x08]
+  let scid: [u8] = [0xde, 0xad, 0xbe, 0xef]
+  let c_sec = quic.derive_initial_secrets(dcid) catch _e {
+    server.close()
+    client.close()
+    return
+  }
+
+  let req_qpack = quic.qpack_encode_headers([
+    (":method", "GET"),
+    (":scheme", "https"),
+    (":path", "/"),
+    (":authority", "localhost")
+  ])
+  let req_h3 = quic.h3_encode_frame(.Headers(req_qpack))
+  let req_frames = quic.encode_frames([
+    .Crypto(0, ascii_to_bytes("CH")),
+    .Stream(0, 0, true, req_h3)
+  ])
+  let c_pkt = quic.protect_long_packet(c_sec.client, quic.LongHeader {
+    packet_type: .Initial,
+    version: quic.QUIC_VERSION_1,
+    dcid: dcid.clone(),
+    scid: scid.clone(),
+    token: [],
+    packet_number: 1,
+    pn_len: 1,
+    payload: req_frames
+  }) catch _e {
+    server.close()
+    client.close()
+    return
+  }
+
+  client.send("127.0.0.1", server.port, tls.hex_encode(c_pkt)) catch _e {
+    server.close()
+    client.close()
+    check(false, "udp client send")
+    return
+  }
+
+  let rx = server.receive(2000) catch _e {
+    server.close()
+    client.close()
+    check(false, "udp server receive")
+    return
+  }
+  let pkt_in = rx ?? net.Packet { text: "", host: "", port: 0 }
+  check(pkt_in.text != "", "server got udp packet")
+
+  let srv_wire = tls.hex_decode(pkt_in.text) catch _e {
+    server.close()
+    client.close()
+    return
+  }
+  let s_sec = quic.derive_initial_secrets(dcid) catch _e {
+    server.close()
+    client.close()
+    return
+  }
+  let srv_hdr = quic.unprotect_long_packet(s_sec.client, srv_wire) catch _e {
+    server.close()
+    client.close()
+    check(false, "server unprotect initial")
+    return
+  }
+  let srv_frames = quic.decode_frames(srv_hdr.payload) catch _e {
+    server.close()
+    client.close()
+    return
+  }
+  check(srv_frames.len() == 2, "server decoded 2 frames")
+  var got_method = ""
+  var got_path = ""
+  match srv_frames[1] {
+    .Stream(_id, _off, fin, data) => {
+      check(fin, "stream fin")
+      let h3f = quic.h3_decode_frame(data, 0) catch _e {
+        server.close()
+        client.close()
+        return
+      }
+      match h3f.0 {
+        .Headers(qb) => {
+          let hdrs = quic.qpack_decode_headers(qb) catch _e {
+            server.close()
+            client.close()
+            return
+          }
+          for h in hdrs {
+            if h.0 == ":method" { got_method = h.1 }
+            if h.0 == ":path" { got_path = h.1 }
+          }
+        }
+        _ => {}
+      }
+    }
+    _ => {}
+  }
+  check(got_method == "GET" and got_path == "/", "server received HTTP/3 GET /")
+
+  let resp_qpack = quic.qpack_encode_headers([(":status", "200")])
+  var resp_h3 = quic.h3_encode_frame(.Headers(resp_qpack))
+  resp_h3 = concat_resp(resp_h3, quic.h3_encode_frame(.Data(ascii_to_bytes("hello-quic"))))
+  let resp_frames = quic.encode_frames([
+    .Ack(1, 0, 0),
+    .Stream(0, 0, true, resp_h3)
+  ])
+  let s_pkt = quic.protect_short_packet(s_sec.server, quic.ShortHeader {
+    spin: false,
+    key_phase: false,
+    dcid: scid.clone(),
+    packet_number: 1,
+    pn_len: 1,
+    payload: resp_frames
+  }) catch _e {
+    server.close()
+    client.close()
+    return
+  }
+  server.send(pkt_in.host, pkt_in.port, tls.hex_encode(s_pkt)) catch _e {
+    server.close()
+    client.close()
+    check(false, "udp server send")
+    return
+  }
+
+  let rx2 = client.receive(2000) catch _e {
+    server.close()
+    client.close()
+    return
+  }
+  let pkt_resp = rx2 ?? net.Packet { text: "", host: "", port: 0 }
+  let cli_wire = tls.hex_decode(pkt_resp.text) catch _e {
+    server.close()
+    client.close()
+    return
+  }
+  let cli_hdr = quic.unprotect_short_packet(c_sec.server, cli_wire, scid.len()) catch _e {
+    server.close()
+    client.close()
+    check(false, "client unprotect response")
+    return
+  }
+  let cli_frames = quic.decode_frames(cli_hdr.payload) catch _e {
+    server.close()
+    client.close()
+    return
+  }
+  var got_status = ""
+  var got_body = ""
+  match cli_frames[1] {
+    .Stream(_id, _off, _fin, data) => {
+      let f1 = quic.h3_decode_frame(data, 0) catch _e {
+        server.close()
+        client.close()
+        return
+      }
+      match f1.0 {
+        .Headers(qb) => {
+          let hdrs = quic.qpack_decode_headers(qb) catch _e {
+            server.close()
+            client.close()
+            return
+          }
+          for h in hdrs {
+            if h.0 == ":status" { got_status = h.1 }
+          }
+        }
+        _ => {}
+      }
+      let f2 = quic.h3_decode_frame(data, f1.1) catch _e {
+        server.close()
+        client.close()
+        return
+      }
+      match f2.0 {
+        .Data(b) => { got_body = bytes_to_ascii(b) }
+        _ => {}
+      }
+    }
+    _ => {}
+  }
+  check(got_status == "200" and got_body == "hello-quic", "client received HTTP/3 200 hello-quic")
+
+  server.close()
+  client.close()
+  print("udp_loopback: ok")
+}
+
+fn concat_resp(a: [u8], b: [u8]) -> [u8] {
+  var out = a.clone()
+  for x in b {
+    out.push(x)
+  }
+  return out
+}
+
+fn main() {
+  test_varints()
+  test_headers()
+  test_frames()
+  test_crypto()
+  test_http3_qpack()
+  test_udp_loopback()
+}

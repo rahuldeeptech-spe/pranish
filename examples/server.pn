@@ -1,0 +1,31 @@
+import std.http
+
+fn worker(server: http.Server, visits: Mutex<i64>) {
+  while true {
+    let request = server.next() catch problem {
+      print("stopped: ${problem}")
+      return
+    }
+    var number = 0
+    visits.with(fn(mut n) => {
+      n += 1
+      number = n
+    })
+    match request.path {
+      "/" => request.html(200, "<h1>Namaste</h1><p>Visitor ${number}</p>")
+      "/count" => request.json(200, "{\"visits\":${number}}")
+      _ => request.text(404, "Page not found")
+    }
+  }
+}
+
+fn main() fails {
+  let server = http.listen_free("127.0.0.1", 8080)?
+  let visits = Mutex.new(0)
+  print("open http://127.0.0.1:${server.port}")
+  scope {
+    for _ in 0..8 {
+      spawn worker(server, visits)
+    }
+  }
+}

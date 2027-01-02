@@ -1,0 +1,9 @@
+fn main() {
+  var text = "a"
+  scope {
+    spawn {
+      text = "${text}b"
+    }
+  }
+  print(text)
+}

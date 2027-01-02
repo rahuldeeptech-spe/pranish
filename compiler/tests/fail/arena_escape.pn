@@ -1,0 +1,9 @@
+fn bad() -> Arena<i64> {
+  arena a {
+    let _h = a.add(1)
+    return a
+  }
+}
+
+fn main() {
+}

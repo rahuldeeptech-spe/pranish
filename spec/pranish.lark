@@ -1,0 +1,121 @@
+// ---- module and declarations ----
+module: (item (NL item)*)?
+item: attr* "pub"? decl
+attr: "@" NAME ("(" attr_arg ("," attr_arg)* ")")? NL?
+attr_arg: NAME | TYPE | STRING | INT
+?decl: import | alias | const | struct | enum | interface | impl | extern | fn | test
+import: "import" (path | QTYPE) ("as" NAME)?
+path: NAME ("." NAME)*
+const: "const" (fn | CONST ":" type "=" expr)
+alias: "type" TYPE "=" type
+struct: "struct" TYPE generics? "{" (field (sep field)* ","?)? "}"
+field: "pub"? NAME ":" type ("=" expr)?
+enum: "enum" TYPE generics? "{" variant (sep variant)* ","? "}"
+variant: TYPE ("(" type ("," type)* ")")?
+interface: "interface" TYPE generics? "{" (iface_item (NL iface_item)*)? "}"
+iface_item: "type" TYPE | signature
+impl: "impl" type ("for" type)? "{" (impl_item (NL impl_item)*)? "}"
+impl_item: "type" TYPE "=" type | method
+method: "pub"? "const"? fn
+extern: "extern" STRING "{" c_item (NL c_item)* "}"
+c_item: NAME STRING | signature
+test: "test" STRING block
+fn: signature block
+signature: "fn" NAME generics? "(" params? ")" ("->" type)? fails? needs?
+fails: "fails" (type ("|" type)*)?
+needs: "needs" type ("," type)*
+generics: "<" tparam ("," tparam)* ">"
+tparam: (TYPE | CONST) (":" type ("+" type)*)?
+params: param ("," param)* ","?
+param: MODE? "self" | MODE? NAME ":" type ("=" expr)?
+sep: NL | ","
+
+// ---- types ----
+type: basetype "?"?
+?basetype: tname ("<" type ("," type)* ">")?
+  | "[" type (";" INT)? "]"
+  | "*" type
+  | "(" type ("," type)+ ")"
+  | "fn" "(" (type ("," type)*)? ")" ("->" type)?
+tname: (TYPE | QTYPE | CONST | NAME) ("." TYPE)?
+
+// ---- statements ----
+block.2: "{" (stmt (NL stmt)*)? "}"
+?stmt: let | assign | jump | for | while | scope | arena
+  | unsafe | defer | assert | expr | caught
+let: ("let" | "var") target (":" type)? "=" value handler?
+target: NAME | "(" target ("," target)+ ")"
+handler: "catch" NAME block | "else" block
+caught: expr "catch" NAME block
+assign: expr ("=" | AUG_ASSIGN) value
+jump: "return" value? | "fail" expr | "break" | "continue"
+if: "if" ("let" NAME "=")? expr block ("else" (if | block))?
+for: "for" target ("," target)? "in" expr block
+while: "while" ("let" NAME "=")? expr block
+scope: "scope" block
+arena: "arena" NAME block
+unsafe: "unsafe" block
+defer: "defer" (block | assign | expr)
+assert: "assert" expr ("fails" pattern)?
+
+// ---- expressions: loosest binding first ----
+?expr: or | lambda | spawn
+lambda: "fn" "(" (lparam ("," lparam)*)? ")" ("->" type)? ("=>" value | "=>"? block)
+lparam: MODE? NAME (":" type)?
+spawn: "spawn" (block | postfix)
+?or: and ("or" and)*
+?and: not ("and" not)*
+?not: "not" not | compare
+?compare: coalesce (COMPARE coalesce)?
+?coalesce: range ("??" coalesce)?
+?range: sum (".." sum)?
+?sum: product (SUMOP product)*
+?product: cast (MULOP cast | "*" cast)*
+?cast: unary ("as" NAME)*
+?unary: ("-" | "~") unary | postfix
+?postfix: primary
+  | postfix "(" args? ")"    -> call
+  | postfix TARGS "(" args? ")" -> generic_call
+  | postfix "[" expr "]"     -> index
+  | postfix "." (NAME | TYPE | CONST | INT) -> member
+  | postfix "?"              -> propagate
+args: arg ("," arg)* ","?
+arg: (NAME ":")? MODE? value
+?primary: INT | FLOAT | STRING | MSTRING | "true" | "false" | "self" | NAME | CONST
+  | if
+  | "." TYPE                 -> variant_short
+  | (TYPE | QTYPE) "." (NAME | TYPE) -> variant_full
+  | (TYPE | QTYPE) "{" (init (sep init)* ","?)? "}" -> struct_lit
+  | "(" value ("," value)* ")"
+  | "[" (expr (";" expr | ("," expr)* ","?))? "]" -> list
+  | "{" (pair ("," pair)* ","?)? "}" -> map
+  | "comptime" (block | expr) -> comptime
+  | match
+pair: expr ":" expr
+?value: expr
+init: NAME ":" expr
+match: "match" expr "{" arm (NL arm)* "}"
+arm: pattern ("|" pattern)* ("if" expr)? "=>" (expr | block | jump)
+pattern: "_" | NAME | "-"? INT (".." "-"? INT)? | STRING | MSTRING | "true" | "false"
+  | (TYPE | QTYPE)? "." TYPE ("(" pattern ("," pattern)* ")")?
+
+// ---- tokens ----
+MODE.3: /(mut|take)\b/
+AUG_ASSIGN.3: "+=" | "-=" | "*=" | "/="
+TARGS.5: /<(?! )(?:[A-Za-z0-9_\[\], ]|<[A-Za-z0-9_\[\], ]*>)+>(?=\()/
+COMPARE.3: /==|!=|<=|>=|<(?!<)|>(?!>)/
+SUMOP: "+%" | "-%" | "+|" | "-|" | "+" | "|" | "^"
+  | /-(?![%|=>])/
+MULOP: "*%" | "/" | "%" | "&" | "<<" | ">>"
+TYPE: /[A-Z][A-Za-z0-9]*[a-z][A-Za-z0-9]*/
+CONST: /[A-Z][A-Z0-9_]*/
+QTYPE.2: /([a-z_][a-z0-9_]*\.)+[A-Z][A-Za-z0-9]*[a-z][A-Za-z0-9]*/
+NAME: /[a-z_][a-z0-9_]*/
+FLOAT.3: /[0-9][0-9_]*\.[0-9][0-9_]*([eE][+-]?[0-9]+)?/
+INT: /0x[0-9A-Fa-f_]+|0b[01_]+|[0-9][0-9_]*/
+MSTRING.4: /(sql|html|b)?"""\r?\n(?:(?![ \t]*""")(?:[^\n\\]|\\.)*\r?\n)*[ \t]*"""/
+STRING.3: /(sql|html|b)?"([^"\\\n]|\\.)*"/
+NL: /\n/
+COMMENT: /\/\/[^\n]*/
+%ignore COMMENT
+%ignore /[ \t]+/

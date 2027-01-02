@@ -1,0 +1,78 @@
+interface Show {
+  fn show(self) -> str
+}
+
+interface Before {
+  fn before(self, other: Self) -> bool
+}
+
+interface Grow {
+  fn grow(mut self, by: i64)
+}
+
+enum Shape { Circle(i64), Rect(i64, i64) }
+
+struct Player { name: str, score: i64 }
+
+struct Box<T> { value: T, opened: i64 }
+
+impl Show for Shape {
+  fn show(self) -> str {
+    return match self {
+      .Circle(r) => "circle ${r}"
+      .Rect(w, h) => "rect ${w}x${h}"
+    }
+  }
+}
+
+impl Show for Player {
+  fn show(self) -> str { return "${self.name}=${self.score}" }
+}
+
+impl Show for Box<T> {
+  fn show(self) -> str { return "box of ${self.value}" }
+}
+
+impl Before for Player {
+  fn before(self, other: Self) -> bool { return self.score > other.score }
+}
+
+impl Grow for Player {
+  fn grow(mut self, by: i64) { self.score += by }
+}
+
+fn all<T: Show>(items: [T]) -> str {
+  var parts: [str] = []
+  for x in items { parts.push(x.show()) }
+  return parts.join(", ")
+}
+
+fn sort_own<T: Before>(mut xs: [T]) {
+  var i = 1
+  while i < xs.len() {
+    var j = i
+    while j > 0 and xs[j].before(xs[j - 1]) {
+      let x = xs.remove(j)
+      xs.insert(j - 1, x)
+      j -= 1
+    }
+    i += 1
+  }
+}
+
+fn raise<T: Grow + Show>(mut who: T) -> str {
+  who.grow(10)
+  return who.show()
+}
+
+fn main() {
+  let shapes: [Shape] = [.Circle(1), .Rect(2, 3)]
+  print(all(shapes))
+  var team = [Player { name: "Asha", score: 2 }, Player { name: "Ravi", score: 9 }, Player { name: "Meena", score: 5 }]
+  sort_own(mut team)
+  print(all(team))
+  var first = team[0].clone()
+  print(raise(mut first))
+  print(all([Box { value: 1, opened: 0 }]))
+  print(Box { value: "tea", opened: 1 }.show())
+}

@@ -1,0 +1,12 @@
+enum AppError { Other(str) }
+fn a(x: bool) -> i64 fails IoError | AppError {
+  if x { fail .Other("mine") }
+  return 1
+}
+fn b(x: bool) -> i64 fails IoError | AppError {
+  if x { fail AppError.Other("mine") }
+  fail .NotFound("x")
+}
+fn main() {
+  print(a(true) ?? 0, b(true) ?? 0)
+}

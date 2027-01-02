@@ -1,0 +1,20 @@
+import std.protobuf
+
+fn main() {
+  var sub: [u8] = []
+  protobuf.encode_str_field(mut sub, 1, "nested-ok")
+  var msg: [u8] = []
+  protobuf.encode_varint_field(mut msg, 1, 150)
+  protobuf.encode_sint_field(mut msg, 2, -42)
+  protobuf.encode_str_field(mut msg, 3, "pranish-pb")
+  protobuf.encode_fixed32_field(mut msg, 4, 0x12345678)
+  protobuf.encode_bytes_field(mut msg, 5, sub)
+  let fields = protobuf.decode_message(msg)
+  print(fields.len() == 5)
+  print(fields[0].field_num == 1 and fields[0].varint == 150)
+  print(fields[1].field_num == 2 and protobuf.zigzag_decode(fields[1].varint) == -42)
+  print(fields[2].field_num == 3 and protobuf.field_str(fields[2]) == "pranish-pb")
+  print(fields[3].field_num == 4 and fields[3].varint == 0x12345678)
+  let sub_fields = protobuf.decode_message(fields[4].bytes)
+  print(sub_fields.len() == 1 and protobuf.field_str(sub_fields[0]) == "nested-ok")
+}

@@ -1,0 +1,8 @@
+13 37 13
+a b ABC abc
+["a", "b", "", "c"] ["a", "b"] [""]
+x+y+z ababab true
+true false true true
+"q" \ $ 	| ["quote \" and \n"]
+01234 01234x 01234y
+b/a/c

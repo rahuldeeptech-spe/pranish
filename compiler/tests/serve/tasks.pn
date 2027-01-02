@@ -1,0 +1,20 @@
+import std.time
+
+fn work(total: Atomic) {
+  let _old = total.add(1)
+}
+
+fn main() {
+  let total = Atomic.new(0)
+  scope {
+    for count in [300, 2000] {
+      for _i in 0..count {
+        spawn work(total)
+        time.sleep_ms(1)
+      }
+      print(count)
+      spawn work(total)
+      time.sleep_ms(1500)
+    }
+  }
+}

@@ -1,0 +1,134 @@
+import std.sys
+
+pub struct Conn {
+  id: i64
+}
+
+pub struct Listener {
+  id: i64
+  pub port: i64
+}
+
+pub struct Udp {
+  id: i64
+  pub port: i64
+}
+
+pub struct Packet {
+  pub text: str
+  pub host: str
+  pub port: i64
+}
+
+pub fn connect(host: str, port: i64) -> Conn fails IoError {
+  return Conn { id: sys.connect(host, port, 10000)? }
+}
+
+pub fn connect_secure(host: str, port: i64) -> Conn fails IoError {
+  let id = sys.connect(host, port, 10000)?
+  sys.secure(id, host) catch e {
+    sys.close(id)
+    fail e
+  }
+  return Conn { id: id }
+}
+
+pub fn listen(host: str, port: i64) -> Listener fails IoError {
+  let id = sys.serve(host, port)?
+  return Listener { id: id, port: sys.local_port(id) }
+}
+
+pub fn listen_free(host: str, preferred: i64) -> Listener fails IoError {
+  if preferred > 0 {
+    for port in preferred..preferred + 20 {
+      let server = listen(host, port) catch _busy {
+        continue
+      }
+      return server
+    }
+  }
+  return listen(host, 0)?
+}
+
+pub fn udp(host: str, port: i64) -> Udp fails IoError {
+  let id = sys.udp(host, port)?
+  return Udp { id: id, port: sys.local_port(id) }
+}
+
+pub fn resolve(name: str) -> [str] fails IoError {
+  return sys.resolve(name)?
+}
+
+pub fn is_open(host: str, port: i64, wait_ms: i64) -> bool {
+  let id = sys.connect(host, port, wait_ms) catch _closed {
+    return false
+  }
+  sys.close(id)
+  return true
+}
+
+pub fn open_ports(host: str, first: i64, last: i64, wait_ms: i64) -> [i64] {
+  var found: [i64] = []
+  for port in first..last + 1 {
+    if is_open(host, port, wait_ms) { found.push(port) }
+  }
+  return found
+}
+
+impl Listener {
+  pub fn accept(self) -> Conn fails IoError {
+    return Conn { id: sys.connection(self.id)? }
+  }
+
+  pub fn close(self) {
+    sys.close(self.id)
+  }
+}
+
+impl Conn {
+  pub fn send(self, text: str) fails IoError {
+    sys.send(self.id, text)?
+  }
+
+  pub fn send_line(self, text: str) fails IoError {
+    sys.send(self.id, "${text}\n")?
+  }
+
+  pub fn receive_line(self) -> str? fails IoError {
+    var got = sys.receive(self.id, true)?
+    return got.pop()
+  }
+
+  pub fn receive_all(self) -> str fails IoError {
+    var got = sys.receive(self.id, false)?
+    return got.pop() ?? ""
+  }
+
+  pub fn send_bytes(self, data: [u8]) fails IoError {
+    sys.send_bytes(self.id, data)?
+  }
+
+  pub fn receive_bytes(self, max: i64) -> [u8] fails IoError {
+    return sys.recv_bytes(self.id, max)?
+  }
+
+  pub fn close(self) {
+    sys.close(self.id)
+  }
+}
+
+impl Udp {
+  pub fn send(self, host: str, port: i64, text: str) fails IoError {
+    sys.send_to(self.id, host, port, text)?
+  }
+
+  pub fn receive(self, wait_ms: i64) -> Packet? fails IoError {
+    let got = sys.from(self.id, wait_ms)?
+    if got.is_empty() { return .None }
+    return Packet { text: got[0].clone(), host: got[1].clone(), port: i64.parse(got[2]) ?? 0 }
+  }
+
+  pub fn close(self) {
+    sys.close(self.id)
+  }
+}

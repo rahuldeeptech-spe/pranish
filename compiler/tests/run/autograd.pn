@@ -1,0 +1,262 @@
+import std.autograd
+import std.math
+import std.tensor
+
+fn fn_add(t: autograd.Tape, ins: [autograd.Var]) -> (autograd.Tape, autograd.Var)? {
+  let (t, z) = autograd.add(t, ins[0], ins[1]) else { return .None }
+  return autograd.sum(t, z)
+}
+
+fn fn_sub(t: autograd.Tape, ins: [autograd.Var]) -> (autograd.Tape, autograd.Var)? {
+  let (t, z) = autograd.sub(t, ins[0], ins[1]) else { return .None }
+  return autograd.sum(t, z)
+}
+
+fn fn_mul(t: autograd.Tape, ins: [autograd.Var]) -> (autograd.Tape, autograd.Var)? {
+  let (t, z) = autograd.mul(t, ins[0], ins[1]) else { return .None }
+  return autograd.sum(t, z)
+}
+
+fn fn_div(t: autograd.Tape, ins: [autograd.Var]) -> (autograd.Tape, autograd.Var)? {
+  let (t, z) = autograd.div(t, ins[0], ins[1]) else { return .None }
+  return autograd.sum(t, z)
+}
+
+fn fn_neg(t: autograd.Tape, ins: [autograd.Var]) -> (autograd.Tape, autograd.Var)? {
+  let (t, z) = autograd.neg(t, ins[0]) else { return .None }
+  return autograd.sum(t, z)
+}
+
+fn fn_pow(t: autograd.Tape, ins: [autograd.Var]) -> (autograd.Tape, autograd.Var)? {
+  let (t, z) = autograd.pow_const(t, ins[0], 2.5) else { return .None }
+  return autograd.sum(t, z)
+}
+
+fn fn_exp(t: autograd.Tape, ins: [autograd.Var]) -> (autograd.Tape, autograd.Var)? {
+  let (t, z) = autograd.exp(t, ins[0]) else { return .None }
+  return autograd.sum(t, z)
+}
+
+fn fn_log(t: autograd.Tape, ins: [autograd.Var]) -> (autograd.Tape, autograd.Var)? {
+  let (t, z) = autograd.log(t, ins[0]) else { return .None }
+  return autograd.sum(t, z)
+}
+
+fn fn_relu(t: autograd.Tape, ins: [autograd.Var]) -> (autograd.Tape, autograd.Var)? {
+  let (t, z) = autograd.relu(t, ins[0]) else { return .None }
+  return autograd.sum(t, z)
+}
+
+fn fn_sigmoid(t: autograd.Tape, ins: [autograd.Var]) -> (autograd.Tape, autograd.Var)? {
+  let (t, z) = autograd.sigmoid(t, ins[0]) else { return .None }
+  return autograd.sum(t, z)
+}
+
+fn fn_tanh(t: autograd.Tape, ins: [autograd.Var]) -> (autograd.Tape, autograd.Var)? {
+  let (t, z) = autograd.tanh(t, ins[0]) else { return .None }
+  return autograd.sum(t, z)
+}
+
+fn fn_mean(t: autograd.Tape, ins: [autograd.Var]) -> (autograd.Tape, autograd.Var)? {
+  return autograd.mean(t, ins[0])
+}
+
+fn fn_matmul(t: autograd.Tape, ins: [autograd.Var]) -> (autograd.Tape, autograd.Var)? {
+  let (t, z) = autograd.matmul(t, ins[0], ins[1]) else { return .None }
+  return autograd.sum(t, z)
+}
+
+fn fn_mse(t: autograd.Tape, ins: [autograd.Var]) -> (autograd.Tape, autograd.Var)? {
+  return autograd.mse_loss(t, ins[0], ins[1])
+}
+
+fn fn_ce(t: autograd.Tape, ins: [autograd.Var]) -> (autograd.Tape, autograd.Var)? {
+  return autograd.cross_entropy_loss(t, ins[0], ins[1])
+}
+
+fn max_diff_vec(a: [f64], b: [f64]) -> f64 {
+  if a.len() != b.len() { return 1000000.0 }
+  var peak = 0.0
+  for i in 0..a.len() {
+    peak = math.max(peak, math.abs(a[i] - b[i]))
+  }
+  return peak
+}
+
+fn check_pair(
+  name: str,
+  t: autograd.Tape,
+  ins: [autograd.Var],
+  f: fn(autograd.Tape, [autograd.Var]) -> (autograd.Tape, autograd.Var)?
+) -> bool {
+  let (tb, out) = f(t, ins) else {
+    print("fail forward ${name}")
+    return false
+  }
+  let tb = autograd.backward(tb, out)
+  for idx in 0..ins.len() {
+    if not t.nodes[ins[idx].id].req_grad { continue }
+    let ad = autograd.grads_1d(tb, ins[idx]) else {
+      print("fail ad grad ${name}")
+      return false
+    }
+    let fd = autograd.numerical_grad(t, ins, idx, f, 0.000001) else {
+      print("fail fd grad ${name}")
+      return false
+    }
+    let err = max_diff_vec(ad, fd)
+    if err >= 0.00001 {
+      print("fail tol ${name}")
+      print(err)
+      return false
+    }
+  }
+  return true
+}
+
+fn verify_gradients() -> bool {
+  let t = autograd.tape()
+  let (t, a) = autograd.param_mat(t, [[1.2, -0.7], [0.4, 2.1]]) else { return false }
+  let (t, b) = autograd.param_mat(t, [[0.8, 1.5], [-1.3, 0.9]]) else { return false }
+  let (t, pos) = autograd.param_mat(t, [[0.9, 1.7], [2.4, 0.6]]) else { return false }
+  let (t, v1) = autograd.param_vec(t, [-0.6, 0.3, 1.1])
+  let (t, v2) = autograd.param_vec(t, [1.4, -0.5, 0.8])
+  let (t, s1) = autograd.param_scalar(t, 1.35)
+  let (t, s2) = autograd.param_scalar(t, 2.25)
+  let (t, bias) = autograd.param_mat(t, [[0.3, -0.4]]) else { return false }
+  let (t, ce_target) = autograd.mat(t, [[1.0, 0.0], [0.0, 1.0]], true) else { return false }
+
+  if not check_pair("add_mat", t, [a.clone(), b.clone()], fn_add) { return false }
+  if not check_pair("sub_mat", t, [a.clone(), b.clone()], fn_sub) { return false }
+  if not check_pair("mul_mat", t, [a.clone(), b.clone()], fn_mul) { return false }
+  if not check_pair("div_mat", t, [a.clone(), b.clone()], fn_div) { return false }
+  if not check_pair("add_bcast", t, [a.clone(), bias.clone()], fn_add) { return false }
+  if not check_pair("mul_bcast", t, [a.clone(), s1.clone()], fn_mul) { return false }
+  if not check_pair("add_vec", t, [v1.clone(), v2.clone()], fn_add) { return false }
+  if not check_pair("mul_scalar", t, [s1.clone(), s2.clone()], fn_mul) { return false }
+  if not check_pair("neg", t, [a.clone()], fn_neg) { return false }
+  if not check_pair("pow_const", t, [pos.clone()], fn_pow) { return false }
+  if not check_pair("exp", t, [a.clone()], fn_exp) { return false }
+  if not check_pair("log", t, [pos.clone()], fn_log) { return false }
+  if not check_pair("relu", t, [a.clone()], fn_relu) { return false }
+  if not check_pair("sigmoid", t, [a.clone()], fn_sigmoid) { return false }
+  if not check_pair("tanh", t, [a.clone()], fn_tanh) { return false }
+  if not check_pair("mean", t, [v1.clone()], fn_mean) { return false }
+  if not check_pair("matmul", t, [a.clone(), b.clone()], fn_matmul) { return false }
+  if not check_pair("mse_loss", t, [a.clone(), b.clone()], fn_mse) { return false }
+  if not check_pair("ce_loss", t, [a.clone(), ce_target.clone()], fn_ce) { return false }
+  return true
+}
+
+fn verify_sgd() -> bool {
+  let t = autograd.tape()
+  let (t, w) = autograd.param_scalar(t, 4.0)
+  let (t, target) = autograd.scalar(t, 1.0, false)
+  var opt = autograd.sgd([w.clone()], 0.1)
+  let mark_id = autograd.mark(t)
+  var cur = t
+  for _step in 0..30 {
+    cur = autograd.rewind(cur, mark_id)
+    cur = autograd.sgd_zero_grad(cur, opt)
+    let (next_t, loss) = autograd.mse_loss(cur, w, target) else { return false }
+    cur = autograd.backward(next_t, loss)
+    let (cur2, opt2) = autograd.sgd_step(cur, opt)
+    cur = cur2
+    opt = opt2
+  }
+  let final_w = autograd.value(cur, w) else { return false }
+  return math.abs(final_w - 1.0) < 0.01
+}
+
+fn train_xor_adam() -> bool {
+  let t = autograd.tape()
+  let (t, w1) = autograd.param_mat(t, [[1.5, -1.3, 0.7, 1.1], [1.4, -1.6, -1.2, 0.5]]) else { return false }
+  let (t, b1) = autograd.param_mat(t, [[-0.5, 2.0, -0.2, -0.8]]) else { return false }
+  let (t, w2) = autograd.param_mat(t, [[1.2], [1.3], [-1.1], [-0.9]]) else { return false }
+  let (t, b2) = autograd.param_mat(t, [[-0.4]]) else { return false }
+  let (t, x) = autograd.mat(t, [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]], false) else { return false }
+  let (t, y) = autograd.mat(t, [[0.0], [1.0], [1.0], [0.0]], false) else { return false }
+
+  var opt = autograd.adam(t, [w1.clone(), b1.clone(), w2.clone(), b2.clone()], 0.05) else { return false }
+  let base = autograd.mark(t)
+  var cur = t
+  var final_loss = 1.0
+
+  for _epoch in 0..400 {
+    cur = autograd.rewind(cur, base)
+    cur = autograd.adam_zero_grad(cur, opt)
+    let (cur1, h_lin) = autograd.matmul(cur, x, w1) else { return false }
+    let (cur2, h_pre) = autograd.add(cur1, h_lin, b1) else { return false }
+    let (cur3, h) = autograd.tanh(cur2, h_pre) else { return false }
+    let (cur4, o_lin) = autograd.matmul(cur3, h, w2) else { return false }
+    let (cur5, o_pre) = autograd.add(cur4, o_lin, b2) else { return false }
+    let (cur6, pred) = autograd.sigmoid(cur5, o_pre) else { return false }
+    let (cur7, loss) = autograd.mse_loss(cur6, pred, y) else { return false }
+    let cur_loss = autograd.value(cur7, loss) else { return false }
+    final_loss = cur_loss
+    cur = autograd.backward(cur7, loss)
+    let (cur_next, opt_next) = autograd.adam_step(cur, opt)
+    cur = cur_next
+    opt = opt_next
+    if final_loss < 0.005 { break }
+  }
+
+  if final_loss >= 0.02 {
+    print("xor loss too high")
+    print(final_loss)
+    return false
+  }
+
+  let (e1, h_lin) = autograd.matmul(cur, x, w1) else { return false }
+  let (e2, h_pre) = autograd.add(e1, h_lin, b1) else { return false }
+  let (e3, h) = autograd.tanh(e2, h_pre) else { return false }
+  let (e4, o_lin) = autograd.matmul(e3, h, w2) else { return false }
+  let (e5, o_pre) = autograd.add(e4, o_lin, b2) else { return false }
+  let (e6, pred) = autograd.sigmoid(e5, o_pre) else { return false }
+  let preds = autograd.values_2d(e6, pred) else { return false }
+
+  let expected: [f64] = [0.0, 1.0, 1.0, 0.0]
+  for i in 0..4 {
+    let cls = if preds[i][0] >= 0.5 { 1.0 } else { 0.0 }
+    if cls != expected[i] {
+      print("xor misclassified")
+      return false
+    }
+  }
+  return true
+}
+
+fn verify_matmul_64() -> bool {
+  let a = tensor.random(64, 64, 17) else { return false }
+  let b = tensor.random(64, 64, 53) else { return false }
+  let ref_c = tensor.matmul(a, b) else { return false }
+  let tiled_c = tensor.matmul_tiled(a, b) else { return false }
+  let par_c = tensor.matmul_parallel(a, b) else { return false }
+  var peak_tiled = 0.0
+  var peak_par = 0.0
+  for i in 0..64 {
+    for j in 0..64 {
+      peak_tiled = math.max(peak_tiled, math.abs(ref_c[i][j] - tiled_c[i][j]))
+      peak_par = math.max(peak_par, math.abs(ref_c[i][j] - par_c[i][j]))
+    }
+  }
+  let ra = tensor.random(17, 23, 31) else { return false }
+  let rb = tensor.random(23, 19, 47) else { return false }
+  let r_ref = tensor.matmul(ra, rb) else { return false }
+  let r_tiled = tensor.matmul_tiled(ra, rb) else { return false }
+  let r_par = tensor.matmul_parallel(ra, rb) else { return false }
+  for i in 0..17 {
+    for j in 0..19 {
+      peak_tiled = math.max(peak_tiled, math.abs(r_ref[i][j] - r_tiled[i][j]))
+      peak_par = math.max(peak_par, math.abs(r_ref[i][j] - r_par[i][j]))
+    }
+  }
+  return peak_tiled < 0.000000001 and peak_par < 0.000000001
+}
+
+fn main() {
+  print(verify_gradients())
+  print(verify_sgd())
+  print(train_xor_adam())
+  print(verify_matmul_64())
+}

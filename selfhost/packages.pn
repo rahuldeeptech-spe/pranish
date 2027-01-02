@@ -1,0 +1,491 @@
+import std.fs
+import std.process
+
+struct Manifest {
+  name: str
+  version: str
+  deps: [str]
+  paths: [str]
+  fault: str
+}
+
+struct Pack {
+  name: str
+  version: str
+  dir: str
+  rel: str
+}
+
+pub struct Graph {
+  packs: [Pack]
+  open: [str]
+  names: [str]
+  done: [str]
+  fault: str
+}
+
+fn problem(code: str, en: str, hi: str) -> str {
+  return "${code}: ${en}\n${hi}"
+}
+
+fn join(dir: str, rel: str) -> str {
+  if rel.starts_with("/") or dir == "" or dir == "." { return rel }
+  return "${dir}/${rel}"
+}
+
+pub fn folder_of(path: str) -> str {
+  var i = path.byte_len() - 1
+  while i >= 0 {
+    if path.byte_at(i) == 47 { break }
+    i -= 1
+  }
+  if i <= 0 { return "." }
+  return path.slice(0, i)
+}
+
+fn normal(path: str) -> str {
+  var parts: [str] = []
+  for part in path.split("/") {
+    if part == "" or part == "." { continue }
+    if part == ".." {
+      let _ = parts.pop()
+      continue
+    }
+    parts.push(part)
+  }
+  return "/${parts.join("/")}"
+}
+
+fn here() -> str {
+  let out = process.run(["/bin/pwd", "-P"], "") catch _e { return "/" }
+  return out.out.trim()
+}
+
+fn absolute(path: str) -> str {
+  if path.starts_with("/") { return normal(path) }
+  return normal("${here()}/${path}")
+}
+
+fn without_note(line: str) -> str {
+  var quoted = false
+  var skip = false
+  var i = 0
+  while i < line.byte_len() {
+    let c = line.byte_at(i)
+    if skip {
+      skip = false
+    } else if quoted and c == 92 {
+      skip = true
+    } else if c == 34 {
+      quoted = not quoted
+    } else if c == 35 and not quoted {
+      return line.slice(0, i).trim()
+    }
+    i += 1
+  }
+  return line.trim()
+}
+
+fn split_at_equals(line: str) -> (str, str) {
+  var i = 0
+  while i < line.byte_len() {
+    if line.byte_at(i) == 61 {
+      return (line.slice(0, i).trim(), line.slice(i + 1, line.byte_len()).trim())
+    }
+    i += 1
+  }
+  return ("", "")
+}
+
+fn unquoted(value: str) -> str {
+  let n = value.byte_len()
+  if n < 2 or value.byte_at(0) != 34 or value.byte_at(n - 1) != 34 { return "" }
+  return value.slice(1, n - 1)
+}
+
+fn path_of(value: str) -> str {
+  let n = value.byte_len()
+  if n < 2 or value.byte_at(0) != 123 or value.byte_at(n - 1) != 125 { return "" }
+  let (key, rest) = split_at_equals(value.slice(1, n - 1).trim())
+  if key != "path" { return "" }
+  return unquoted(rest)
+}
+
+fn good_name(name: str) -> bool {
+  if name == "" or name == "std" { return false }
+  var i = 0
+  while i < name.byte_len() {
+    let c = name.byte_at(i)
+    let letter = (c >= 97 and c <= 122) or c == 95
+    let digit = c >= 48 and c <= 57
+    if not letter and not (digit and i > 0) { return false }
+    i += 1
+  }
+  return true
+}
+
+fn manifest(dir: str) -> Manifest {
+  var m = Manifest { name: "", version: "", deps: [], paths: [], fault: "" }
+  let file = join(dir, "pranish.toml")
+  let text = fs.read_text(file) catch _e {
+    m.fault = problem("E0161", "`${file}` has no pranish.toml", "`${file}` में pranish.toml नहीं है")
+    return m
+  }
+  var section = ""
+  var number = 0
+  for raw in text.split("\n") {
+    number += 1
+    let line = without_note(raw)
+    if line == "" { continue }
+    let bad = problem("E0160", "`${file}` line ${number} is not understood", "`${file}` की पंक्ति ${number} समझ नहीं आई")
+    if line.byte_at(0) == 91 {
+      if line.starts_with("[[") or not line.ends_with("]") or line.byte_len() < 3 {
+        m.fault = bad
+        return m
+      }
+      section = line.slice(1, line.byte_len() - 1).trim()
+      continue
+    }
+    if section == "" {
+      m.fault = bad
+      return m
+    }
+    if section != "package" and section != "dependencies" { continue }
+    let (key, value) = split_at_equals(line)
+    if key == "" {
+      m.fault = bad
+      return m
+    }
+    if section == "package" {
+      if key != "name" and key != "version" { continue }
+      let word = unquoted(value)
+      let again = if key == "name" { m.name != "" } else { m.version != "" }
+      if word == "" or again or (key == "name" and not good_name(word)) {
+        m.fault = bad
+        return m
+      }
+      if key == "name" { m.name = word } else { m.version = word }
+      continue
+    }
+    let path = path_of(value)
+    if path.contains("://") or path.starts_with("git@") or path.starts_with("git+") {
+      m.fault = problem("E0161", "`${path}` is not a folder on this computer; packages are not downloaded", "`${path}` इस कंप्यूटर का फ़ोल्डर नहीं है; पैकेज डाउनलोड नहीं होते")
+      return m
+    }
+    if path == "" or not good_name(key) or m.deps.contains(key) {
+      m.fault = problem("E0160", "`${file}` line ${number}: write a dependency as ${key} = { path = \"../folder\" }", "`${file}` पंक्ति ${number}: निर्भरता ऐसे लिखें: ${key} = { path = \"../folder\" }")
+      return m
+    }
+    m.deps.push(key)
+    m.paths.push(path)
+  }
+  if m.name == "" or m.version == "" {
+    m.fault = problem("E0160", "`${file}` needs a name and a version under [package]", "`${file}` में [package] के नीचे name और version चाहिए")
+  }
+  return m
+}
+
+fn relative(from: str, to: str) -> str {
+  let a = from.split("/")
+  let b = to.split("/")
+  var i = 0
+  while i < a.len() and i < b.len() and a[i] == b[i] {
+    i += 1
+  }
+  var parts: [str] = []
+  for _ in i..a.len() {
+    if from != "/" { parts.push("..") }
+  }
+  for j in i..b.len() {
+    if b[j] != "" { parts.push(b[j].clone()) }
+  }
+  if parts.is_empty() { return "." }
+  return parts.join("/")
+}
+
+impl Graph {
+  fn visit(mut self, root: str, dir: str, expected: str) {
+    if self.fault != "" { return }
+    if self.open.contains(dir) {
+      var chain: [str] = []
+      var on = false
+      for i in 0..self.open.len() {
+        if self.open[i] == dir { on = true }
+        if on { chain.push(self.names[i].clone()) }
+      }
+      chain.push(chain[0].clone())
+      self.fault = problem("E0162", "packages depend on each other in a circle: ${chain.join(" -> ")}", "पैकेज एक-दूसरे पर घूमकर निर्भर हैं: ${chain.join(" -> ")}")
+      return
+    }
+    let m = manifest(dir)
+    if m.fault != "" {
+      self.fault = m.fault.clone()
+      return
+    }
+    if expected != "" and m.name != expected {
+      self.fault = problem("E0161", "`${dir}` is package `${m.name}`, not `${expected}`", "`${dir}` में पैकेज `${m.name}` है, `${expected}` नहीं")
+      return
+    }
+    if self.done.contains(dir) { return }
+    self.open.push(dir)
+    self.names.push(m.name.clone())
+    for i in 0..m.deps.len() {
+      let child = absolute(join(dir, m.paths[i]))
+      if not fs.exists(join(child, "pranish.toml")) {
+        self.fault = problem("E0161", "the folder `${m.paths[i]}` for package `${m.deps[i]}` was not found or has no pranish.toml", "पैकेज `${m.deps[i]}` का फ़ोल्डर `${m.paths[i]}` नहीं मिला या उसमें pranish.toml नहीं है")
+        return
+      }
+      self.visit(root, child, m.deps[i].clone())
+      if self.fault != "" { return }
+    }
+    let _ = self.open.pop()
+    let _ = self.names.pop()
+    self.done.push(dir)
+    if dir == root { return }
+    var twice = false
+    for p in self.packs {
+      if p.name == m.name and p.dir != dir { twice = true }
+    }
+    if twice {
+      self.fault = problem("E0161", "package `${m.name}` is listed in two folders", "पैकेज `${m.name}` दो फ़ोल्डरों में है")
+      return
+    }
+    self.packs.push(Pack { name: m.name.clone(), version: m.version.clone(), dir: dir, rel: relative(root, dir) })
+  }
+}
+
+fn graph(root: str) -> Graph {
+  var g = Graph { packs: [], open: [], names: [], done: [], fault: "" }
+  let top = absolute(root)
+  g.visit(top, top, "")
+  return g
+}
+
+fn before(a: str, b: str) -> bool {
+  var i = 0
+  while i < a.byte_len() and i < b.byte_len() {
+    if a.byte_at(i) != b.byte_at(i) { return a.byte_at(i) < b.byte_at(i) }
+    i += 1
+  }
+  return a.byte_len() < b.byte_len()
+}
+
+fn sorted(items: [str]) -> [str] {
+  var out: [str] = []
+  for item in items {
+    var at = 0
+    while at < out.len() and before(out[at], item) {
+      at += 1
+    }
+    out.insert(at, item.clone())
+  }
+  return out
+}
+
+fn push_length(mut bytes: [u8], n: i64) {
+  var shift = 56
+  while shift >= 0 {
+    bytes.push(u8.from((n >> shift) & 255) ?? 0)
+    shift -= 8
+  }
+}
+
+fn turn(x: i64, n: i64) -> i64 {
+  return ((x >> n) | (x << (32 - n))) & 4294967295
+}
+
+fn round_words() -> [i64] {
+  return [
+    1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221,
+    3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580,
+    3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986,
+    2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895,
+    666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037,
+    2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344,
+    430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779,
+    1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298
+  ]
+}
+
+fn sha256_hex(take message: [u8]) -> str {
+  let bits = message.len() * 8
+  var data = message
+  data.push(128)
+  while data.len() % 64 != 56 {
+    data.push(0)
+  }
+  push_length(mut data, bits)
+  let k = round_words()
+  var state = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
+  var block = 0
+  while block < data.len() {
+    var w: [i64] = []
+    for i in 0..16 {
+      var word = 0
+      for j in 0..4 {
+        word = (word << 8) | (i64.from(data[block + i * 4 + j]) ?? 0)
+      }
+      w.push(word)
+    }
+    for i in 16..64 {
+      let s0 = turn(w[i - 15], 7) ^ turn(w[i - 15], 18) ^ (w[i - 15] >> 3)
+      let s1 = turn(w[i - 2], 17) ^ turn(w[i - 2], 19) ^ (w[i - 2] >> 10)
+      w.push((w[i - 16] + s0 + w[i - 7] + s1) & 4294967295)
+    }
+    var a = state[0]
+    var b = state[1]
+    var c = state[2]
+    var d = state[3]
+    var e = state[4]
+    var f = state[5]
+    var g = state[6]
+    var h = state[7]
+    for i in 0..64 {
+      let big1 = turn(e, 6) ^ turn(e, 11) ^ turn(e, 25)
+      let pick = (e & f) ^ ((e ^ 4294967295) & g)
+      let first = (h + big1 + pick + k[i] + w[i]) & 4294967295
+      let big0 = turn(a, 2) ^ turn(a, 13) ^ turn(a, 22)
+      let most = (a & b) ^ (a & c) ^ (b & c)
+      h = g
+      g = f
+      f = e
+      e = (d + first) & 4294967295
+      d = c
+      c = b
+      b = a
+      a = (first + big0 + most) & 4294967295
+    }
+    let mixed = [a, b, c, d, e, f, g, h]
+    for i in 0..8 {
+      state[i] = (state[i] + mixed[i]) & 4294967295
+    }
+    block += 64
+  }
+  let digits = "0123456789abcdef"
+  var out = ""
+  for word in state {
+    for i in 0..8 {
+      let v = (word >> (28 - i * 4)) & 15
+      out = "${out}${digits.slice(v, v + 1)}"
+    }
+  }
+  return out
+}
+
+fn hash_folder(dir: str) -> str? {
+  let found = process.run(["/usr/bin/find", dir, "(", "-type", "f", "-o", "-type", "l", ")"], "") catch _e { return .None }
+  if found.code != 0 { return .None }
+  var names: [str] = []
+  for path in found.out.split("\n") {
+    if path.byte_len() <= dir.byte_len() + 1 { continue }
+    let rel = path.slice(dir.byte_len() + 1, path.byte_len())
+    if rel.ends_with(".pn") or rel == "pranish.toml" { names.push(rel) }
+  }
+  var bytes: [u8] = []
+  for rel in sorted(names) {
+    let data = fs.read_text("${dir}/${rel}") catch _e { return .None }
+    push_length(mut bytes, rel.byte_len())
+    for i in 0..rel.byte_len() {
+      bytes.push(u8.from(rel.byte_at(i)) ?? 0)
+    }
+    push_length(mut bytes, data.byte_len())
+    for i in 0..data.byte_len() {
+      bytes.push(u8.from(data.byte_at(i)) ?? 0)
+    }
+  }
+  return .Some(sha256_hex(take bytes))
+}
+
+fn escaped(s: str) -> str {
+  return s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
+}
+
+fn entries(g: Graph) -> [str]? {
+  var keys: [str] = []
+  var blocks: Map<str, str> = Map.new()
+  for p in g.packs {
+    let sha = hash_folder(p.dir) else { return .None }
+    let key = "${p.name}\n${p.rel}"
+    keys.push(key)
+    blocks[key] = "[[package]]\nname = \"${escaped(p.name)}\"\nversion = \"${escaped(p.version)}\"\npath = \"${escaped(p.rel)}\"\nsha256 = \"${sha}\"\n"
+  }
+  var out: [str] = []
+  for key in sorted(keys) {
+    out.push(blocks[key].clone())
+  }
+  return .Some(out)
+}
+
+fn blocks_of(text: str) -> [str] {
+  var out: [str] = []
+  var fields: [str] = []
+  var open = false
+  for raw in text.split("\n") {
+    let line = without_note(raw)
+    if line == "" { continue }
+    if line == "[[package]]" {
+      if open { out.push(sorted(fields).join("\n")) }
+      fields = []
+      open = true
+      continue
+    }
+    let (key, value) = split_at_equals(line)
+    fields.push("${key}=${value}")
+  }
+  if open { out.push(sorted(fields).join("\n")) }
+  return sorted(out)
+}
+
+pub fn check(entry: str) -> str {
+  let root = folder_of(entry)
+  if not fs.exists(join(root, "pranish.toml")) { return "" }
+  let g = graph(root)
+  if g.fault != "" { return g.fault.clone() }
+  let lock = join(root, "pranish.lock")
+  if not fs.exists(lock) { return "" }
+  let unread = problem("E0163", "`pranish.lock` cannot be read. Run `pranish lock` again.", "`pranish.lock` पढ़ी नहीं जा सकी। फिर से `pranish lock` चलाएँ।")
+  let text = fs.read_text(lock) catch _e { return unread }
+  let want = entries(g) else { return unread }
+  let had = blocks_of(text).join("\n\n")
+  if had != blocks_of(want.join("")).join("\n\n") {
+    return problem("E0163", "`pranish.lock` does not match the packages. Run `pranish lock` again.", "`pranish.lock` पैकेजों से मेल नहीं खाता। फिर से `pranish lock` चलाएँ।")
+  }
+  return ""
+}
+
+pub fn write_lock(entry: str) -> str {
+  let root = folder_of(entry)
+  let g = graph(root)
+  if g.fault != "" { return g.fault.clone() }
+  let cannot = problem("E0163", "`pranish.lock` could not be written", "`pranish.lock` लिखी नहीं जा सकी")
+  let want = entries(g) else { return cannot }
+  fs.write_text(join(root, "pranish.lock"), want.join("")) catch _e { return cannot }
+  return ""
+}
+
+pub fn file_for(dir: str, mod_path: str) -> str {
+  if not fs.exists(join(dir, "pranish.toml")) { return "" }
+  let m = manifest(dir)
+  if m.fault != "" { return "" }
+  let parts = mod_path.split(".")
+  for i in 0..m.deps.len() {
+    if m.deps[i] != parts[0] { continue }
+    var rest: [str] = []
+    for j in 1..parts.len() {
+      rest.push(parts[j].clone())
+    }
+    let name = if rest.is_empty() { "lib" } else { rest.join("/") }
+    return "${absolute(join(dir, m.paths[i]))}/${name}.pn"
+  }
+  return ""
+}
+
+pub fn prefix_of(root: str, path: str) -> str {
+  var stem = path.slice(folder_of(path).byte_len() + 1, path.byte_len())
+  if stem.ends_with(".pn") { stem = stem.slice(0, stem.byte_len() - 3) }
+  let dir = folder_of(path)
+  if not path.starts_with("/") or not fs.exists(join(dir, "pranish.toml")) or dir == absolute(root) { return "" }
+  let m = manifest(dir)
+  if m.fault != "" { return "" }
+  return if stem == "lib" { m.name.clone() } else { "${m.name}_${stem}" }
+}

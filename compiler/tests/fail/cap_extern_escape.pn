@@ -1,0 +1,13 @@
+extern "C" {
+  fn puts(s: str) -> i32
+}
+
+fn say() {
+  unsafe { let _ = puts("escaped") }
+}
+
+fn tidy() needs Pure {
+  say()
+}
+
+fn main() { tidy() }

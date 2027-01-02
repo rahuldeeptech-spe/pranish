@@ -1,0 +1,10 @@
+["a=1", "b=2"] ["2=2"]
+9 pear 1.5
+-1
+2 1
+Stack { items: ["a", "b"] } [2, 3]
+[5] 7 x
+[[4, 4], [4, 4]] [[1], [1]]
+Pair { left: 1, right: "one" } Pair { left: "one", right: 1 } 2
+2 Node("root", [Leaf, Node("kid", [])])
+true false

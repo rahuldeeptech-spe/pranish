@@ -1,0 +1,4 @@
+fn main() {
+  let a: Atomic<i64> = Atomic.new(0)
+  print(a.load())
+}

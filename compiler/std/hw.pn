@@ -1,0 +1,201 @@
+import std.env
+import std.fs
+import std.gpu
+import std.process
+import std.sys
+
+pub struct HardwareInfo {
+  pub os: str
+  pub arch: str
+  pub cpu_cores: i64
+  pub ram_mb: i64
+  pub cpu_brand: str
+  pub simd: [str]
+  pub gpu: str?
+}
+
+fn run_out(command: [str]) -> str? {
+  let res = process.run(command, "") catch _e { return .None }
+  if res.code != 0 { return .None }
+  let out = res.out.trim()
+  if out.is_empty() { return .None }
+  return .Some(out)
+}
+
+fn read_opt(path: str) -> str? {
+  let text = fs.read_text(path) catch _e { return .None }
+  return .Some(text)
+}
+
+fn sysctl_text(key: str) -> str? {
+  return run_out(["sysctl", "-n", key])
+}
+
+fn sysctl_flag(key: str) -> bool {
+  let val = sysctl_text(key) ?? ""
+  return val == "1"
+}
+
+fn first_int(text: str) -> i64? {
+  var digits = ""
+  var started = false
+  for c in text.chars() {
+    if "0123456789".contains(c) {
+      digits = "${digits}${c}"
+      started = true
+    } else if started {
+      break
+    }
+  }
+  if digits.is_empty() { return .None }
+  let n = i64.parse(digits) catch _e { return .None }
+  return .Some(n)
+}
+
+fn key_value(line: str, key: str) -> str? {
+  let at = line.find(":") else { return .None }
+  let left = line.slice(0, at).trim()
+  if left != key { return .None }
+  return .Some(line.slice(at + 1, line.byte_len()).trim())
+}
+
+fn has_token(line: str, wanted: str) -> bool {
+  for part in line.split(" ") {
+    if part == wanted { return true }
+  }
+  return false
+}
+
+fn add_unique(mut items: [str], item: str) {
+  if not items.contains(item) { items.push(item) }
+}
+
+pub fn os() -> str {
+  return sys.platform()
+}
+
+pub fn arch() -> str {
+  let plat = os()
+  if plat == "windows" {
+    let raw = env.get("PROCESSOR_ARCHITEW6432") ?? env.get("PROCESSOR_ARCHITECTURE") ?? ""
+    let low = raw.trim().lower()
+    if low == "amd64" or low == "x86_64" { return "x86_64" }
+    if low == "arm64" or low == "aarch64" { return "arm64" }
+    if not low.is_empty() { return low }
+    return "unknown"
+  }
+  let u = run_out(["uname", "-m"])
+  match u {
+    .Some(v) => return v
+    .None => {}
+  }
+  let fallback = env.get("HOSTTYPE") ?? ""
+  if not fallback.is_empty() { return fallback }
+  return "unknown"
+}
+
+pub fn cpu_cores() -> i64 {
+  let plat = os()
+  if plat == "macos" {
+    let v = sysctl_text("hw.ncpu") ?? ""
+    let n = i64.parse(v) ?? 0
+    if n > 0 { return n }
+  } else if plat == "linux" {
+    let text = read_opt("/proc/cpuinfo") ?? ""
+    var count = 0
+    for line in text.lines() {
+      let _v = key_value(line, "processor") else { continue }
+      count += 1
+    }
+    if count > 0 { return count }
+    let nproc = i64.parse(run_out(["nproc"]) ?? "") ?? 0
+    if nproc > 0 { return nproc }
+  } else if plat == "windows" {
+    let n = i64.parse(env.get("NUMBER_OF_PROCESSORS") ?? "") ?? 0
+    if n > 0 { return n }
+  }
+  return 1
+}
+
+pub fn ram_mb() -> i64 {
+  let plat = os()
+  if plat == "macos" {
+    let v = sysctl_text("hw.memsize") ?? ""
+    let bytes = i64.parse(v) ?? 0
+    if bytes > 0 { return bytes / 1048576 }
+  } else if plat == "linux" {
+    let text = read_opt("/proc/meminfo") ?? ""
+    for line in text.lines() {
+      let v = key_value(line, "MemTotal") else { continue }
+      let kb = first_int(v) ?? 0
+      if kb > 0 { return kb / 1024 }
+    }
+  }
+  return 0
+}
+
+pub fn cpu_brand() -> str {
+  let plat = os()
+  if plat == "macos" {
+    let b = sysctl_text("machdep.cpu.brand_string") ?? ""
+    if not b.is_empty() { return b }
+  } else if plat == "linux" {
+    let text = read_opt("/proc/cpuinfo") ?? ""
+    for key in ["model name", "Hardware", "Model", "Processor"] {
+      for line in text.lines() {
+        let v = key_value(line, key) else { continue }
+        if not v.is_empty() { return v }
+      }
+    }
+  } else if plat == "windows" {
+    let b = (env.get("PROCESSOR_IDENTIFIER") ?? "").trim()
+    if not b.is_empty() { return b }
+  }
+  return arch()
+}
+
+pub fn simd() -> [str] {
+  var out: [str] = []
+  let plat = os()
+  if plat == "macos" {
+    if sysctl_flag("hw.optional.neon") { add_unique(mut out, "NEON") }
+    let f1 = (sysctl_text("machdep.cpu.features") ?? "").upper()
+    let f2 = (sysctl_text("machdep.cpu.leaf7_features") ?? "").upper()
+    if sysctl_flag("hw.optional.avx2_0") or has_token(f2, "AVX2") { add_unique(mut out, "AVX2") }
+    if sysctl_flag("hw.optional.avx512f") or has_token(f2, "AVX512F") { add_unique(mut out, "AVX512") }
+    if sysctl_flag("hw.optional.sse4_2") or has_token(f1, "SSE4.2") { add_unique(mut out, "SSE4.2") }
+    return out
+  }
+  if plat == "linux" {
+    let text = read_opt("/proc/cpuinfo") ?? ""
+    for line in text.lines() {
+      let raw = key_value(line, "flags") ?? key_value(line, "Features") else { continue }
+      let low = raw.lower()
+      if has_token(low, "asimd") or has_token(low, "neon") { add_unique(mut out, "NEON") }
+      if has_token(low, "avx2") { add_unique(mut out, "AVX2") }
+      if has_token(low, "avx512f") { add_unique(mut out, "AVX512") }
+      if has_token(low, "sse4_2") { add_unique(mut out, "SSE4.2") }
+      break
+    }
+  }
+  return out
+}
+
+pub fn gpu_name() -> str? {
+  let name = gpu.name() catch _e { return .None }
+  let t = name.trim()
+  if t.is_empty() { return .None }
+  return .Some(t)
+}
+
+pub fn info() -> HardwareInfo {
+  return HardwareInfo {
+    os: os(),
+    arch: arch(),
+    cpu_cores: cpu_cores(),
+    ram_mb: ram_mb(),
+    cpu_brand: cpu_brand(),
+    simd: simd(),
+    gpu: gpu_name()
+  }
+}

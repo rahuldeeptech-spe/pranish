@@ -1,0 +1,10 @@
+import std.ui
+
+fn main() fails {
+  let window = ui.open()?
+  scope {
+    spawn {
+      print(window)
+    }
+  }
+}

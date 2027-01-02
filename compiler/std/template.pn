@@ -1,0 +1,157 @@
+import std.sys
+
+fn slice_s(s: str, start: i64, end_pos: i64) -> str {
+  var out: [u8] = []
+  var i = start
+  while i < end_pos and i < s.byte_len() {
+    out.push(s.byte_at(i))
+    i = i + 1
+  }
+  return sys.bytes_to_str(out) ?? ""
+}
+
+fn find_sub(s: str, pat: str, start: i64) -> i64 {
+  let n = s.byte_len()
+  let m = pat.byte_len()
+  if m == 0 { return start }
+  if start < 0 { return -1 }
+  var i = start
+  while i + m <= n {
+    var ok = true
+    var j: i64 = 0
+    while j < m {
+      if s.byte_at(i + j) != pat.byte_at(j) {
+        ok = false
+        break
+      }
+      j = j + 1
+    }
+    if ok { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+pub fn escape_html(s: str) -> str {
+  var out: [u8] = []
+  var i: i64 = 0
+  while i < s.byte_len() {
+    let b = s.byte_at(i)
+    if b == 38 {
+      for c in [38 as u8, 97, 109, 112, 59] { out.push(c) }
+    } else if b == 60 {
+      for c in [38 as u8, 108, 116, 59] { out.push(c) }
+    } else if b == 62 {
+      for c in [38 as u8, 103, 116, 59] { out.push(c) }
+    } else if b == 34 {
+      for c in [38 as u8, 113, 117, 111, 116, 59] { out.push(c) }
+    } else {
+      out.push(b)
+    }
+    i = i + 1
+  }
+  return sys.bytes_to_str(out) ?? ""
+}
+
+pub fn unescape_html(s: str) -> str {
+  var out = s.replace("&lt;", "<")
+  out = out.replace("&gt;", ">")
+  out = out.replace("&quot;", "\"")
+  out = out.replace("&amp;", "&")
+  return out
+}
+
+pub fn render(tpl: str, vars: Map<str, str>, lists: Map<str, [str]>) -> str {
+  var out = ""
+  var pos: i64 = 0
+  let n = tpl.byte_len()
+  while pos < n {
+    let open = find_sub(tpl, "{{", pos)
+    if open < 0 {
+      let tail = slice_s(tpl, pos, n)
+      out = "${out}${tail}"
+      break
+    }
+    let pre = slice_s(tpl, pos, open)
+    out = "${out}${pre}"
+    if open + 2 < n and tpl.byte_at(open + 2) == 123 {
+      let close3 = find_sub(tpl, "}}}", open + 3)
+      if close3 < 0 {
+        let tail = slice_s(tpl, open, n)
+        out = "${out}${tail}"
+        break
+      }
+      let key = slice_s(tpl, open + 3, close3).trim()
+      let val = vars.get(key) ?? ""
+      out = "${out}${val}"
+      pos = close3 + 3
+      continue
+    }
+    let close = find_sub(tpl, "}}", open + 2)
+    if close < 0 {
+      let tail = slice_s(tpl, open, n)
+      out = "${out}${tail}"
+      break
+    }
+    let tag = slice_s(tpl, open + 2, close).trim()
+    if tag.starts_with("#if ") {
+      let cond_key = slice_s(tag, 4, tag.byte_len()).trim()
+      let end_if = find_sub(tpl, "{{/if}}", close + 2)
+      if end_if < 0 {
+        let tail = slice_s(tpl, open, n)
+        out = "${out}${tail}"
+        break
+      }
+      let body = slice_s(tpl, close + 2, end_if)
+      let cv = vars.get(cond_key) ?? ""
+      if cv.byte_len() > 0 and cv != "false" and cv != "0" {
+        let rendered = render(body, vars, lists)
+        out = "${out}${rendered}"
+      }
+      pos = end_if + 7
+      continue
+    }
+    if tag.starts_with("#each ") {
+      let list_key = slice_s(tag, 6, tag.byte_len()).trim()
+      let end_each = find_sub(tpl, "{{/each}}", close + 2)
+      if end_each < 0 {
+        let tail = slice_s(tpl, open, n)
+        out = "${out}${tail}"
+        break
+      }
+      let body = slice_s(tpl, close + 2, end_each)
+      if lists.has(list_key) {
+        let items = lists[list_key].clone()
+        for it in items {
+          var sub_vars = vars.clone()
+          sub_vars.set(".", it)
+          let rendered = render(body, sub_vars, lists)
+          out = "${out}${rendered}"
+        }
+      }
+      pos = end_each + 9
+      continue
+    }
+    let val = escape_html(vars.get(tag) ?? "")
+    out = "${out}${val}"
+    pos = close + 2
+  }
+  return out
+}
+
+pub fn render_simple(tpl: str, vars: Map<str, str>) -> str {
+  var empty: Map<str, [str]> = {}
+  return render(tpl, vars, empty)
+}
+
+pub fn has_var(vars: Map<str, str>, key: str) -> bool {
+  return vars.has(key)
+}
+
+pub fn var_or(vars: Map<str, str>, key: str, default_val: str) -> str {
+  return vars.get(key) ?? default_val
+}
+
+pub fn is_empty_template(tpl: str) -> bool {
+  return tpl.byte_len() == 0
+}

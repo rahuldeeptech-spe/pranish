@@ -1,0 +1,69 @@
+struct Point { x: i64, y: i64 }
+
+struct Path { name: str, points: [Point], tags: Map<str, [i64]> }
+
+enum Move {
+  Step(i64)
+  Jump(i64, i64)
+  Stay
+}
+
+fn step_label(m: Move) -> str {
+  return match m {
+    .Step(n) if n > 2 => "big-step-${n}"
+    .Step(n) => "step-${n}"
+    .Jump(a, b) => "jump-${a}-${b}"
+    .Stay => "stay"
+  }
+}
+
+fn build() -> Path {
+  var tags: Map<str, [i64]> = {"start": [1, 2], "end": [3]}
+  tags["mid"] = [4, 5, 6]
+  let points = [Point { x: 0, y: 0 }, Point { x: 1, y: 2 }]
+  return Path {
+    name: "trail",
+    points: points,
+    tags: tags
+  }
+}
+
+fn wrap<T>(take x: T) -> Box<T> {
+  return Box { items: [x] }
+}
+
+struct Box<T> { items: [T] }
+
+fn count_deep(m: Map<str, Box<Map<str, i64>>>) -> i64 {
+  var total = 0
+  for key in m.keys() {
+    for inner in m[key].items {
+      total += inner.len()
+    }
+  }
+  return total
+}
+
+fn main() {
+  let path = build()
+  print(path.name, path.points.len(), path.tags["mid"][2])
+  print(step_label(.Step(1)), step_label(.Step(4)), step_label(.Jump(2, 3)), step_label(.Stay))
+  var deep: Map<str, Box<Map<str, i64>>> = Map.new()
+  let inner: Map<str, i64> = {"a": 1, "b": 2}
+  deep["first"] = wrap(take inner)
+  print(count_deep(deep), wrap([7, 8]).items[0][1])
+}
+
+test "generic and collection formatting" {
+  let path = build()
+  assert path.points[1].y == 2
+  assert path.tags["start"][1] == 2
+  assert step_label(.Step(4)) == "big-step-4"
+  assert step_label(.Jump(2, 3)) == "jump-2-3"
+  var deep: Map<str, Box<Map<str, i64>>> = Map.new()
+  let inner: Map<str, i64> = {"a": 1, "b": 2}
+  deep["first"] = wrap(take inner)
+  assert count_deep(deep) == 2
+  let boxed: Box<Box<i64>> = wrap(wrap(5))
+  assert boxed.items[0].items[0] == 5
+}

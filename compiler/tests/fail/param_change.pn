@@ -1,0 +1,7 @@
+fn add(xs: [i64]) {
+  xs.push(1)
+}
+
+fn main() {
+  add([1])
+}

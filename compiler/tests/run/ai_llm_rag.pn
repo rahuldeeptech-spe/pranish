@@ -1,0 +1,81 @@
+import std.tokenizer
+import std.nn
+import std.rag
+
+fn main() {
+  let corpus = [
+    "pranish pranish language compiler",
+    "pranish compiler builds native binaries",
+    "नमस्ते प्रणीश भाषा नमस्ते प्रणीश"
+  ]
+  let tok = tokenizer.bpe_train(corpus, 16)
+  print(tok.vocab_size() > 256)
+  let en_sample = "pranish compiler native"
+  let en_ids = tok.encode(en_sample)
+  print(en_ids.len() < en_sample.byte_len())
+  print(tok.decode(en_ids) == en_sample)
+  let hi_sample = "नमस्ते प्रणीश भाषा"
+  let hi_ids = tok.encode(hi_sample)
+  print(hi_ids.len() < hi_sample.byte_len())
+  print(tok.decode(hi_ids) == hi_sample)
+
+  var l1 = nn.linear(2, 4, 17) ?? nn.Linear { weight: [], bias: [] }
+  var l2 = nn.linear(4, 2, 29) ?? nn.Linear { weight: [], bias: [] }
+  var opt_w1 = nn.adamw(2, 4, 0.08, 0.001) ?? nn.AdamW { lr: 0.08, weight_decay: 0.001, beta1: 0.9, beta2: 0.999, eps: 0.00000001, step: 0, m: [], v: [] }
+  var opt_b1 = nn.adamw_vec(4, 0.08, 0.0) ?? nn.AdamWVec { lr: 0.08, weight_decay: 0.0, beta1: 0.9, beta2: 0.999, eps: 0.00000001, step: 0, m: [], v: [] }
+  var opt_w2 = nn.adamw(4, 2, 0.08, 0.001) ?? nn.AdamW { lr: 0.08, weight_decay: 0.001, beta1: 0.9, beta2: 0.999, eps: 0.00000001, step: 0, m: [], v: [] }
+  var opt_b2 = nn.adamw_vec(2, 0.08, 0.0) ?? nn.AdamWVec { lr: 0.08, weight_decay: 0.0, beta1: 0.9, beta2: 0.999, eps: 0.00000001, step: 0, m: [], v: [] }
+  let xs = [[1.0, 0.0], [0.0, 1.0], [0.9, 0.1], [0.1, 0.9]]
+  let ys = [0, 1, 0, 1]
+  var first_loss: f64 = 0.0
+  var last_loss: f64 = 0.0
+  var step: i64 = 0
+  while step < 25 {
+    let h_pre = nn.linear_forward(l1, xs) ?? []
+    let h_act = nn.gelu(h_pre) ?? []
+    let logits = nn.linear_forward(l2, h_act) ?? []
+    let loss = nn.cross_entropy_loss(logits, ys) ?? 99.0
+    if step == 0 { first_loss = loss }
+    last_loss = loss
+    let dlogits = nn.cross_entropy_loss_grad(logits, ys) ?? []
+    let g2 = nn.linear_backward(l2, h_act, dlogits) ?? nn.LinearGrad { dx: [], dw: [], db: [] }
+    let dh_pre = nn.gelu_grad(h_pre, g2.dx) ?? []
+    let g1 = nn.linear_backward(l1, xs, dh_pre) ?? nn.LinearGrad { dx: [], dw: [], db: [] }
+    let lr = nn.cosine_lr(0.08, 0.01, step, 25)
+    let s_w2 = nn.adamw_step_lr(opt_w2, l2.weight, g2.dw, lr) ?? nn.AdamWStep { state: opt_w2, value: l2.weight.clone() }
+    opt_w2 = s_w2.state.clone()
+    l2.weight = s_w2.value.clone()
+    let s_b2 = nn.adamw_vec_step_lr(opt_b2, l2.bias, g2.db, lr) ?? nn.AdamWVecStep { state: opt_b2, value: l2.bias.clone() }
+    opt_b2 = s_b2.state.clone()
+    l2.bias = s_b2.value.clone()
+    let s_w1 = nn.adamw_step_lr(opt_w1, l1.weight, g1.dw, lr) ?? nn.AdamWStep { state: opt_w1, value: l1.weight.clone() }
+    opt_w1 = s_w1.state.clone()
+    l1.weight = s_w1.value.clone()
+    let s_b1 = nn.adamw_vec_step_lr(opt_b1, l1.bias, g1.db, lr) ?? nn.AdamWVecStep { state: opt_b1, value: l1.bias.clone() }
+    opt_b1 = s_b1.state.clone()
+    l1.bias = s_b1.value.clone()
+    step = step + 1
+  }
+  print(last_loss < first_loss)
+  print(last_loss < 0.35)
+
+  let ln = nn.layer_norm(4, 0.00001) ?? nn.LayerNorm { eps: 0.00001, gamma: [], beta: [] }
+  let ln_out = nn.layer_norm_forward(ln, [[1.0, 2.0, 3.0, 4.0]]) ?? []
+  print(ln_out.len() == 1 and ln_out[0].len() == 4)
+  let mha = nn.multi_head_attention(4, 2, 7) ?? nn.MultiHeadAttention { embed_dim: 4, num_heads: 2, head_dim: 2, wq: [], wk: [], wv: [], wo: [] }
+  let mha_out = nn.mha_forward(mha, [[1.0, 0.0, 0.5, -0.5], [0.2, 0.8, -0.1, 0.3]], true) ?? []
+  print(mha_out.len() == 2 and mha_out[0].len() == 4)
+
+  var idx = rag.index_new(128)
+  let _a1 = idx.add_text("doc-gpu", "apple metal gpu matrix multiplication compute shader")
+  let _a2 = idx.add_text("doc-tls", "tls handshake chacha20 poly1305 encryption certificate")
+  let _a3 = idx.add_text("doc-db", "sqlite btree transaction sql query pranishdb")
+  let hits = idx.search("metal gpu shader matmul", 2)
+  print(hits.len() == 2)
+  print(hits[0].id == "doc-gpu")
+  let blob = rag.serialize(idx)
+  let restored = rag.deserialize(blob) ?? rag.index_new(128)
+  print(restored.len() == 3)
+  let hits2 = restored.search("chacha20 tls encryption", 1)
+  print(hits2.len() == 1 and hits2[0].id == "doc-tls")
+}

@@ -1,0 +1,62 @@
+enum Held { Num(f64?), Flag(bool?), Text(str?), Int(i64?), Plain(f64) }
+fn d(v: Held) {
+  match v {
+    .Num(x) => print("num ${x} ${x ?? 7.0}")
+    .Flag(x) => print("flag ${x} ${x ?? true}")
+    .Text(x) => print("text ${x} ${x ?? "d"}")
+    .Int(x) => print("int ${x} ${x ?? 8}")
+    .Plain(x) => print("plain ${x} ${x + 1.0}")
+  }
+}
+struct Item { name: str, price: f64, live: bool, tag: str?, sub: Kid? }
+struct Kid { ok: bool? }
+enum Shade { Dark, Light }
+struct Book { shade: Shade?, list: [bool] }
+impl Item {
+  fn label(self) -> str? { return self.tag.clone() }
+  fn flag(self) -> bool? { return self.live }
+}
+fn take_all(a: str?, b: bool?, c: Kid?) -> str { return "${a} ${b} ${c}" }
+fn payloads() {
+  d(.Num(2.0))
+  d(.Num(3))
+  d(.Num(.None))
+  d(.Flag(false))
+  d(.Flag(.None))
+  d(.Text("t"))
+  d(.Text(.None))
+  d(.Int(0))
+  d(.Int(.None))
+  d(.Plain(2))
+  print("${Held.Num(1.0) == Held.Num(1.0)} ${Held.Flag(false) == Held.Flag(.None)} ${Held.Text("a") == Held.Text("a")}")
+}
+
+fn main() {
+  let it = Item { name: "a", price: 2.0, live: false, tag: .None, sub: Kid { ok: false } }
+  print("${it.label()} ${it.flag()} ${it.sub}")
+  print(take_all(.None, false, .None))
+  print(take_all("q", .None, Kid { ok: .None }))
+  let bs = [true, false]
+  print("${bs.get(0)} ${bs.get(1)} ${bs.get(5)}")
+  let ss = ["x"]
+  print("${ss.get(0)} ${ss.get(3)}")
+  var m: Map<str, bool> = Map.new()
+  m["k"] = false
+  print("${m.get("k")} ${m.get("no")} ${m.get("k") ?? true} ${m.get("no") ?? true}")
+  let v: bool? = it.flag()
+  match v {
+    .Some(x) => print("some ${x}")
+    .None => print("none")
+  }
+  var w: bool? = .None
+  print("${w}")
+  w = false
+  print("${w} ${w ?? true}")
+  if w == .None { print("eq none") } else { print("eq some") }
+  payloads()
+  let z = bs.get(9) else {
+    print("else ${bs.get(1)}")
+    return
+  }
+  print("${z}")
+}

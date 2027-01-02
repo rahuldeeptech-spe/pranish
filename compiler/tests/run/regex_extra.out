@@ -1,0 +1,24 @@
+abc 2 5 4 abc a b c - -
+true
+a a NONE
+ab a b
+aaa42 2 7 aaa42 aaa 42
+a a
+abab99 2 99
+x:1@0-3|y:22@5-9|z:333@11-16
+[a=1:1=a:$] b=2
+none
+[1/a/$/$x] [22/b/$/$x] [333/c/$/$x]
+(a:) (a:b)
+no match
+a|b|c
+|a
+a|
+|
+a||b
+abc
+
+|one|two|
+true 16 54 दुनिया!
+[न]मस्ते [द]ु[न]िया
+एक|दो|तीन|

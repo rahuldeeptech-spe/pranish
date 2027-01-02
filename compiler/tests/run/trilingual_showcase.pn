@@ -1,0 +1,64 @@
+import std.json
+import std.crypto
+
+struct Account {
+  name: str
+  balance: i64
+}
+
+struct खाता {
+  नाम: str
+  बाकी: i64
+}
+
+struct गणक {
+  योग: i64
+}
+
+const fn फैक्टोरियल(n: i64) -> i64 {
+  if n <= 1 { return 1 }
+  return n * फैक्टोरियल(n - 1)
+}
+
+const fn square(n: i64) -> i64 {
+  return n * n
+}
+
+fn total(a: i64, b: i64) -> i64 {
+  return a + b
+}
+
+fn जोड़(a: i64, b: i64) -> i64 {
+  return a + b
+}
+
+fn योगफल(a: i64, b: i64) -> i64 {
+  return a + b
+}
+
+fn main() {
+  let e = Account { name: "Eve", balance: 10 }
+  let h = खाता { नाम: "आशा", बाकी: 100 }
+  var s = गणक { योग: 0 }
+  print(e.name, e.balance)
+  print(h.नाम, h.बाकी)
+  s.योग = योगफल(s.योग, 5)
+  print(s.योग)
+  print(total(e.balance, h.बाकी), जोड़(1, 2), योगफल(3, 4))
+  print(फैक्टोरियल(6), square(5))
+  let v = json.parse("{\"name\":\"Asha\",\"age\":30,\"tags\":[\"x\",\"y\"]}") catch err {
+    print("bad", err)
+    return
+  }
+  print((v.field("name") ?? json.Json.Null).text())
+  print((v.field("age") ?? json.Json.Null).number())
+  for t in (v.field("tags") ?? json.Json.Null).items() { print(t.text() ?? "-") }
+  print(crypto.sha256("abc"))
+  print(crypto.base64("foobar"))
+  let dec = crypto.from_base64("Zm9vYmFy") catch err {
+    print("bad", err)
+    return
+  }
+  print(dec)
+  print(crypto.equal("abc", "abc"), crypto.equal("abc", "xyz"))
+}

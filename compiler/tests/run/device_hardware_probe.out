@@ -1,0 +1,6 @@
+cores_ok:true
+mem_ok:true
+isa_ok:true
+gpu_ok:true
+simd_ok:true
+matmul_ok:true

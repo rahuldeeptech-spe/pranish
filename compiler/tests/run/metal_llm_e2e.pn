@@ -1,0 +1,77 @@
+import std.gguf
+import std.math
+import std.tensor
+import std.tokenizer
+
+fn max_diff_vec(a: [f64], b: [f64]) -> f64 {
+  var best = 0.0
+  for i in 0..a.len() {
+    let d = math.abs(a[i] - b[i])
+    if d > best { best = d }
+  }
+  return best
+}
+
+fn metal_project_batch(hidden: [[f64]], weights: [[f64]]) -> [[f64]] {
+  return tensor.matmul_gpu(hidden, weights) ?? []
+}
+
+fn main() {
+  let corpus = [
+    "pranish is fast and safe",
+    "pranish compiles to native arm64 and x86",
+    "metal gpu runs transformer layers",
+    "bharat builds native ai systems"
+  ]
+  let tok = tokenizer.bpe_train(corpus, 16)
+  let prompt_ids = tok.encode("pranish metal gpu")
+  let decoded = tok.decode(prompt_ids)
+  let bpe_ok = decoded == "pranish metal gpu"
+  print("bpe_roundtrip:${bpe_ok}")
+
+  var model = gguf.new_tiny_transformer(2026)
+  let gguf_bytes = gguf.tiny_to_gguf(model)
+  var reloaded = gguf.tiny_from_gguf(gguf_bytes) ?? gguf.new_tiny_transformer(1)
+
+  let seq_len: i64 = 16
+  let d_model: i64 = 64
+  let h_mat = tensor.random(seq_len, d_model, 77) ?? []
+  let w_q = tensor.random(d_model, d_model, 101) ?? []
+  let w_k = tensor.random(d_model, d_model, 102) ?? []
+  let w_v = tensor.random(d_model, d_model, 103) ?? []
+  let w_lm = tensor.random(d_model, 32, 104) ?? []
+  let q_gpu = metal_project_batch(h_mat, w_q)
+  let k_gpu = metal_project_batch(h_mat, w_k)
+  let v_gpu = metal_project_batch(h_mat, w_v)
+  let logits_gpu = metal_project_batch(q_gpu, w_lm)
+  let logits_cpu = tensor.matmul(q_gpu, w_lm) ?? []
+  var max_gpu_err = 0.0
+  for r in 0..seq_len {
+    let e = max_diff_vec(logits_gpu[r], logits_cpu[r])
+    if e > max_gpu_err { max_gpu_err = e }
+  }
+  let gpu_shapes_ok = q_gpu.len() == seq_len and k_gpu.len() == seq_len and v_gpu.len() == seq_len and logits_gpu[0].len() == 32
+  print("metal_qkv_lm_ok:${gpu_shapes_ok and max_gpu_err < 0.002}")
+
+  var cur_tok: i64 = prompt_ids[0] % 32
+  var gen_orig: [i64] = []
+  var gen_reload: [i64] = []
+  var max_logit_diff = 0.0
+  for step in 0..12 {
+    let l1 = gguf.forward_token(mut model, cur_tok, step)
+    let l2 = gguf.forward_token(mut reloaded, cur_tok, step)
+    let d = max_diff_vec(l1, l2)
+    if d > max_logit_diff { max_logit_diff = d }
+    let next1 = gguf.argmax(l1)
+    let next2 = gguf.argmax(l2)
+    gen_orig.push(next1)
+    gen_reload.push(next2)
+    cur_tok = next1
+  }
+  var exact_seq = gen_orig.len() == 12
+  for i in 0..12 {
+    if gen_orig[i] != gen_reload[i] { exact_seq = false }
+  }
+  print("gguf_reload_exact:${exact_seq and max_logit_diff < 0.0000000001}")
+  print("backend_nonempty:${not tensor.gpu_backend().is_empty()}")
+}

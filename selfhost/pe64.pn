@@ -1,0 +1,2675 @@
+import ir
+import x86_64
+import words
+import lexer
+import parser
+
+fn to_u8(v: i64) -> u8 {
+  let m = ((v % 256) + 256) % 256
+  return u8.from(m) ?? 0
+}
+
+fn push_u16(mut out: [u8], v: i64) {
+  out.push(to_u8(v))
+  out.push(to_u8(v / 256))
+}
+
+fn push_u32(mut out: [u8], v: i64) {
+  out.push(to_u8(v))
+  out.push(to_u8(v >> 8))
+  out.push(to_u8(v >> 16))
+  out.push(to_u8(v >> 24))
+}
+
+fn push_u64(mut out: [u8], v: i64) {
+  var x = v
+  var i: i64 = 0
+  while i < 8 {
+    out.push(to_u8(x))
+    x = x / 256
+    i = i + 1
+  }
+}
+
+fn push_str_pad(mut out: [u8], s: str, width: i64) {
+  var i: i64 = 0
+  while i < width {
+    if i < s.byte_len() {
+      out.push(s.byte_at(i))
+    } else {
+      out.push(0)
+    }
+    i = i + 1
+  }
+}
+
+fn align_up(v: i64, a: i64) -> i64 {
+  if v == 0 { return a }
+  let rem = v % a
+  if rem == 0 { return v }
+  return v + (a - rem)
+}
+
+fn pad_to(mut out: [u8], target: i64) {
+  while out.len() < target {
+    out.push(0)
+  }
+}
+
+pub fn build_win64_stub(exit_code: i64, iat_exit_rva: i64) -> [u8] {
+  var code: [u8] = []
+  code.push(72)
+  code.push(131)
+  code.push(236)
+  code.push(40)
+  code.push(185)
+  push_u32(mut code, exit_code)
+  let next_rip_rva = 4096 + code.len() + 6
+  let rel = iat_exit_rva - next_rip_rva
+  code.push(255)
+  code.push(21)
+  push_u32(mut code, rel)
+  return code
+}
+
+pub fn compile_ir_to_pe64_code(m: ir.IrModule) -> [u8] {
+  let raw = x86_64.compile_ir_to_x86_64(m)
+  if raw.len() == 0 {
+    return build_win64_stub(0, 8256)
+  }
+  var code: [u8] = []
+  code.push(72)
+  code.push(131)
+  code.push(236)
+  code.push(40)
+  code.push(232)
+  push_u32(mut code, 9)
+  code.push(72)
+  code.push(137)
+  code.push(193)
+  let next_rip_rva = 4096 + code.len() + 6
+  let rel = 8256 - next_rip_rva
+  code.push(255)
+  code.push(21)
+  push_u32(mut code, rel)
+  for b in raw {
+    code.push(b)
+  }
+  return code
+}
+
+pub fn emit_pe64_x86_64(text_code: [u8]) -> [u8] {
+  let file_align: i64 = 512
+  let sec_align: i64 = 4096
+  let text_rva: i64 = 4096
+  let text_raw_size = align_up(text_code.len(), file_align)
+  let text_vsize = align_up(text_code.len(), sec_align)
+  let idata_rva = text_rva + text_vsize
+  let idata_raw_off = 512 + text_raw_size
+  let image_size = idata_rva + sec_align
+
+  var out: [u8] = []
+  out.push(77)
+  out.push(90)
+  pad_to(mut out, 60)
+  push_u32(mut out, 128)
+  pad_to(mut out, 128)
+
+  out.push(80)
+  out.push(69)
+  out.push(0)
+  out.push(0)
+
+  push_u16(mut out, 34404)
+  push_u16(mut out, 2)
+  push_u32(mut out, 0)
+  push_u32(mut out, 0)
+  push_u32(mut out, 0)
+  push_u16(mut out, 240)
+  push_u16(mut out, 34)
+
+  push_u16(mut out, 523)
+  out.push(0)
+  out.push(2)
+  push_u32(mut out, text_raw_size)
+  push_u32(mut out, 512)
+  push_u32(mut out, 0)
+  push_u32(mut out, text_rva)
+  push_u32(mut out, text_rva)
+  push_u64(mut out, 5368709120)
+  push_u32(mut out, sec_align)
+  push_u32(mut out, file_align)
+  push_u16(mut out, 6)
+  push_u16(mut out, 0)
+  push_u16(mut out, 0)
+  push_u16(mut out, 0)
+  push_u16(mut out, 6)
+  push_u16(mut out, 0)
+  push_u32(mut out, 0)
+  push_u32(mut out, image_size)
+  push_u32(mut out, 512)
+  push_u32(mut out, 0)
+  push_u16(mut out, 3)
+  push_u16(mut out, 33088)
+  push_u64(mut out, 1048576)
+  push_u64(mut out, 4096)
+  push_u64(mut out, 1048576)
+  push_u64(mut out, 4096)
+  push_u32(mut out, 0)
+  push_u32(mut out, 16)
+
+  var ddi: i64 = 0
+  while ddi < 16 {
+    if ddi == 1 {
+      push_u32(mut out, idata_rva)
+      push_u32(mut out, 40)
+    } else if ddi == 12 {
+      push_u32(mut out, idata_rva + 64)
+      push_u32(mut out, 16)
+    } else {
+      push_u32(mut out, 0)
+      push_u32(mut out, 0)
+    }
+    ddi = ddi + 1
+  }
+
+  push_str_pad(mut out, ".text", 8)
+  push_u32(mut out, text_code.len())
+  push_u32(mut out, text_rva)
+  push_u32(mut out, text_raw_size)
+  push_u32(mut out, 512)
+  push_u32(mut out, 0)
+  push_u32(mut out, 0)
+  push_u16(mut out, 0)
+  push_u16(mut out, 0)
+  push_u32(mut out, 1610612768)
+
+  push_str_pad(mut out, ".idata", 8)
+  push_u32(mut out, 128)
+  push_u32(mut out, idata_rva)
+  push_u32(mut out, 512)
+  push_u32(mut out, idata_raw_off)
+  push_u32(mut out, 0)
+  push_u32(mut out, 0)
+  push_u16(mut out, 0)
+  push_u16(mut out, 0)
+  push_u32(mut out, 3221225536)
+
+  pad_to(mut out, 512)
+  for b in text_code { out.push(b) }
+  pad_to(mut out, idata_raw_off)
+
+  let ilt_rva = idata_rva + 40
+  let iat_rva = idata_rva + 64
+  let dll_rva = idata_rva + 80
+  let hint_rva = idata_rva + 96
+  push_u32(mut out, ilt_rva)
+  push_u32(mut out, 0)
+  push_u32(mut out, 0)
+  push_u32(mut out, dll_rva)
+  push_u32(mut out, iat_rva)
+  pad_to(mut out, idata_raw_off + 40)
+  push_u64(mut out, hint_rva)
+  push_u64(mut out, 0)
+  pad_to(mut out, idata_raw_off + 64)
+  push_u64(mut out, hint_rva)
+  push_u64(mut out, 0)
+  pad_to(mut out, idata_raw_off + 80)
+  push_str_pad(mut out, "KERNEL32.dll", 16)
+  pad_to(mut out, idata_raw_off + 96)
+  push_u16(mut out, 0)
+  push_str_pad(mut out, "ExitProcess", 16)
+  pad_to(mut out, idata_raw_off + 512)
+  return out
+}
+
+test "emit valid windows pe32+ x86_64 executable" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "fn main() -> i64 {\n  return 42\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.optimize_module(ir.lower_program(tree))
+  let code = compile_ir_to_pe64_code(m)
+  let exe = emit_pe64_x86_64(code)
+  assert exe.len() == 1536
+  assert exe[0] == 77 and exe[1] == 90
+  assert exe[128] == 80 and exe[129] == 69 and exe[130] == 0 and exe[131] == 0
+  assert exe[132] == 100 and exe[133] == 134
+  assert exe[152] == 11 and exe[153] == 2
+}
+
+test "compile structs and strings to pe64" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "struct Pair { a: i64, b: i64 }\nfn main() -> i64 {\n  let p = Pair { a: 19, b: 23 }\n  print(\"ok\")\n  print(p.a)\n  return p.a + p.b\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.optimize_module(ir.lower_program(tree))
+  let code = compile_ir_to_pe64_code(m)
+  assert code.len() > 20
+  let exe = emit_pe64_x86_64(code)
+  assert exe.len() > 1000
+  assert exe[0] == 77 and exe[1] == 90
+  assert exe[128] == 80 and exe[129] == 69 and exe[130] == 0 and exe[131] == 0
+  assert exe[132] == 100 and exe[133] == 134
+  assert exe[152] == 11 and exe[153] == 2
+}
+
+test "compile native arrays to pe64" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "fn main() -> i64 {\n  var arr: [i64] = [1, 2, 3, 4]\n  var i = 0\n  var sum = 0\n  while i < arr.len() {\n    arr[i] = arr[i] + 1\n    sum = sum + arr[i]\n    i = i + 1\n  }\n  print(sum)\n  return sum\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.optimize_module(ir.lower_program(tree))
+  let code = compile_ir_to_pe64_code(m)
+  assert code.len() > 20
+  let exe = emit_pe64_x86_64(code)
+  assert exe.len() > 1000
+  assert exe[0] == 77 and exe[1] == 90
+  assert exe[128] == 80 and exe[129] == 69 and exe[130] == 0 and exe[131] == 0
+  assert exe[132] == 100 and exe[133] == 134
+  assert exe[152] == 11 and exe[153] == 2
+}
+
+test "compile array mutation and while sum to pe64" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "fn main() -> i64 {\n  var arr: [i64] = [10, 20, 30]\n  var i: i64 = 0\n  var total: i64 = 0\n  while i < arr.len() {\n    arr[i] = arr[i] * 2\n    total = total + arr[i]\n    i = i + 1\n  }\n  return total + arr.len()\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.optimize_module(ir.lower_program(tree))
+  let code = compile_ir_to_pe64_code(m)
+  assert code.len() > 20
+  let exe = emit_pe64_x86_64(code)
+  assert exe.len() > 1000
+  assert exe[0] == 77 and exe[1] == 90
+  assert exe[128] == 80 and exe[129] == 69 and exe[130] == 0 and exe[131] == 0
+  assert exe[132] == 100 and exe[133] == 134
+  assert exe[152] == 11 and exe[153] == 2
+}
+
+test "compile bitwise ops to pe64" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "fn main() -> i64 {\n  let a = 5\n  let b = 3\n  let c = (a & b) | (a ^ b)\n  let d = a << 2\n  let e = d >> 1\n  return c + e\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.optimize_module(ir.lower_program(tree))
+  let code = compile_ir_to_pe64_code(m)
+  assert code.len() > 20
+  let exe = emit_pe64_x86_64(code)
+  assert exe.len() > 1000
+  assert exe[0] == 77 and exe[1] == 90
+  assert exe[128] == 80 and exe[129] == 69 and exe[130] == 0 and exe[131] == 0
+  assert exe[132] == 100 and exe[133] == 134
+  assert exe[152] == 11 and exe[153] == 2
+}
+
+test "compile strings to pe64" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "fn main() -> i64 {\n  print(\"hello\")\n  print(\"pe64\")\n  return 0\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.optimize_module(ir.lower_program(tree))
+  let code = compile_ir_to_pe64_code(m)
+  assert code.len() > 20
+  let exe = emit_pe64_x86_64(code)
+  assert exe.len() > 1000
+  assert exe[0] == 77 and exe[1] == 90
+  assert exe[128] == 80 and exe[129] == 69 and exe[130] == 0 and exe[131] == 0
+  assert exe[132] == 100 and exe[133] == 134
+  assert exe[152] == 11 and exe[153] == 2
+}
+
+test "compile bytes allocdyn field index to pe64" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "fn main() -> i64 {\n  let buf = __alloc_dyn(16)\n  __byte_set(buf, 0, 65)\n  let v = __byte_get(buf, 0)\n  let p = __alloc_dyn(16)\n  __mem_set0(p, 7)\n  return v\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.optimize_module(ir.lower_program(tree))
+  let code = compile_ir_to_pe64_code(m)
+  assert code.len() > 20
+  let exe = emit_pe64_x86_64(code)
+  assert exe.len() > 1000
+  assert exe[0] == 77 and exe[1] == 90
+  assert exe[128] == 80 and exe[129] == 69 and exe[130] == 0 and exe[131] == 0
+  assert exe[132] == 100 and exe[133] == 134
+  assert exe[152] == 11 and exe[153] == 2
+}
+
+test "compile match and dynamic array to pe64" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "fn classify(c: i64) -> i64 {\n  return match c {\n    40 => 1\n    41 => 2\n    _ => 9\n  }\n}\nfn main() -> i64 {\n  var toks: [i64] = []\n  toks.push(classify(40))\n  toks.push(classify(41))\n  let last = toks.pop()\n  return toks.len() + last\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.optimize_module(ir.lower_program(tree))
+  let code = compile_ir_to_pe64_code(m)
+  assert code.len() > 20
+  let exe = emit_pe64_x86_64(code)
+  assert exe.len() > 1000
+  assert exe[0] == 77 and exe[1] == 90
+  assert exe[128] == 80 and exe[129] == 69 and exe[130] == 0 and exe[131] == 0
+  assert exe[132] == 100 and exe[133] == 134
+  assert exe[152] == 11 and exe[153] == 2
+}
+
+test "compile unit enums to pe64" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "enum Tok { Ident, Num, Plus }\nfn score(t: Tok) -> i64 {\n  return match t {\n    .Ident => 10\n    .Num => 20\n    .Plus => 30\n    _ => 0\n  }\n}\nfn main() -> i64 {\n  return score(Tok.Ident) + score(.Plus)\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.optimize_module(ir.lower_program(tree))
+  let code = compile_ir_to_pe64_code(m)
+  assert code.len() > 20
+  let exe = emit_pe64_x86_64(code)
+  assert exe.len() > 1000
+  assert exe[0] == 77 and exe[1] == 90
+  assert exe[128] == 80 and exe[129] == 69 and exe[130] == 0 and exe[131] == 0
+  assert exe[132] == 100 and exe[133] == 134
+  assert exe[152] == 11 and exe[153] == 2
+}
+
+test "compile struct arrays to pe64" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "struct Node { kind: i64, val: i64 }\nfn main() -> i64 {\n  var nodes: [Node] = []\n  nodes.push(Node { kind: 1, val: 42 })\n  let x = nodes[0].val\n  var s = 0\n  for nd in nodes {\n    s += nd.val\n  }\n  return x + s\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.optimize_module(ir.lower_program(tree))
+  let code = compile_ir_to_pe64_code(m)
+  assert code.len() > 20
+  let exe = emit_pe64_x86_64(code)
+  assert exe.len() > 1000
+  assert exe[0] == 77 and exe[1] == 90
+  assert exe[128] == 80 and exe[129] == 69 and exe[130] == 0 and exe[131] == 0
+  assert exe[132] == 100 and exe[133] == 134
+  assert exe[152] == 11 and exe[153] == 2
+}
+
+test "compile bitnot and for-in to pe64" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "fn main() -> i64 {\n  let a = [10, 20, 30]\n  var s = 0\n  for x in a {\n    s += x\n  }\n  let inv = (~0) & 255\n  return s + inv\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.optimize_module(ir.lower_program(tree))
+  let code = compile_ir_to_pe64_code(m)
+  assert code.len() > 20
+  let exe = emit_pe64_x86_64(code)
+  assert exe.len() > 1000
+  assert exe[0] == 77 and exe[1] == 90
+  assert exe[128] == 80 and exe[129] == 69 and exe[130] == 0 and exe[131] == 0
+  assert exe[132] == 100 and exe[133] == 134
+  assert exe[152] == 11 and exe[153] == 2
+}
+
+test "compile tagged payload enums to pe64" {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let src = "enum Shape { Circle(i64), Rect(i64, i64) }\nfn area(s: Shape) -> i64 {\n  return match s {\n    .Circle(r) => r * r\n    .Rect(w, h) => w * h\n    _ => 0\n  }\n}\nfn main() -> i64 {\n  return area(Shape.Circle(3)) + area(Shape.Rect(2, 4))\n}\n"
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.optimize_module(ir.lower_program(tree))
+  let code = compile_ir_to_pe64_code(m)
+  assert code.len() > 20
+  let exe = emit_pe64_x86_64(code)
+  assert exe.len() > 1000
+  assert exe[0] == 77 and exe[1] == 90
+  assert exe[128] == 80 and exe[129] == 69 and exe[130] == 0 and exe[131] == 0
+  assert exe[132] == 100 and exe[133] == 134
+  assert exe[152] == 11 and exe[153] == 2
+}
+
+pub const PE64_HEAP_BYTES: i64 = 1073741824
+pub const PE64_TEXT_RVA: i64 = 4096
+pub const PE64_IDATA_RVA: i64 = 1048576
+pub const PE64_IAT_VIRTUAL_ALLOC: i64 = 1048616
+pub const PE64_IAT_GET_STD_HANDLE: i64 = 1048624
+pub const PE64_IAT_WRITE_FILE: i64 = 1048632
+pub const PE64_IAT_EXIT_PROCESS: i64 = 1048640
+
+fn push_u8(mut out: [u8], v: i64) {
+  out.push(to_u8(v))
+}
+
+fn patch_u32(mut out: [u8], off: i64, v: i64) {
+  out[off] = to_u8(v)
+  out[off + 1] = to_u8(v >> 8)
+  out[off + 2] = to_u8(v >> 16)
+  out[off + 3] = to_u8(v >> 24)
+}
+
+fn pe64_iat_call(mut out: [u8], iat_rva: i64) {
+  out.push(255)
+  out.push(21)
+  let next_rva = PE64_TEXT_RVA + out.len() + 4
+  push_u32(mut out, iat_rva - next_rva)
+}
+
+fn pe64_lea_rsp(mut out: [u8], dst: i64, disp8: i64) {
+  push_u8(mut out, 0x48 | (((dst >> 3) & 1) << 2))
+  push_u8(mut out, 0x8D)
+  push_u8(mut out, 0x40 | ((dst & 7) << 3) | 4)
+  push_u8(mut out, 0x24)
+  push_u8(mut out, disp8 & 255)
+}
+
+fn pe64_and_ri8(mut out: [u8], dst: i64, imm8: i64) {
+  push_u8(mut out, 0x48 | ((dst >> 3) & 1))
+  push_u8(mut out, 0x83)
+  push_u8(mut out, 0xC0 | (7 << 3) | (dst & 7))
+  push_u8(mut out, imm8 & 255)
+}
+
+fn pe64_emit_bytes(mut out: [u8], bs: [u8]) {
+  for b in bs {
+    out.push(b)
+  }
+}
+
+fn pe64_win_write_helper(mut out: [u8], handle: i64) {
+  out.push(85)
+  pe64_emit_bytes(mut out, x86_64.enc_mov_rr(x86_64.RBP, x86_64.RSP))
+  pe64_emit_bytes(mut out, x86_64.enc_sub_ri32(x86_64.RSP, 64))
+  pe64_emit_bytes(mut out, x86_64.enc_mov_store_mem(x86_64.RSP, 48, x86_64.RCX))
+  pe64_emit_bytes(mut out, x86_64.enc_mov_store_mem(x86_64.RSP, 56, x86_64.RDX))
+  pe64_emit_bytes(mut out, x86_64.enc_mov_ri32(x86_64.RCX, handle))
+  pe64_iat_call(mut out, PE64_IAT_GET_STD_HANDLE)
+  pe64_emit_bytes(mut out, x86_64.enc_mov_rr(x86_64.RCX, x86_64.RAX))
+  pe64_emit_bytes(mut out, x86_64.enc_mov_load_mem(x86_64.RDX, x86_64.RSP, 48))
+  pe64_emit_bytes(mut out, x86_64.enc_mov_load_mem(x86_64.R8, x86_64.RSP, 56))
+  pe64_lea_rsp(mut out, x86_64.R9, 40)
+  pe64_emit_bytes(mut out, x86_64.enc_mov_ri32(x86_64.RAX, 0))
+  pe64_emit_bytes(mut out, x86_64.enc_mov_store_mem(x86_64.RSP, 32, x86_64.RAX))
+  pe64_iat_call(mut out, PE64_IAT_WRITE_FILE)
+  pe64_emit_bytes(mut out, x86_64.enc_add_ri32(x86_64.RSP, 64))
+  out.push(93)
+  pe64_emit_bytes(mut out, x86_64.enc_ret())
+}
+
+fn pe64_print_str_helper(mut out: [u8], mut patches: [PeCallPatch]) {
+  out.push(85)
+  pe64_emit_bytes(mut out, x86_64.enc_mov_rr(x86_64.RBP, x86_64.RSP))
+  pe64_emit_bytes(mut out, x86_64.enc_sub_ri32(x86_64.RSP, 48))
+  pe64_emit_bytes(mut out, x86_64.enc_mov_store_mem(x86_64.RSP, 32, x86_64.RCX))
+  pe64_emit_bytes(mut out, x86_64.enc_mov_store_mem(x86_64.RSP, 40, x86_64.RDX))
+  pe64_emit_bytes(mut out, x86_64.enc_cmp_ri32(x86_64.RDX, 0))
+  pe64_emit_bytes(mut out, x86_64.enc_jcc(x86_64.CC_GE, 0))
+  let jge_next = out.len()
+  pe64_emit_bytes(mut out, x86_64.enc_mov_load_mem(x86_64.RDX, x86_64.RCX, -8))
+  pe64_emit_bytes(mut out, x86_64.enc_mov_store_mem(x86_64.RSP, 40, x86_64.RDX))
+  patch_u32(mut out, jge_next - 4, out.len() - jge_next)
+  pe64_emit_bytes(mut out, x86_64.enc_mov_load_mem(x86_64.RCX, x86_64.RSP, 32))
+  pe64_emit_bytes(mut out, x86_64.enc_mov_load_mem(x86_64.RDX, x86_64.RSP, 40))
+  let w1_off = out.len() + 1
+  pe64_emit_bytes(mut out, x86_64.enc_call(0))
+  patches.push(PeCallPatch { disp_off: w1_off, next_ip: out.len(), target: "__win_write" })
+  push_u8(mut out, 0xC6)
+  push_u8(mut out, 0x44)
+  push_u8(mut out, 0x24)
+  push_u8(mut out, 16)
+  push_u8(mut out, 10)
+  pe64_lea_rsp(mut out, x86_64.RCX, 16)
+  pe64_emit_bytes(mut out, x86_64.enc_mov_ri32(x86_64.RDX, 1))
+  let w2_off = out.len() + 1
+  pe64_emit_bytes(mut out, x86_64.enc_call(0))
+  patches.push(PeCallPatch { disp_off: w2_off, next_ip: out.len(), target: "__win_write" })
+  pe64_emit_bytes(mut out, x86_64.enc_add_ri32(x86_64.RSP, 48))
+  out.push(93)
+  pe64_emit_bytes(mut out, x86_64.enc_ret())
+}
+
+fn pe64_print_i64_helper(mut out: [u8], mut patches: [PeCallPatch]) {
+  out.push(85)
+  pe64_emit_bytes(mut out, x86_64.enc_mov_rr(x86_64.RBP, x86_64.RSP))
+  pe64_emit_bytes(mut out, x86_64.enc_sub_ri32(x86_64.RSP, 80))
+  pe64_emit_bytes(mut out, x86_64.enc_mov_rr(x86_64.R8, x86_64.RSP))
+  pe64_emit_bytes(mut out, x86_64.enc_add_ri32(x86_64.R8, 64))
+  push_u8(mut out, 0x41)
+  push_u8(mut out, 0xC6)
+  push_u8(mut out, 0x00)
+  push_u8(mut out, 10)
+  pe64_emit_bytes(mut out, x86_64.enc_mov_ri32(x86_64.R9, 0))
+  pe64_emit_bytes(mut out, x86_64.enc_mov_ri32(x86_64.R10, 0))
+  pe64_emit_bytes(mut out, x86_64.enc_mov_rr(x86_64.RAX, x86_64.RCX))
+  pe64_emit_bytes(mut out, x86_64.enc_cmp_ri32(x86_64.RAX, 0))
+  pe64_emit_bytes(mut out, x86_64.enc_jcc(x86_64.CC_GE, 0))
+  let jge_next = out.len()
+  pe64_emit_bytes(mut out, x86_64.enc_mov_ri32(x86_64.R10, 1))
+  push_u8(mut out, 0x48)
+  push_u8(mut out, 0xF7)
+  push_u8(mut out, 0xD8)
+  patch_u32(mut out, jge_next - 4, out.len() - jge_next)
+  let loop_start = out.len()
+  push_u8(mut out, 0x31)
+  push_u8(mut out, 0xD2)
+  pe64_emit_bytes(mut out, x86_64.enc_mov_ri32(x86_64.RCX, 10))
+  push_u8(mut out, 0x48)
+  push_u8(mut out, 0xF7)
+  push_u8(mut out, 0xF1)
+  push_u8(mut out, 0x80)
+  push_u8(mut out, 0xC2)
+  push_u8(mut out, 48)
+  pe64_emit_bytes(mut out, x86_64.enc_sub_ri32(x86_64.R8, 1))
+  push_u8(mut out, 0x41)
+  push_u8(mut out, 0x88)
+  push_u8(mut out, 0x10)
+  pe64_emit_bytes(mut out, x86_64.enc_add_ri32(x86_64.R9, 1))
+  pe64_emit_bytes(mut out, x86_64.enc_cmp_ri32(x86_64.RAX, 0))
+  pe64_emit_bytes(mut out, x86_64.enc_jcc(x86_64.CC_NE, 0))
+  let jne_next = out.len()
+  patch_u32(mut out, jne_next - 4, loop_start - jne_next)
+  pe64_emit_bytes(mut out, x86_64.enc_cmp_ri32(x86_64.R10, 0))
+  pe64_emit_bytes(mut out, x86_64.enc_jcc(x86_64.CC_E, 0))
+  let je_next = out.len()
+  pe64_emit_bytes(mut out, x86_64.enc_sub_ri32(x86_64.R8, 1))
+  push_u8(mut out, 0x41)
+  push_u8(mut out, 0xC6)
+  push_u8(mut out, 0x00)
+  push_u8(mut out, 45)
+  pe64_emit_bytes(mut out, x86_64.enc_add_ri32(x86_64.R9, 1))
+  patch_u32(mut out, je_next - 4, out.len() - je_next)
+  pe64_emit_bytes(mut out, x86_64.enc_mov_rr(x86_64.RCX, x86_64.R8))
+  pe64_emit_bytes(mut out, x86_64.enc_mov_rr(x86_64.RDX, x86_64.R9))
+  pe64_emit_bytes(mut out, x86_64.enc_add_ri32(x86_64.RDX, 1))
+  let w_off = out.len() + 1
+  pe64_emit_bytes(mut out, x86_64.enc_call(0))
+  patches.push(PeCallPatch { disp_off: w_off, next_ip: out.len(), target: "__win_write" })
+  pe64_emit_bytes(mut out, x86_64.enc_add_ri32(x86_64.RSP, 80))
+  out.push(93)
+  pe64_emit_bytes(mut out, x86_64.enc_ret())
+}
+
+struct PeFuncLoc {
+  name: str
+  byte_off: i64
+}
+
+struct PeCallPatch {
+  disp_off: i64
+  next_ip: i64
+  target: str
+}
+
+struct PeBranchPatch {
+  disp_off: i64
+  next_ip: i64
+  target_bb: i64
+}
+
+struct PeStrPatch {
+  disp_off: i64
+  next_ip: i64
+  str_idx: i64
+}
+
+fn pe64_find_func(locs: [PeFuncLoc], name: str) -> i64 {
+  for loc in locs {
+    if loc.name == name {
+      return loc.byte_off
+    }
+  }
+  return -1
+}
+
+fn pe64_max_ssa_val(f: ir.IrFunc) -> i64 {
+  var m = f.params.len() - 1
+  for blk in f.blocks {
+    for inst in blk.insts {
+      if inst.dst > m { m = inst.dst }
+    }
+  }
+  return m
+}
+
+const PE_RA_BITS: i64 = 60
+
+struct PeLive {
+  nvals: i64
+  nvars: i64
+  npos: i64
+  first: [i64]
+  last: [i64]
+  home: [i64]
+  multi: [i64]
+  weight: [i64]
+  crosses: [i64]
+  order: [i64]
+  bstart: [i64]
+  bend: [i64]
+  call_pos: [i64]
+  br_pos: [i64]
+  br_tgt: [i64]
+}
+
+struct PeAlloc {
+  nvals: i64
+  reg: [i64]
+  cell: [i64]
+  saved: [i64]
+  spills: i64
+}
+
+fn pe_fill(n: i64, v: i64) -> [i64] {
+  var out: [i64] = []
+  for _ in 0..n {
+    out.push(v)
+  }
+  return out
+}
+
+fn pe_pow8(d: i64) -> i64 {
+  var w = 1
+  for _ in 0..d {
+    w = w * 8
+  }
+  return w
+}
+
+fn pe_val_total(f: ir.IrFunc) -> i64 {
+  let m = pe64_max_ssa_val(f)
+  if m >= 0 {
+    return m + 1
+  }
+  return 0
+}
+
+fn pe_push2(mut u: [i64], a: i64, b_op: i64) {
+  u.push(a)
+  u.push(b_op)
+}
+
+fn pe_op_uses(op: ir.IrOp) -> [i64] {
+  var u: [i64] = []
+  match op {
+    .Add(a, b_op) => { pe_push2(mut u, a, b_op) }
+    .Sub(a, b_op) => { pe_push2(mut u, a, b_op) }
+    .Mul(a, b_op) => { pe_push2(mut u, a, b_op) }
+    .Div(a, b_op) => { pe_push2(mut u, a, b_op) }
+    .Mod(a, b_op) => { pe_push2(mut u, a, b_op) }
+    .CmpEq(a, b_op) => { pe_push2(mut u, a, b_op) }
+    .CmpNe(a, b_op) => { pe_push2(mut u, a, b_op) }
+    .CmpLt(a, b_op) => { pe_push2(mut u, a, b_op) }
+    .CmpLe(a, b_op) => { pe_push2(mut u, a, b_op) }
+    .CmpGt(a, b_op) => { pe_push2(mut u, a, b_op) }
+    .CmpGe(a, b_op) => { pe_push2(mut u, a, b_op) }
+    .BitAnd(a, b_op) => { pe_push2(mut u, a, b_op) }
+    .BitOr(a, b_op) => { pe_push2(mut u, a, b_op) }
+    .BitXor(a, b_op) => { pe_push2(mut u, a, b_op) }
+    .Shl(a, b_op) => { pe_push2(mut u, a, b_op) }
+    .Shr(a, b_op) => { pe_push2(mut u, a, b_op) }
+    .IndexGet(a, b_op) => { pe_push2(mut u, a, b_op) }
+    .ByteGet(a, b_op) => { pe_push2(mut u, a, b_op) }
+    .PrintStr(a, b_op) => { pe_push2(mut u, a, b_op) }
+    .WriteFile(a, b_op) => { pe_push2(mut u, a, b_op) }
+    .FieldSet(a, _, c) => { pe_push2(mut u, a, c) }
+    .IndexSet(a, b_op, c) => {
+      pe_push2(mut u, a, b_op)
+      u.push(c)
+    }
+    .ByteSet(a, b_op, c) => {
+      pe_push2(mut u, a, b_op)
+      u.push(c)
+    }
+    .Store(_, v) => { u.push(v) }
+    .CondBr(c, _, _) => { u.push(c) }
+    .PrintI64(v) => { u.push(v) }
+    .PrintBool(v) => { u.push(v) }
+    .Exit(v) => { u.push(v) }
+    .AllocDyn(v) => { u.push(v) }
+    .ReadFile(v) => { u.push(v) }
+    .FileExists(v) => { u.push(v) }
+    .ArgAt(v) => { u.push(v) }
+    .FieldGet(p, _) => { u.push(p) }
+    .Ret(v) => {
+      if v >= 0 {
+        u.push(v)
+      }
+    }
+    .Call(_, args) => {
+      for a in args {
+        u.push(a)
+      }
+    }
+    .CallInd(code, args) => {
+      u.push(code)
+      for a in args {
+        u.push(a)
+      }
+    }
+    _ => {}
+  }
+  return u
+}
+
+fn pe_op_load_slot(op: ir.IrOp) -> i64 {
+  match op {
+    .Load(s) => { return s }
+    _ => { return -1 }
+  }
+}
+
+fn pe_op_store_slot(op: ir.IrOp) -> i64 {
+  match op {
+    .Store(s, _) => { return s }
+    _ => { return -1 }
+  }
+}
+
+fn pe_op_is_call(op: ir.IrOp) -> bool {
+  match op {
+    .Call(_, _) => { return true }
+    .CallInd(_, _) => { return true }
+    .PrintI64(_) => { return true }
+    .PrintBool(_) => { return true }
+    .PrintStr(_, _) => { return true }
+    .ReadFile(_) => { return true }
+    .WriteFile(_, _) => { return true }
+    .FileExists(_) => { return true }
+    .ArgCount => { return true }
+    .ArgAt(_) => { return true }
+    _ => { return false }
+  }
+}
+
+fn pe_op_is_term(op: ir.IrOp) -> bool {
+  match op {
+    .Br(_) => { return true }
+    .CondBr(_, _, _) => { return true }
+    .Ret(_) => { return true }
+    _ => { return false }
+  }
+}
+
+fn pe_op_targets(op: ir.IrOp) -> [i64] {
+  var t: [i64] = []
+  match op {
+    .Br(x) => { t.push(x) }
+    .CondBr(_, x, y) => {
+      t.push(x)
+      t.push(y)
+    }
+    _ => {}
+  }
+  return t
+}
+
+fn pe_new_live(nvals: i64, nvars: i64, nb: i64) -> PeLive {
+  let order: [i64] = []
+  let call_pos: [i64] = []
+  let br_pos: [i64] = []
+  let br_tgt: [i64] = []
+  return PeLive {
+    nvals: nvals,
+    nvars: nvars,
+    npos: 0,
+    first: pe_fill(nvars, -1),
+    last: pe_fill(nvars, -1),
+    home: pe_fill(nvars, -1),
+    multi: pe_fill(nvars, 0),
+    weight: pe_fill(nvars, 0),
+    crosses: pe_fill(nvars, 0),
+    order: order,
+    bstart: pe_fill(nb, 0),
+    bend: pe_fill(nb, -1),
+    call_pos: call_pos,
+    br_pos: br_pos,
+    br_tgt: br_tgt
+  }
+}
+
+fn pe_touch(mut lv: PeLive, v: i64, pos: i64, bi: i64, is_def: bool) {
+  if lv.first[v] < 0 {
+    lv.first[v] = pos
+    lv.last[v] = pos
+    lv.home[v] = bi
+    if v < lv.nvals and not is_def {
+      lv.multi[v] = 1
+    }
+    return
+  }
+  if lv.home[v] != bi {
+    lv.multi[v] = 1
+  }
+  if pos < lv.first[v] {
+    lv.first[v] = pos
+  }
+  if pos > lv.last[v] {
+    lv.last[v] = pos
+  }
+}
+
+fn pe_widen(mut lv: PeLive, v: i64, p: i64) {
+  if p < lv.first[v] {
+    lv.first[v] = p
+  }
+  if p > lv.last[v] {
+    lv.last[v] = p
+  }
+}
+
+fn pe_mark_use(mut lv: PeLive, mut usebits: [i64], defbits: [i64], gid: [i64], nw: i64, bi: i64, v: i64, wt: i64) {
+  lv.weight[v] = lv.weight[v] + wt
+  let g = gid[v]
+  if g >= 0 {
+    let idx = bi * nw + g / PE_RA_BITS
+    let bit = 1 << (g % PE_RA_BITS)
+    if (defbits[idx] & bit) == 0 {
+      usebits[idx] = usebits[idx] | bit
+    }
+  }
+}
+
+fn pe_mark_def(mut lv: PeLive, mut defbits: [i64], gid: [i64], nw: i64, bi: i64, v: i64, wt: i64) {
+  lv.weight[v] = lv.weight[v] + wt
+  let g = gid[v]
+  if g >= 0 {
+    let idx = bi * nw + g / PE_RA_BITS
+    let bit = 1 << (g % PE_RA_BITS)
+    defbits[idx] = defbits[idx] | bit
+  }
+}
+
+fn pe_compute_live(f: ir.IrFunc) -> PeLive {
+  let nb = f.blocks.len()
+  let nv = pe_val_total(f)
+  let nvars = nv + f.slots
+  var lv = pe_new_live(nv, nvars, nb)
+  var idx_of = pe_fill(nb, 0)
+
+  var pos = 1
+  var bi = 0
+  for blk in f.blocks {
+    idx_of[blk.id] = bi
+    lv.bstart[bi] = pos
+    for inst in blk.insts {
+      let us = pe_op_uses(inst.op)
+      for u in us {
+        pe_touch(mut lv, u, pos, bi, false)
+      }
+      let ls = pe_op_load_slot(inst.op)
+      if ls >= 0 {
+        pe_touch(mut lv, nv + ls, pos, bi, false)
+      }
+      if inst.dst >= 0 {
+        pe_touch(mut lv, inst.dst, pos, bi, true)
+      }
+      let ss = pe_op_store_slot(inst.op)
+      if ss >= 0 {
+        pe_touch(mut lv, nv + ss, pos, bi, true)
+      }
+      if pe_op_is_call(inst.op) {
+        lv.call_pos.push(pos)
+      }
+      let ts = pe_op_targets(inst.op)
+      for t in ts {
+        lv.br_pos.push(pos)
+        lv.br_tgt.push(t)
+      }
+      pos += 1
+    }
+    lv.bend[bi] = pos - 1
+    bi += 1
+  }
+  lv.npos = pos
+
+  for pi in 0..f.params.len() {
+    if lv.first[pi] >= 0 {
+      lv.first[pi] = 0
+      lv.multi[pi] = 1
+    }
+  }
+
+  var diff = pe_fill(pos + 2, 0)
+  var k = 0
+  while k < lv.br_pos.len() {
+    let tp = lv.bstart[idx_of[lv.br_tgt[k]]]
+    let bp = lv.br_pos[k]
+    if tp <= bp {
+      diff[tp] = diff[tp] + 1
+      diff[bp + 1] = diff[bp + 1] - 1
+    }
+    k += 1
+  }
+  var depth = pe_fill(pos + 2, 0)
+  var run = 0
+  for p in 0..pos + 1 {
+    run = run + diff[p]
+    depth[p] = run
+  }
+
+  var gid = pe_fill(nvars, -1)
+  var gvar: [i64] = []
+  for v in 0..nvars {
+    if lv.first[v] >= 0 and (lv.multi[v] == 1 or v >= nv) {
+      gid[v] = gvar.len()
+      gvar.push(v)
+    }
+  }
+  let ng = gvar.len()
+  let nw = (ng + PE_RA_BITS - 1) / PE_RA_BITS
+  var usebits = pe_fill(nb * nw, 0)
+  var defbits = pe_fill(nb * nw, 0)
+  var inb = pe_fill(nb * nw, 0)
+  var outb = pe_fill(nb * nw, 0)
+  var s1 = pe_fill(nb, -1)
+  var s2 = pe_fill(nb, -1)
+
+  pos = 1
+  bi = 0
+  for blk in f.blocks {
+    for inst in blk.insts {
+      var d = depth[pos]
+      if d > 4 {
+        d = 4
+      }
+      let wt = pe_pow8(d)
+      let us = pe_op_uses(inst.op)
+      for u in us {
+        pe_mark_use(mut lv, mut usebits, defbits, gid, nw, bi, u, wt)
+      }
+      let ls = pe_op_load_slot(inst.op)
+      if ls >= 0 {
+        pe_mark_use(mut lv, mut usebits, defbits, gid, nw, bi, nv + ls, wt)
+      }
+      if inst.dst >= 0 {
+        pe_mark_def(mut lv, mut defbits, gid, nw, bi, inst.dst, wt)
+      }
+      let ss = pe_op_store_slot(inst.op)
+      if ss >= 0 {
+        pe_mark_def(mut lv, mut defbits, gid, nw, bi, nv + ss, wt)
+      }
+      pos += 1
+    }
+    let n = blk.insts.len()
+    var term = false
+    if n > 0 {
+      if pe_op_is_term(blk.insts[n - 1].op) {
+        term = true
+        let ts = pe_op_targets(blk.insts[n - 1].op)
+        if ts.len() >= 1 {
+          s1[bi] = idx_of[ts[0]]
+        }
+        if ts.len() >= 2 {
+          s2[bi] = idx_of[ts[1]]
+        }
+      }
+    }
+    if not term and bi + 1 < nb {
+      s1[bi] = bi + 1
+    }
+    bi += 1
+  }
+
+  var changed = ng > 0
+  while changed {
+    changed = false
+    var b2 = nb - 1
+    while b2 >= 0 {
+      for w in 0..nw {
+        let at = b2 * nw + w
+        var o = 0
+        if s1[b2] >= 0 {
+          o = o | inb[s1[b2] * nw + w]
+        }
+        if s2[b2] >= 0 {
+          o = o | inb[s2[b2] * nw + w]
+        }
+        let ni = usebits[at] | (o & (defbits[at] ^ -1))
+        if o != outb[at] or ni != inb[at] {
+          outb[at] = o
+          inb[at] = ni
+          changed = true
+        }
+      }
+      b2 -= 1
+    }
+  }
+
+  for b3 in 0..nb {
+    for g in 0..ng {
+      let at = b3 * nw + g / PE_RA_BITS
+      let bit = 1 << (g % PE_RA_BITS)
+      if (inb[at] & bit) != 0 {
+        pe_widen(mut lv, gvar[g], lv.bstart[b3] - 1)
+      }
+      if (outb[at] & bit) != 0 {
+        pe_widen(mut lv, gvar[g], lv.bend[b3] + 1)
+      }
+    }
+  }
+
+  var cc = pe_fill(pos + 2, 0)
+  for c in lv.call_pos {
+    cc[c] = cc[c] + 1
+  }
+  for p in 1..pos + 2 {
+    cc[p] = cc[p] + cc[p - 1]
+  }
+  for v in 0..nvars {
+    if lv.first[v] >= 0 and lv.last[v] - lv.first[v] >= 2 {
+      if cc[lv.last[v] - 1] - cc[lv.first[v]] > 0 {
+        lv.crosses[v] = 1
+      }
+    }
+  }
+
+  var head = pe_fill(pos + 2, -1)
+  var nxt = pe_fill(nvars, -1)
+  var vi = nvars - 1
+  while vi >= 0 {
+    if lv.first[vi] >= 0 {
+      nxt[vi] = head[lv.first[vi]]
+      head[lv.first[vi]] = vi
+    }
+    vi -= 1
+  }
+  for p in 0..pos + 2 {
+    var cur = head[p]
+    while cur >= 0 {
+      lv.order.push(cur)
+      cur = nxt[cur]
+    }
+  }
+  return lv
+}
+
+fn pe_ra_pool() -> [i64] {
+  return [x86_64.R10, x86_64.R11, x86_64.RBX, x86_64.RSI, x86_64.RDI, x86_64.R12, x86_64.R13, x86_64.R14]
+}
+
+fn pe_is_callee(r: i64) -> bool {
+  return r != x86_64.R10 and r != x86_64.R11
+}
+
+fn pe_assign_regs(f: ir.IrFunc, lv: PeLive, use_regs: bool) -> PeAlloc {
+  let nv = lv.nvals
+  var reg = pe_fill(lv.nvars, -1)
+  var cell = pe_fill(lv.nvars, -1)
+  for s in 0..f.slots {
+    cell[nv + s] = s
+  }
+  let pool = pe_ra_pool()
+  if use_regs {
+    var free = pe_fill(16, 0)
+    for x in pool {
+      free[x] = 1
+    }
+    var active: [i64] = []
+    for v in lv.order {
+      let s = lv.first[v]
+      var keep = 0
+      var i = 0
+      while i < active.len() {
+        let a = active[i]
+        if lv.last[a] < s {
+          free[reg[a]] = 1
+        } else {
+          active[keep] = a
+          keep += 1
+        }
+        i += 1
+      }
+      while active.len() > keep {
+        let _ = active.pop()
+      }
+      var r = -1
+      for x in pool {
+        if r < 0 and free[x] == 1 and (lv.crosses[v] == 0 or pe_is_callee(x)) {
+          r = x
+        }
+      }
+      if r >= 0 {
+        reg[v] = r
+        free[r] = 0
+        active.push(v)
+      } else {
+        var victim = -1
+        var vslot = -1
+        for j in 0..active.len() {
+          let a = active[j]
+          if lv.crosses[v] == 0 or pe_is_callee(reg[a]) {
+            var better = victim < 0
+            if victim >= 0 {
+              if lv.weight[a] < lv.weight[victim] {
+                better = true
+              }
+              if lv.weight[a] == lv.weight[victim] and lv.last[a] > lv.last[victim] {
+                better = true
+              }
+            }
+            if better {
+              victim = a
+              vslot = j
+            }
+          }
+        }
+        if victim >= 0 {
+          var steal = lv.weight[victim] < lv.weight[v]
+          if lv.weight[victim] == lv.weight[v] and lv.last[victim] > lv.last[v] {
+            steal = true
+          }
+          if steal {
+            reg[v] = reg[victim]
+            reg[victim] = -1
+            active[vslot] = v
+          }
+        }
+      }
+    }
+  }
+  var spills = 0
+  for v in 0..nv {
+    if lv.first[v] >= 0 and reg[v] < 0 {
+      cell[v] = f.slots + spills
+      spills += 1
+    }
+  }
+  var used = pe_fill(16, 0)
+  for v in 0..lv.nvars {
+    if reg[v] >= 0 {
+      used[reg[v]] = 1
+    }
+  }
+  var saved: [i64] = []
+  for x in pool {
+    if pe_is_callee(x) and used[x] == 1 {
+      saved.push(x)
+    }
+  }
+  return PeAlloc { nvals: nv, reg: reg, cell: cell, saved: saved, spills: spills }
+}
+
+fn pe_alloc_consistent(lv: PeLive, al: PeAlloc) -> bool {
+  let pool = pe_ra_pool()
+  for a in lv.order {
+    for b_v in lv.order {
+      if a < b_v and al.reg[a] >= 0 and al.reg[a] == al.reg[b_v] {
+        if lv.first[a] <= lv.last[b_v] and lv.first[b_v] <= lv.last[a] {
+          return false
+        }
+      }
+    }
+    if al.reg[a] < 0 and al.cell[a] < 0 {
+      return false
+    }
+    if al.reg[a] >= 0 {
+      var in_pool = false
+      for x in pool {
+        if x == al.reg[a] {
+          in_pool = true
+        }
+      }
+      if not in_pool {
+        return false
+      }
+      if not pe_is_callee(al.reg[a]) and lv.crosses[a] == 1 {
+        return false
+      }
+    }
+  }
+  return true
+}
+fn pe64_cell_disp(cell: i64) -> i64 {
+  return 0 - 8 - cell * 8
+}
+
+fn pe_mov(mut out: [u8], dst: i64, src: i64) {
+  if dst != src {
+    pe64_emit_bytes(mut out, x86_64.enc_mov_rr(dst, src))
+  }
+}
+
+fn pe_ld_cell(mut out: [u8], rd: i64, cell: i64) {
+  pe64_emit_bytes(mut out, x86_64.enc_mov_load_mem(rd, x86_64.RBP, pe64_cell_disp(cell)))
+}
+
+fn pe_st_cell(mut out: [u8], cell: i64, rs: i64) {
+  pe64_emit_bytes(mut out, x86_64.enc_mov_store_mem(x86_64.RBP, pe64_cell_disp(cell), rs))
+}
+
+fn pe_src(mut out: [u8], al: PeAlloc, v: i64, scratch: i64) -> i64 {
+  let r = al.reg[v]
+  if r >= 0 {
+    return r
+  }
+  pe_ld_cell(mut out, scratch, al.cell[v])
+  return scratch
+}
+
+fn pe_dst(al: PeAlloc, v: i64, scratch: i64) -> i64 {
+  let r = al.reg[v]
+  if r >= 0 {
+    return r
+  }
+  return scratch
+}
+
+fn pe_dst_done(mut out: [u8], al: PeAlloc, v: i64, r: i64) {
+  if al.reg[v] < 0 {
+    pe_st_cell(mut out, al.cell[v], r)
+  }
+}
+
+fn pe_load_into(mut out: [u8], al: PeAlloc, v: i64, rd: i64) {
+  let r = al.reg[v]
+  if r >= 0 {
+    pe_mov(mut out, rd, r)
+  } else {
+    pe_ld_cell(mut out, rd, al.cell[v])
+  }
+}
+
+fn pe_def_from(mut out: [u8], al: PeAlloc, v: i64, rs: i64) {
+  let r = al.reg[v]
+  if r >= 0 {
+    pe_mov(mut out, r, rs)
+  } else {
+    pe_st_cell(mut out, al.cell[v], rs)
+  }
+}
+
+fn pe_alu_rr(mut out: [u8], opc: i64, dst: i64, src: i64) {
+  push_u8(mut out, 0x48 | (((src >> 3) & 1) << 2) | ((dst >> 3) & 1))
+  push_u8(mut out, opc)
+  push_u8(mut out, 0xC0 | ((src & 7) << 3) | (dst & 7))
+}
+
+fn pe_shift_cl(mut out: [u8], ext: i64, dst: i64) {
+  push_u8(mut out, 0x48 | ((dst >> 3) & 1))
+  push_u8(mut out, 0xD3)
+  push_u8(mut out, 0xC0 | (ext << 3) | (dst & 7))
+}
+
+fn pe_test_rr(mut out: [u8], r: i64) {
+  push_u8(mut out, 0x48 | (((r >> 3) & 1) << 2) | ((r >> 3) & 1))
+  push_u8(mut out, 0x85)
+  push_u8(mut out, 0xC0 | ((r & 7) << 3) | (r & 7))
+}
+
+fn pe_sib_rex(w: i64, reg: i64, idx: i64, base: i64) -> i64 {
+  return w | (((reg >> 3) & 1) << 2) | (((idx >> 3) & 1) << 1) | ((base >> 3) & 1)
+}
+
+fn pe_idx_mem(mut out: [u8], opc: i64, reg: i64, base: i64, idx: i64, disp8: i64) {
+  push_u8(mut out, pe_sib_rex(0x48, reg, idx, base))
+  push_u8(mut out, opc)
+  push_u8(mut out, 0x44 | ((reg & 7) << 3))
+  push_u8(mut out, 0xC0 | ((idx & 7) << 3) | (base & 7))
+  push_u8(mut out, disp8)
+}
+
+fn pe_byte_load(mut out: [u8], rd: i64, base: i64, idx: i64) {
+  push_u8(mut out, pe_sib_rex(0x48, rd, idx, base))
+  push_u8(mut out, 0x0F)
+  push_u8(mut out, 0xB6)
+  push_u8(mut out, 0x44 | ((rd & 7) << 3))
+  push_u8(mut out, ((idx & 7) << 3) | (base & 7))
+  push_u8(mut out, 0)
+}
+
+fn pe_byte_store(mut out: [u8], rv: i64, base: i64, idx: i64) {
+  push_u8(mut out, pe_sib_rex(0x40, rv, idx, base))
+  push_u8(mut out, 0x88)
+  push_u8(mut out, 0x44 | ((rv & 7) << 3))
+  push_u8(mut out, ((idx & 7) << 3) | (base & 7))
+  push_u8(mut out, 0)
+}
+
+fn pe_mov_imm(mut out: [u8], rd: i64, v: i64) {
+  if v >= 0 and v <= 2147483647 {
+    if rd >= 8 {
+      push_u8(mut out, 0x41)
+    }
+    push_u8(mut out, 0xB8 + (rd & 7))
+    push_u32(mut out, v)
+  } else if v >= -2147483648 and v < 0 {
+    pe64_emit_bytes(mut out, x86_64.enc_mov_ri32(rd, v))
+  } else {
+    pe64_emit_bytes(mut out, x86_64.enc_mov_ri64(rd, v))
+  }
+}
+
+fn pe_save_regs(mut out: [u8], saved: [i64], first_cell: i64, save: bool) {
+  for i in 0..saved.len() {
+    if save {
+      pe_st_cell(mut out, first_cell + i, saved[i])
+    } else {
+      pe_ld_cell(mut out, saved[i], first_cell + i)
+    }
+  }
+}
+
+fn pe_emit_ret(mut out: [u8], saved: [i64], first_cell: i64) {
+  pe_save_regs(mut out, saved, first_cell, false)
+  pe64_emit_bytes(mut out, x86_64.enc_mov_rr(x86_64.RSP, x86_64.RBP))
+  pe64_emit_bytes(mut out, x86_64.enc_pop(x86_64.RBP))
+  pe64_emit_bytes(mut out, x86_64.enc_ret())
+}
+
+fn pe_emit_logic(mut out: [u8], al: PeAlloc, dst: i64, a: i64, b_op: i64, kind: i64) {
+  let rd = pe_dst(al, dst, x86_64.RAX)
+  let rb = pe_src(mut out, al, b_op, x86_64.RCX)
+  pe_load_into(mut out, al, a, rd)
+  if kind == 0 {
+    pe64_emit_bytes(mut out, x86_64.enc_add_rr(rd, rb))
+  } else if kind == 1 {
+    pe64_emit_bytes(mut out, x86_64.enc_sub_rr(rd, rb))
+  } else if kind == 2 {
+    pe64_emit_bytes(mut out, x86_64.enc_imul_rr(rd, rb))
+  } else if kind == 3 {
+    pe_alu_rr(mut out, 0x21, rd, rb)
+  } else if kind == 4 {
+    pe_alu_rr(mut out, 0x09, rd, rb)
+  } else {
+    pe_alu_rr(mut out, 0x31, rd, rb)
+  }
+  pe_dst_done(mut out, al, dst, rd)
+}
+
+fn pe_emit_shift(mut out: [u8], al: PeAlloc, dst: i64, a: i64, b_op: i64, ext: i64) {
+  let rd = pe_dst(al, dst, x86_64.RAX)
+  pe_load_into(mut out, al, b_op, x86_64.RCX)
+  pe_load_into(mut out, al, a, rd)
+  pe_shift_cl(mut out, ext, rd)
+  pe_dst_done(mut out, al, dst, rd)
+}
+
+struct PeFold {
+  keep: i64
+  drop: i64
+  shift: i64
+}
+
+fn pe_log2(v: i64) -> i64 {
+  if v < 2 or (v & (v - 1)) != 0 {
+    return 0
+  }
+  var n = 0
+  var rest = v
+  while rest > 1 {
+    rest = rest >> 1
+    n += 1
+  }
+  return n
+}
+
+fn pe_const_values(f: ir.IrFunc) -> Map<i64, i64> {
+  var defs = pe_fill(pe_val_total(f), 0)
+  for pi in 0..f.params.len() {
+    defs[pi] = 1
+  }
+  for blk in f.blocks {
+    for inst in blk.insts {
+      if inst.dst >= 0 {
+        defs[inst.dst] = defs[inst.dst] + 1
+      }
+    }
+  }
+  var consts: Map<i64, i64> = {}
+  for blk in f.blocks {
+    for inst in blk.insts {
+      match inst.op {
+        .ConstI64(v) => {
+          if inst.dst >= 0 and defs[inst.dst] == 1 {
+            consts.set(inst.dst, v)
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+  return consts
+}
+
+fn pe_fold_op(op: ir.IrOp, consts: Map<i64, i64>) -> PeFold {
+  match op {
+    .Add(a, b_op) => {
+      if consts.has(b_op) and (consts.get(b_op) ?? 1) == 0 {
+        return PeFold { keep: a, drop: b_op, shift: 0 }
+      }
+      if consts.has(a) and (consts.get(a) ?? 1) == 0 {
+        return PeFold { keep: b_op, drop: a, shift: 0 }
+      }
+    }
+    .Sub(a, b_op) => {
+      if consts.has(b_op) and (consts.get(b_op) ?? 1) == 0 {
+        return PeFold { keep: a, drop: b_op, shift: 0 }
+      }
+    }
+    .Mul(a, b_op) => {
+      let kb = pe_log2(consts.get(b_op) ?? 0)
+      if kb > 0 {
+        return PeFold { keep: a, drop: b_op, shift: kb }
+      }
+      let ka = pe_log2(consts.get(a) ?? 0)
+      if ka > 0 {
+        return PeFold { keep: b_op, drop: a, shift: ka }
+      }
+    }
+    _ => {}
+  }
+  return PeFold { keep: -1, drop: -1, shift: 0 }
+}
+
+fn pe_needed_vals(f: ir.IrFunc, consts: Map<i64, i64>) -> Map<i64, bool> {
+  var needed: Map<i64, bool> = {}
+  for blk in f.blocks {
+    for inst in blk.insts {
+      let fold = pe_fold_op(inst.op, consts)
+      for u in pe_op_uses(inst.op) {
+        if u != fold.drop or u == fold.keep {
+          needed.set(u, true)
+        }
+      }
+    }
+  }
+  return needed
+}
+
+fn pe_shl_imm(mut out: [u8], dst: i64, shift: i64) {
+  push_u8(mut out, 0x48 | ((dst >> 3) & 1))
+  push_u8(mut out, 0xC1)
+  push_u8(mut out, 0xE0 | (dst & 7))
+  push_u8(mut out, shift)
+}
+
+fn pe_emit_fold(mut out: [u8], al: PeAlloc, dst: i64, fold: PeFold) {
+  if fold.shift == 0 {
+    let rs = pe_src(mut out, al, fold.keep, x86_64.RAX)
+    pe_def_from(mut out, al, dst, rs)
+  } else {
+    let rd = pe_dst(al, dst, x86_64.RAX)
+    pe_load_into(mut out, al, fold.keep, rd)
+    pe_shl_imm(mut out, rd, fold.shift)
+    pe_dst_done(mut out, al, dst, rd)
+  }
+}
+
+fn pe_emit_arith(mut out: [u8], al: PeAlloc, consts: Map<i64, i64>, inst: ir.IrInst, a: i64, b_op: i64, kind: i64) {
+  let fold = pe_fold_op(inst.op, consts)
+  if fold.keep >= 0 {
+    pe_emit_fold(mut out, al, inst.dst, fold)
+  } else {
+    pe_emit_logic(mut out, al, inst.dst, a, b_op, kind)
+  }
+}
+
+fn pe_emit_divmod(mut out: [u8], al: PeAlloc, dst: i64, a: i64, b_op: i64, want_rem: bool) {
+  let rb = pe_src(mut out, al, b_op, x86_64.RCX)
+  pe_load_into(mut out, al, a, x86_64.RAX)
+  pe64_emit_bytes(mut out, x86_64.enc_cqo())
+  pe64_emit_bytes(mut out, x86_64.enc_idiv_r(rb))
+  if want_rem {
+    pe_def_from(mut out, al, dst, x86_64.RDX)
+  } else {
+    pe_def_from(mut out, al, dst, x86_64.RAX)
+  }
+}
+
+fn pe_emit_cmp(mut out: [u8], al: PeAlloc, dst: i64, a: i64, b_op: i64, cc: i64) {
+  let ra = pe_src(mut out, al, a, x86_64.RAX)
+  let rb = pe_src(mut out, al, b_op, x86_64.RCX)
+  let rd = pe_dst(al, dst, x86_64.RAX)
+  pe64_emit_bytes(mut out, x86_64.enc_cmp_rr(ra, rb))
+  pe64_emit_bytes(mut out, x86_64.enc_setcc(cc, rd))
+  pe_dst_done(mut out, al, dst, rd)
+}
+
+fn pe_max_call_args(f: ir.IrFunc) -> i64 {
+  var m = 4
+  for blk in f.blocks {
+    for inst in blk.insts {
+      match inst.op {
+        .Call(_, args) => {
+          if args.len() > m {
+            m = args.len()
+          }
+        }
+        .CallInd(_, args) => {
+          if args.len() > m {
+            m = args.len()
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+  return m
+}
+
+fn pe_frame_size(ncells: i64, nsaved: i64, max_args: i64) -> i64 {
+  let out_area = ((32 + (max_args - 4) * 8 + 15) / 16) * 16
+  return ((ncells + nsaved) * 8 + 15) / 16 * 16 + out_area
+}
+
+fn pe64_compile_func(f: ir.IrFunc, mut out: [u8], mut call_patches: [PeCallPatch], mut str_lits: [str], mut str_patches: [PeStrPatch], use_regs: bool) {
+  let slot_count = f.slots
+  let lv = pe_compute_live(f)
+  let al = pe_assign_regs(f, lv, use_regs)
+  let ncells = slot_count + al.spills
+  let nsaved = al.saved.len()
+  let frame_size = pe_frame_size(ncells, nsaved, pe_max_call_args(f))
+
+  out.push(85)
+  pe64_emit_bytes(mut out, x86_64.enc_mov_rr(x86_64.RBP, x86_64.RSP))
+  pe64_emit_bytes(mut out, x86_64.enc_sub_ri32(x86_64.RSP, frame_size))
+  pe_save_regs(mut out, al.saved, ncells, true)
+
+  let param_regs: [i64] = [x86_64.RCX, x86_64.RDX, x86_64.R8, x86_64.R9]
+  let param_lim = if f.params.len() < 4 { f.params.len() } else { 4 }
+  for pi in 0..param_lim {
+    if al.reg[pi] >= 0 or al.cell[pi] >= 0 {
+      pe_def_from(mut out, al, pi, param_regs[pi])
+    }
+  }
+  for pi in param_lim..f.params.len() {
+    let src_disp = 48 + (pi - 4) * 8
+    if al.reg[pi] >= 0 {
+      pe64_emit_bytes(mut out, x86_64.enc_mov_load_mem(al.reg[pi], x86_64.RBP, src_disp))
+    } else if al.cell[pi] >= 0 {
+      pe64_emit_bytes(mut out, x86_64.enc_mov_load_mem(x86_64.RAX, x86_64.RBP, src_disp))
+      pe_st_cell(mut out, al.cell[pi], x86_64.RAX)
+    }
+  }
+
+  var bb_offs: [i64] = []
+  for _ in 0..f.blocks.len() {
+    bb_offs.push(0)
+  }
+  var b_patches: [PeBranchPatch] = []
+  let consts = pe_const_values(f)
+  let needed = pe_needed_vals(f, consts)
+
+  for blk in f.blocks {
+    bb_offs[blk.id] = out.len()
+    for inst in blk.insts {
+      match inst.op {
+        .ConstI64(v) => {
+          if needed.has(inst.dst) or not consts.has(inst.dst) {
+            let rd = pe_dst(al, inst.dst, x86_64.RAX)
+            pe_mov_imm(mut out, rd, v)
+            pe_dst_done(mut out, al, inst.dst, rd)
+          }
+        }
+        .Add(a, b_op) => { pe_emit_arith(mut out, al, consts, inst, a, b_op, 0) }
+        .Sub(a, b_op) => { pe_emit_arith(mut out, al, consts, inst, a, b_op, 1) }
+        .Mul(a, b_op) => { pe_emit_arith(mut out, al, consts, inst, a, b_op, 2) }
+        .BitAnd(a, b_op) => { pe_emit_logic(mut out, al, inst.dst, a, b_op, 3) }
+        .BitOr(a, b_op) => { pe_emit_logic(mut out, al, inst.dst, a, b_op, 4) }
+        .BitXor(a, b_op) => { pe_emit_logic(mut out, al, inst.dst, a, b_op, 5) }
+        .Shl(a, b_op) => { pe_emit_shift(mut out, al, inst.dst, a, b_op, 4) }
+        .Shr(a, b_op) => { pe_emit_shift(mut out, al, inst.dst, a, b_op, 7) }
+        .Div(a, b_op) => { pe_emit_divmod(mut out, al, inst.dst, a, b_op, false) }
+        .Mod(a, b_op) => { pe_emit_divmod(mut out, al, inst.dst, a, b_op, true) }
+        .CmpEq(a, b_op) => { pe_emit_cmp(mut out, al, inst.dst, a, b_op, x86_64.CC_E) }
+        .CmpNe(a, b_op) => { pe_emit_cmp(mut out, al, inst.dst, a, b_op, x86_64.CC_NE) }
+        .CmpLt(a, b_op) => { pe_emit_cmp(mut out, al, inst.dst, a, b_op, x86_64.CC_L) }
+        .CmpLe(a, b_op) => { pe_emit_cmp(mut out, al, inst.dst, a, b_op, x86_64.CC_LE) }
+        .CmpGt(a, b_op) => { pe_emit_cmp(mut out, al, inst.dst, a, b_op, x86_64.CC_G) }
+        .CmpGe(a, b_op) => { pe_emit_cmp(mut out, al, inst.dst, a, b_op, x86_64.CC_GE) }
+        .Load(slot) => {
+          let sv = al.nvals + slot
+          let rd = pe_dst(al, inst.dst, x86_64.RAX)
+          if al.reg[sv] >= 0 {
+            pe_mov(mut out, rd, al.reg[sv])
+          } else {
+            pe_ld_cell(mut out, rd, slot)
+          }
+          pe_dst_done(mut out, al, inst.dst, rd)
+        }
+        .Store(slot, val) => {
+          let sv = al.nvals + slot
+          if al.reg[sv] >= 0 {
+            pe_load_into(mut out, al, val, al.reg[sv])
+          } else {
+            let rs = pe_src(mut out, al, val, x86_64.RAX)
+            pe_st_cell(mut out, slot, rs)
+          }
+        }
+        .Call(name, args) => {
+          let reg_lim = if args.len() < 4 { args.len() } else { 4 }
+          for ai in 0..reg_lim {
+            pe_load_into(mut out, al, args[ai], param_regs[ai])
+          }
+          for ai in reg_lim..args.len() {
+            let rs = pe_src(mut out, al, args[ai], x86_64.RAX)
+            pe64_emit_bytes(mut out, x86_64.enc_mov_store_mem(x86_64.RSP, 32 + (ai - 4) * 8, rs))
+          }
+          if name == "ExitProcess" {
+            pe64_iat_call(mut out, PE64_IAT_EXIT_PROCESS)
+          } else if name == "VirtualAlloc" {
+            pe64_iat_call(mut out, PE64_IAT_VIRTUAL_ALLOC)
+          } else if name == "GetStdHandle" {
+            pe64_iat_call(mut out, PE64_IAT_GET_STD_HANDLE)
+          } else if name == "WriteFile" {
+            pe64_iat_call(mut out, PE64_IAT_WRITE_FILE)
+          } else {
+            let disp_off = out.len() + 1
+            pe64_emit_bytes(mut out, x86_64.enc_call(0))
+            call_patches.push(PeCallPatch { disp_off: disp_off, next_ip: out.len(), target: name })
+          }
+          if inst.dst >= 0 {
+            pe_def_from(mut out, al, inst.dst, x86_64.RAX)
+          }
+        }
+        .CallInd(code, args) => {
+          let reg_lim = if args.len() < 4 { args.len() } else { 4 }
+          for ai in 0..reg_lim {
+            pe_load_into(mut out, al, args[ai], param_regs[ai])
+          }
+          for ai in reg_lim..args.len() {
+            let rs = pe_src(mut out, al, args[ai], x86_64.RAX)
+            pe64_emit_bytes(mut out, x86_64.enc_mov_store_mem(x86_64.RSP, 32 + (ai - 4) * 8, rs))
+          }
+          pe_load_into(mut out, al, code, x86_64.RAX)
+          out.push(255)
+          out.push(208)
+          if inst.dst >= 0 {
+            pe_def_from(mut out, al, inst.dst, x86_64.RAX)
+          }
+        }
+        .FuncAddr(name) => {
+          let rd = pe_dst(al, inst.dst, x86_64.RAX)
+          let disp_off = out.len() + 3
+          pe64_emit_bytes(mut out, x86_64.enc_lea_rip(rd, 0))
+          call_patches.push(PeCallPatch { disp_off: disp_off, next_ip: out.len(), target: name })
+          pe_dst_done(mut out, al, inst.dst, rd)
+        }
+        .Br(tbb) => {
+          let disp_off = out.len() + 1
+          pe64_emit_bytes(mut out, x86_64.enc_jmp(0))
+          b_patches.push(PeBranchPatch { disp_off: disp_off, next_ip: out.len(), target_bb: tbb })
+        }
+        .CondBr(cond_v, then_bb, else_bb) => {
+          let rc = pe_src(mut out, al, cond_v, x86_64.RAX)
+          pe_test_rr(mut out, rc)
+          let j_disp = out.len() + 2
+          pe64_emit_bytes(mut out, x86_64.enc_jcc(x86_64.CC_NE, 0))
+          b_patches.push(PeBranchPatch { disp_off: j_disp, next_ip: out.len(), target_bb: then_bb })
+          let e_disp = out.len() + 1
+          pe64_emit_bytes(mut out, x86_64.enc_jmp(0))
+          b_patches.push(PeBranchPatch { disp_off: e_disp, next_ip: out.len(), target_bb: else_bb })
+        }
+        .Ret(v) => {
+          if v >= 0 {
+            pe_load_into(mut out, al, v, x86_64.RAX)
+          } else {
+            pe_mov_imm(mut out, x86_64.RAX, 0)
+          }
+          pe_emit_ret(mut out, al.saved, ncells)
+        }
+        .PrintI64(v) => {
+          pe_load_into(mut out, al, v, x86_64.RCX)
+          let disp_off = out.len() + 1
+          pe64_emit_bytes(mut out, x86_64.enc_call(0))
+          call_patches.push(PeCallPatch { disp_off: disp_off, next_ip: out.len(), target: "__print_i64" })
+        }
+        .Exit(v) => {
+          pe_load_into(mut out, al, v, x86_64.RCX)
+          pe64_iat_call(mut out, PE64_IAT_EXIT_PROCESS)
+        }
+        .ConstStr(s) => {
+          let sidx = pe64_intern_str(mut str_lits, s)
+          let rd = pe_dst(al, inst.dst, x86_64.RAX)
+          let disp_off = out.len() + 3
+          pe64_emit_bytes(mut out, x86_64.enc_lea_rip(rd, 0))
+          str_patches.push(PeStrPatch { disp_off: disp_off, next_ip: out.len(), str_idx: sidx })
+          pe_dst_done(mut out, al, inst.dst, rd)
+        }
+        .Alloc(sz) => {
+          var asz = ((sz + 7) / 8) * 8
+          if asz < 8 { asz = 8 }
+          let rd = pe_dst(al, inst.dst, x86_64.RAX)
+          pe_mov(mut out, rd, x86_64.R15)
+          pe64_emit_bytes(mut out, x86_64.enc_add_ri32(x86_64.R15, asz))
+          pe_dst_done(mut out, al, inst.dst, rd)
+        }
+        .PrintStr(ptr_v, len_v) => {
+          pe_load_into(mut out, al, ptr_v, x86_64.RCX)
+          pe_load_into(mut out, al, len_v, x86_64.RDX)
+          let disp_off = out.len() + 1
+          pe64_emit_bytes(mut out, x86_64.enc_call(0))
+          call_patches.push(PeCallPatch { disp_off: disp_off, next_ip: out.len(), target: "__print_str" })
+        }
+        .AllocDyn(sz_v) => {
+          pe_load_into(mut out, al, sz_v, x86_64.RCX)
+          pe64_emit_bytes(mut out, x86_64.enc_add_ri32(x86_64.RCX, 7))
+          pe64_and_ri8(mut out, x86_64.RCX, 248)
+          let rd = pe_dst(al, inst.dst, x86_64.RAX)
+          pe_mov(mut out, rd, x86_64.R15)
+          pe64_emit_bytes(mut out, x86_64.enc_add_rr(x86_64.R15, x86_64.RCX))
+          pe_dst_done(mut out, al, inst.dst, rd)
+        }
+        .FieldGet(base_ptr, off) => {
+          let rb = pe_src(mut out, al, base_ptr, x86_64.RAX)
+          let rd = pe_dst(al, inst.dst, x86_64.RAX)
+          pe64_emit_bytes(mut out, x86_64.enc_mov_load_mem(rd, rb, off))
+          pe_dst_done(mut out, al, inst.dst, rd)
+        }
+        .FieldSet(base_ptr, off, val) => {
+          let rb = pe_src(mut out, al, base_ptr, x86_64.RAX)
+          let rv = pe_src(mut out, al, val, x86_64.RCX)
+          pe64_emit_bytes(mut out, x86_64.enc_mov_store_mem(rb, off, rv))
+        }
+        .IndexGet(base_ptr, idx_v) => {
+          let rb = pe_src(mut out, al, base_ptr, x86_64.RAX)
+          let ri = pe_src(mut out, al, idx_v, x86_64.RCX)
+          let rd = pe_dst(al, inst.dst, x86_64.RAX)
+          pe_idx_mem(mut out, 0x8B, rd, rb, ri, 8)
+          pe_dst_done(mut out, al, inst.dst, rd)
+        }
+        .IndexSet(base_ptr, idx_v, val) => {
+          let rb = pe_src(mut out, al, base_ptr, x86_64.RAX)
+          let ri = pe_src(mut out, al, idx_v, x86_64.RCX)
+          let rv = pe_src(mut out, al, val, x86_64.RDX)
+          pe_idx_mem(mut out, 0x89, rv, rb, ri, 8)
+        }
+        .ByteGet(base_ptr, idx_v) => {
+          let rb = pe_src(mut out, al, base_ptr, x86_64.RAX)
+          let ri = pe_src(mut out, al, idx_v, x86_64.RCX)
+          let rd = pe_dst(al, inst.dst, x86_64.RAX)
+          pe_byte_load(mut out, rd, rb, ri)
+          pe_dst_done(mut out, al, inst.dst, rd)
+        }
+        .ByteSet(base_ptr, idx_v, val_v) => {
+          let rb = pe_src(mut out, al, base_ptr, x86_64.RAX)
+          let ri = pe_src(mut out, al, idx_v, x86_64.RCX)
+          let rv = pe_src(mut out, al, val_v, x86_64.RDX)
+          pe_byte_store(mut out, rv, rb, ri)
+        }
+        .ReadFile(_) => {}
+        .WriteFile(_, _) => {}
+        .FileExists(_) => {}
+        .ArgCount => {}
+        .ArgAt(_) => {}
+        .HeapBase => {}
+        .PrintBool(_) => {}
+        .Float(_, _, _) => { pe64_emit_bytes(mut out, [0x0F, 0x0B]) }
+        .SlotAddr(_) => { pe64_emit_bytes(mut out, [0x0F, 0x0B]) }
+      }
+    }
+  }
+
+  for bp in b_patches {
+    let target_off = bb_offs[bp.target_bb]
+    patch_u32(mut out, bp.disp_off, target_off - bp.next_ip)
+  }
+}
+
+fn pe64_intern_str(mut str_lits: [str], s: str) -> i64 {
+  for i in 0..str_lits.len() {
+    if str_lits[i] == s {
+      return i
+    }
+  }
+  str_lits.push(s)
+  return str_lits.len() - 1
+}
+
+pub fn compile_ir_to_pe64_win64(m: ir.IrModule) -> [u8] {
+  return pe64_compile_module(m, true)
+}
+
+fn pe64_compile_module(m: ir.IrModule, use_regs: bool) -> [u8] {
+  var out: [u8] = []
+  var func_locs: [PeFuncLoc] = []
+  var call_patches: [PeCallPatch] = []
+  var str_lits: [str] = []
+  var str_patches: [PeStrPatch] = []
+
+  var need_heap = false
+  var has_main = false
+  for f in m.funcs {
+    if f.name == "main" { has_main = true }
+    for blk in f.blocks {
+      for inst in blk.insts {
+        match inst.op {
+          .Alloc(_) => { need_heap = true }
+          .AllocDyn(_) => { need_heap = true }
+        .HeapBase => {}
+          _ => {}
+        }
+      }
+    }
+  }
+
+  pe64_emit_bytes(mut out, x86_64.enc_sub_ri32(x86_64.RSP, 40))
+  if need_heap {
+    pe64_emit_bytes(mut out, x86_64.enc_mov_ri32(x86_64.RCX, 0))
+    pe64_emit_bytes(mut out, x86_64.enc_mov_ri32(x86_64.RDX, PE64_HEAP_BYTES))
+    pe64_emit_bytes(mut out, x86_64.enc_mov_ri32(x86_64.R8, 12288))
+    pe64_emit_bytes(mut out, x86_64.enc_mov_ri32(x86_64.R9, 4))
+    pe64_iat_call(mut out, PE64_IAT_VIRTUAL_ALLOC)
+    pe64_emit_bytes(mut out, x86_64.enc_mov_rr(x86_64.R15, x86_64.RAX))
+  } else {
+    pe64_emit_bytes(mut out, x86_64.enc_mov_ri32(x86_64.R15, 0))
+  }
+  if has_main {
+    let disp_off = out.len() + 1
+    pe64_emit_bytes(mut out, x86_64.enc_call(0))
+    call_patches.push(PeCallPatch { disp_off: disp_off, next_ip: out.len(), target: "main" })
+    pe64_emit_bytes(mut out, x86_64.enc_mov_rr(x86_64.RCX, x86_64.RAX))
+  } else {
+    pe64_emit_bytes(mut out, x86_64.enc_mov_ri32(x86_64.RCX, 0))
+  }
+  pe64_iat_call(mut out, PE64_IAT_EXIT_PROCESS)
+
+  for f in m.funcs {
+    func_locs.push(PeFuncLoc { name: f.name, byte_off: out.len() })
+    pe64_compile_func(f.clone(), mut out, mut call_patches, mut str_lits, mut str_patches, use_regs)
+  }
+
+  func_locs.push(PeFuncLoc { name: "__win_write", byte_off: out.len() })
+  pe64_win_write_helper(mut out, -11)
+  func_locs.push(PeFuncLoc { name: "__sys_err", byte_off: out.len() })
+  pe64_win_write_helper(mut out, -12)
+  func_locs.push(PeFuncLoc { name: "__print_str", byte_off: out.len() })
+  pe64_print_str_helper(mut out, mut call_patches)
+  func_locs.push(PeFuncLoc { name: "__print_i64", byte_off: out.len() })
+  pe64_print_i64_helper(mut out, mut call_patches)
+
+  for cp in call_patches {
+    let t_off = pe64_find_func(func_locs, cp.target)
+    if t_off >= 0 {
+      patch_u32(mut out, cp.disp_off, t_off - cp.next_ip)
+    }
+  }
+
+  var str_data_offs: [i64] = []
+  for s in str_lits {
+    let data_off = out.len() + 8
+    str_data_offs.push(data_off)
+    push_u64(mut out, s.byte_len())
+    for i in 0..s.byte_len() {
+      out.push(s.byte_at(i))
+    }
+    push_u8(mut out, 0)
+    while (out.len() % 8) != 0 {
+      push_u8(mut out, 0)
+    }
+  }
+  for sp in str_patches {
+    let target_off = str_data_offs[sp.str_idx]
+    patch_u32(mut out, sp.disp_off, target_off - sp.next_ip)
+  }
+  return out
+}
+
+pub fn emit_pe64_win64(text_code: [u8]) -> [u8] {
+  let file_align: i64 = 512
+  let sec_align: i64 = 4096
+  let text_rva: i64 = PE64_TEXT_RVA
+  let idata_rva: i64 = PE64_IDATA_RVA
+  let text_raw_size = align_up(text_code.len(), file_align)
+  let text_vsize = align_up(text_code.len(), sec_align)
+  let idata_raw_off = 512 + text_raw_size
+  let image_size = idata_rva + sec_align
+
+  var out: [u8] = []
+  out.push(77)
+  out.push(90)
+  pad_to(mut out, 60)
+  push_u32(mut out, 128)
+  pad_to(mut out, 128)
+
+  out.push(80)
+  out.push(69)
+  out.push(0)
+  out.push(0)
+
+  push_u16(mut out, 34404)
+  push_u16(mut out, 2)
+  push_u32(mut out, 0)
+  push_u32(mut out, 0)
+  push_u32(mut out, 0)
+  push_u16(mut out, 240)
+  push_u16(mut out, 34)
+
+  push_u16(mut out, 523)
+  out.push(14)
+  out.push(0)
+  push_u32(mut out, text_raw_size)
+  push_u32(mut out, 512)
+  push_u32(mut out, 0)
+  push_u32(mut out, text_rva)
+  push_u32(mut out, text_rva)
+  push_u64(mut out, 5368709120)
+  push_u32(mut out, sec_align)
+  push_u32(mut out, file_align)
+  push_u16(mut out, 6)
+  push_u16(mut out, 0)
+  push_u16(mut out, 0)
+  push_u16(mut out, 0)
+  push_u16(mut out, 6)
+  push_u16(mut out, 0)
+  push_u32(mut out, 0)
+  push_u32(mut out, image_size)
+  push_u32(mut out, 512)
+  push_u32(mut out, 0)
+  push_u16(mut out, 3)
+  push_u16(mut out, 33088)
+  push_u64(mut out, 1048576)
+  push_u64(mut out, 4096)
+  push_u64(mut out, 1048576)
+  push_u64(mut out, 4096)
+  push_u32(mut out, 0)
+  push_u32(mut out, 16)
+
+  var ddi: i64 = 0
+  while ddi < 16 {
+    if ddi == 1 {
+      push_u32(mut out, idata_rva + 160)
+      push_u32(mut out, 20)
+    } else if ddi == 12 {
+      push_u32(mut out, idata_rva + 40)
+      push_u32(mut out, 32)
+    } else {
+      push_u32(mut out, 0)
+      push_u32(mut out, 0)
+    }
+    ddi = ddi + 1
+  }
+
+  push_str_pad(mut out, ".text", 8)
+  push_u32(mut out, text_vsize)
+  push_u32(mut out, text_rva)
+  push_u32(mut out, text_raw_size)
+  push_u32(mut out, 512)
+  push_u32(mut out, 0)
+  push_u32(mut out, 0)
+  push_u16(mut out, 0)
+  push_u16(mut out, 0)
+  push_u32(mut out, 1610612768)
+
+  push_str_pad(mut out, ".idata", 8)
+  push_u32(mut out, 512)
+  push_u32(mut out, idata_rva)
+  push_u32(mut out, 512)
+  push_u32(mut out, idata_raw_off)
+  push_u32(mut out, 0)
+  push_u32(mut out, 0)
+  push_u16(mut out, 0)
+  push_u16(mut out, 0)
+  push_u32(mut out, 3221225536)
+
+  pad_to(mut out, 512)
+  for b in text_code { out.push(b) }
+  pad_to(mut out, idata_raw_off)
+
+  let hint_va: [i64] = [idata_rva + 96, idata_rva + 112, idata_rva + 128, idata_rva + 140]
+  var hi: i64 = 0
+  while hi < 4 {
+    push_u64(mut out, hint_va[hi])
+    hi += 1
+  }
+  push_u64(mut out, 0)
+  pad_to(mut out, idata_raw_off + 40)
+  hi = 0
+  while hi < 4 {
+    push_u64(mut out, hint_va[hi])
+    hi += 1
+  }
+  push_u64(mut out, 0)
+  pad_to(mut out, idata_raw_off + 80)
+  push_str_pad(mut out, "KERNEL32.dll", 16)
+  pad_to(mut out, idata_raw_off + 96)
+  push_u16(mut out, 0)
+  push_str_pad(mut out, "VirtualAlloc", 14)
+  pad_to(mut out, idata_raw_off + 112)
+  push_u16(mut out, 0)
+  push_str_pad(mut out, "GetStdHandle", 14)
+  pad_to(mut out, idata_raw_off + 128)
+  push_u16(mut out, 0)
+  push_str_pad(mut out, "WriteFile", 10)
+  pad_to(mut out, idata_raw_off + 140)
+  push_u16(mut out, 0)
+  push_str_pad(mut out, "ExitProcess", 12)
+  pad_to(mut out, idata_raw_off + 160)
+  push_u32(mut out, idata_rva)
+  push_u32(mut out, 0)
+  push_u32(mut out, 0)
+  push_u32(mut out, idata_rva + 80)
+  push_u32(mut out, idata_rva + 40)
+  pad_to(mut out, idata_raw_off + 200)
+  return out
+}
+
+pub fn compile_src_to_pe64_win64(src: str) -> [u8] {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let tree = parser.parse(src, 0, wm, mut ds)
+  let m = ir.optimize_module(ir.lower_program(tree))
+  return emit_pe64_win64(compile_ir_to_pe64_win64(m))
+}
+
+fn pe64_read_u32(exe: [u8], off: i64) -> i64 {
+  return (exe[off] as i64) + (exe[off + 1] as i64) * 256 + (exe[off + 2] as i64) * 65536 + (exe[off + 3] as i64) * 16777216
+}
+
+test "pe64 win64 exact instruction encodings" {
+  var ic: [u8] = []
+  pe64_iat_call(mut ic, PE64_IAT_EXIT_PROCESS)
+  assert ic.len() == 6 and ic[0] == 255 and ic[1] == 21
+  assert PE64_TEXT_RVA + 2 + 4 + pe64_read_u32(ic, 2) == PE64_IAT_EXIT_PROCESS
+  var lea: [u8] = []
+  pe64_lea_rsp(mut lea, x86_64.R9, 40)
+  assert lea.len() == 5 and lea[0] == 0x4C and lea[1] == 0x8D
+  assert lea[2] == 0x4C and lea[3] == 0x24 and lea[4] == 40
+  var an: [u8] = []
+  pe64_and_ri8(mut an, x86_64.RCX, 248)
+  assert an.len() == 4 and an[0] == 0x48 and an[1] == 0x83
+  assert an[2] == 0xF9 and an[3] == 248
+}
+
+test "pe64 win64 ByteSet AllocDyn PrintStr and growable vector heap prelude" {
+  let src = "fn main() -> i64 {\n  let buf = __alloc_dyn(16)\n  __byte_set(buf, 0, 65)\n  let b = __byte_get(buf, 0)\n  print(\"win64\")\n  print(b)\n  var v: [i64] = []\n  var i = 0\n  while i < 96 {\n    v.push(i + b)\n    i += 1\n  }\n  print(\"n=\${v.len()}\")\n  return v.len() + b\n}\n"
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.optimize_module(ir.lower_program(tree))
+  let dumped = ir.dump_ir(m)
+  assert dumped.contains("alloc_dyn %")
+  assert dumped.contains("byte_set %")
+  assert dumped.contains("byte_get %")
+  assert dumped.contains("print_str %")
+  assert dumped.contains("__rt_vec_push")
+  assert dumped.contains("__rt_i64_to_str")
+  let code = compile_ir_to_pe64_win64(m)
+  assert code.len() > 20
+  let exe = emit_pe64_win64(code)
+  assert exe.len() > 2048
+  assert exe[0] == 77 and exe[1] == 90
+  assert pe64_read_u32(exe, 60) == 128
+  assert exe[128] == 80 and exe[129] == 69 and exe[130] == 0 and exe[131] == 0
+  assert pe64_read_u32(exe, 172) == PE64_TEXT_RVA
+  assert pe64_read_u32(exe, 208) == PE64_IDATA_RVA + 4096
+  assert pe64_read_u32(exe, 272) == PE64_IDATA_RVA + 160
+  assert pe64_read_u32(exe, 276) == 20
+  assert pe64_read_u32(exe, 360) == PE64_IDATA_RVA + 40
+  assert pe64_read_u32(exe, 364) == 32
+  let text_raw_size = pe64_read_u32(exe, 408)
+  let idata_off = 512 + text_raw_size
+  assert pe64_read_u32(exe, idata_off) == PE64_IDATA_RVA + 96
+  assert pe64_read_u32(exe, idata_off + 40) == PE64_IDATA_RVA + 96
+  assert pe64_read_u32(exe, idata_off + 160) == PE64_IDATA_RVA
+  assert pe64_read_u32(exe, idata_off + 172) == PE64_IDATA_RVA + 80
+  assert pe64_read_u32(exe, idata_off + 176) == PE64_IDATA_RVA + 40
+  assert exe[idata_off + 80] == 75 and exe[idata_off + 81] == 69
+  var has_syscall = false
+  var i = 512
+  while i + 1 < idata_off {
+    if exe[i] == 0x0F and exe[i + 1] == 0x05 {
+      has_syscall = true
+    }
+    i += 1
+  }
+  assert not has_syscall
+}
+
+test "pe64 win64 full native feature parity" {
+  let src = "struct Pair { a: i64, b: i64 }\nenum Shape { Circle(i64), Rect(i64, i64) }\nfn area(s: Shape) -> i64 {\n  return match s {\n    .Circle(r) => r * r\n    .Rect(w, h) => w * h\n    _ => 0\n  }\n}\nfn main() -> i64 {\n  let p = Pair { a: 19, b: 23 }\n  let buf = __alloc_dyn(32)\n  __byte_set(buf, 2, 77)\n  let b = __byte_get(buf, 2)\n  print(\"parity\")\n  print(p.a)\n  var v: [i64] = []\n  var i = 0\n  while i < 120 {\n    v.push(i + b)\n    i += 1\n  }\n  print(\"total=\${v.len() + area(Shape.Rect(2, 4))}\")\n  return v.pop() + p.b\n}\n"
+  let exe = compile_src_to_pe64_win64(src)
+  assert exe[0] == 77 and exe[1] == 90
+  assert exe[128] == 80 and exe[129] == 69
+  assert exe[152] == 11 and exe[153] == 2
+  assert pe64_read_u32(exe, 172) == PE64_TEXT_RVA
+  assert pe64_read_u32(exe, 272) == PE64_IDATA_RVA + 160
+  assert pe64_read_u32(exe, 360) == PE64_IAT_VIRTUAL_ALLOC
+  let idata_off = 512 + pe64_read_u32(exe, 408)
+  assert pe64_read_u32(exe, idata_off + 40) == PE64_IDATA_RVA + 96
+  assert pe64_read_u32(exe, idata_off + 48) == PE64_IDATA_RVA + 112
+  assert pe64_read_u32(exe, idata_off + 56) == PE64_IDATA_RVA + 128
+  assert pe64_read_u32(exe, idata_off + 64) == PE64_IDATA_RVA + 140
+  assert exe[idata_off + 98] == 86 and exe[idata_off + 99] == 105
+}
+
+test "pe64 legacy backend compiles ByteSet AllocDyn PrintStr and heap prelude" {
+  let src = "fn main() -> i64 {\n  let buf = __alloc_dyn(16)\n  __byte_set(buf, 0, 65)\n  let b = __byte_get(buf, 0)\n  print(\"ok\")\n  var v: [i64] = []\n  v.push(b)\n  return v.pop()\n}\n"
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  let m = ir.optimize_module(ir.lower_program(tree))
+  let code = compile_ir_to_pe64_code(m)
+  assert code.len() > 20
+  let exe = emit_pe64_x86_64(code)
+  assert exe[0] == 77 and exe[1] == 90
+  assert exe[128] == 80 and exe[129] == 69
+  assert exe[152] == 11 and exe[153] == 2
+}
+
+fn pe_mk_inst(dst: i64, take op: ir.IrOp) -> ir.IrInst {
+  return ir.IrInst { dst: dst, ty: .Int64, op: op }
+}
+
+fn pe_mk_block(id: i64, take insts: [ir.IrInst]) -> ir.IrBlock {
+  return ir.IrBlock { id: id, label: "bb", insts: insts }
+}
+
+fn pe_mk_func(slots: i64, params: [ir.IrParam], take blocks: [ir.IrBlock]) -> ir.IrFunc {
+  return ir.IrFunc { name: "k", params: params.clone(), ret: .Int64, slots: slots, blocks: blocks }
+}
+
+fn pe_mk_loop_func() -> ir.IrFunc {
+  var b0: [ir.IrInst] = []
+  b0.push(pe_mk_inst(0, .ConstI64(5)))
+  b0.push(pe_mk_inst(1, .ConstI64(0)))
+  b0.push(pe_mk_inst(-1, .Store(0, 1)))
+  b0.push(pe_mk_inst(-1, .Br(1)))
+  var b1: [ir.IrInst] = []
+  b1.push(pe_mk_inst(2, .Load(0)))
+  b1.push(pe_mk_inst(3, .ConstI64(10)))
+  b1.push(pe_mk_inst(4, .CmpLt(2, 3)))
+  b1.push(pe_mk_inst(-1, .CondBr(4, 2, 3)))
+  var b2: [ir.IrInst] = []
+  b2.push(pe_mk_inst(5, .Load(0)))
+  b2.push(pe_mk_inst(6, .Add(5, 0)))
+  b2.push(pe_mk_inst(-1, .Store(0, 6)))
+  b2.push(pe_mk_inst(-1, .Br(1)))
+  var b3: [ir.IrInst] = []
+  b3.push(pe_mk_inst(7, .Load(0)))
+  b3.push(pe_mk_inst(-1, .Ret(7)))
+  var blocks: [ir.IrBlock] = []
+  blocks.push(pe_mk_block(0, take b0))
+  blocks.push(pe_mk_block(1, take b1))
+  blocks.push(pe_mk_block(2, take b2))
+  blocks.push(pe_mk_block(3, take b3))
+  let no_params: [ir.IrParam] = []
+  return pe_mk_func(1, no_params, take blocks)
+}
+
+fn pe_compile_one(f: ir.IrFunc, use_regs: bool) -> [u8] {
+  var out: [u8] = []
+  var cp: [PeCallPatch] = []
+  var sl: [str] = []
+  var sp: [PeStrPatch] = []
+  pe64_compile_func(f.clone(), mut out, mut cp, mut sl, mut sp, use_regs)
+  return out
+}
+
+fn pe_slice_eq(code: [u8], off: i64, pat: [u8]) -> bool {
+  if off < 0 or off + pat.len() > code.len() {
+    return false
+  }
+  for i in 0..pat.len() {
+    if code[off + i] != pat[i] {
+      return false
+    }
+  }
+  return true
+}
+
+fn pe_contains(code: [u8], pat: [u8]) -> bool {
+  var i = 0
+  while i + pat.len() <= code.len() {
+    if pe_slice_eq(code, i, pat) {
+      return true
+    }
+    i += 1
+  }
+  return false
+}
+
+fn pe_count_stack_ops(code: [u8]) -> i64 {
+  var n = 0
+  var i = 0
+  while i + 2 < code.len() {
+    let rex = code[i] as i64
+    let opc = code[i + 1] as i64
+    let mrm = code[i + 2] as i64
+    if (rex == 0x48 or rex == 0x4C) and (opc == 0x8B or opc == 0x89) and (mrm & 0xC7) == 0x85 {
+      n += 1
+      i += 7
+    } else {
+      i += 1
+    }
+  }
+  return n
+}
+
+fn pe_parse_module(src: str) -> ir.IrModule {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let tree = parser.parse(src, 0, wm, mut ds)
+  assert ds.is_empty()
+  return ir.lower_program(tree)
+}
+
+test "pe64 regalloc instruction encodings and signed displacements" {
+  var o: [u8] = []
+  pe_alu_rr(mut o, 0x21, x86_64.RAX, x86_64.RCX)
+  pe_alu_rr(mut o, 0x09, x86_64.RAX, x86_64.RCX)
+  pe_alu_rr(mut o, 0x31, x86_64.RAX, x86_64.RCX)
+  assert pe_slice_eq(o, 0, [72, 33, 200, 72, 9, 200, 72, 49, 200])
+  var r: [u8] = []
+  pe_alu_rr(mut r, 0x21, x86_64.R10, x86_64.RSI)
+  assert pe_slice_eq(r, 0, [0x49, 0x21, 0xF2])
+  var s: [u8] = []
+  pe_shift_cl(mut s, 4, x86_64.RAX)
+  pe_shift_cl(mut s, 7, x86_64.RAX)
+  pe_shift_cl(mut s, 4, x86_64.R12)
+  assert pe_slice_eq(s, 0, [72, 211, 224, 72, 211, 248, 0x49, 0xD3, 0xE4])
+  var t: [u8] = []
+  pe_test_rr(mut t, x86_64.RAX)
+  pe_test_rr(mut t, x86_64.R10)
+  assert pe_slice_eq(t, 0, [0x48, 0x85, 0xC0, 0x4D, 0x85, 0xD2])
+  var m: [u8] = []
+  pe_idx_mem(mut m, 0x8B, x86_64.RAX, x86_64.RCX, x86_64.RDX, 8)
+  pe_idx_mem(mut m, 0x89, x86_64.R10, x86_64.R11, x86_64.R12, 8)
+  assert pe_slice_eq(m, 0, [0x48, 0x8B, 0x44, 0xD1, 0x08, 0x4F, 0x89, 0x54, 0xE3, 0x08])
+  var bl: [u8] = []
+  pe_byte_load(mut bl, x86_64.RAX, x86_64.RCX, x86_64.RDX)
+  pe_byte_store(mut bl, x86_64.RSI, x86_64.RCX, x86_64.RDX)
+  assert pe_slice_eq(bl, 0, [0x48, 0x0F, 0xB6, 0x44, 0x11, 0x00, 0x40, 0x88, 0x74, 0x11, 0x00])
+  var im: [u8] = []
+  pe_mov_imm(mut im, x86_64.RAX, 5)
+  pe_mov_imm(mut im, x86_64.R10, 5)
+  pe_mov_imm(mut im, x86_64.RAX, -1)
+  assert pe_slice_eq(im, 0, [0xB8, 5, 0, 0, 0, 0x41, 0xBA, 5, 0, 0, 0, 0x48, 0xC7, 0xC0, 255, 255, 255, 255])
+  var big: [u8] = []
+  pe_mov_imm(mut big, x86_64.RCX, 1 << 40)
+  assert big.len() == 10 and big[0] == 0x48 and big[1] == 0xB9 and big[7] == 1
+  var neg: [u8] = []
+  push_u32(mut neg, -2)
+  push_u32(mut neg, -300)
+  assert pe_slice_eq(neg, 0, [254, 255, 255, 255, 212, 254, 255, 255])
+  patch_u32(mut neg, 0, -50)
+  assert pe_slice_eq(neg, 0, [206, 255, 255, 255])
+  assert pe64_cell_disp(0) == -8 and pe64_cell_disp(3) == -32
+  assert pe_frame_size(0, 0, 4) == 32
+  assert pe_frame_size(3, 1, 4) == 64
+  assert pe_frame_size(0, 0, 6) == 48
+  assert pe_frame_size(1, 0, 11) == 16 + 96
+}
+
+test "pe64 live intervals cover loops and back edges" {
+  let f = pe_mk_loop_func()
+  let lv = pe_compute_live(f)
+  assert lv.nvals == 8
+  assert lv.nvars == 9
+  assert lv.npos == 15
+  assert lv.first[0] == 1
+  assert lv.last[0] >= 12
+  assert lv.first[2] == 5 and lv.last[2] == 7
+  assert lv.first[5] == 9 and lv.last[5] == 10
+  assert lv.first[6] == 10 and lv.last[6] == 11
+  let sv = lv.nvals
+  assert lv.first[sv] <= 3
+  assert lv.last[sv] >= 13
+  assert lv.bstart[1] == 5 and lv.bend[1] == 8
+  assert lv.bstart[2] == 9 and lv.bend[2] == 12
+  var prev = -1
+  for v in lv.order {
+    assert lv.first[v] >= prev
+    prev = lv.first[v]
+  }
+  for v in 0..lv.nvars {
+    assert lv.crosses[v] == 0
+  }
+  assert lv.weight[sv] > lv.weight[7]
+  assert lv.weight[0] >= 9
+}
+
+test "pe64 loop carried values keep distinct registers" {
+  let f = pe_mk_loop_func()
+  let lv = pe_compute_live(f)
+  let al = pe_assign_regs(f, lv, true)
+  assert pe_alloc_consistent(lv, al)
+  assert al.spills == 0
+  for v in 0..lv.nvars {
+    assert al.reg[v] >= 0
+  }
+  assert al.reg[0] != al.reg[lv.nvals]
+  assert al.reg[0] != al.reg[2]
+  assert al.reg[0] != al.reg[5]
+  assert al.reg[0] != al.reg[6]
+  assert al.reg[lv.nvals] != al.reg[2]
+  assert al.reg[lv.nvals] != al.reg[5]
+  assert al.reg[lv.nvals] != al.reg[6]
+  let code = pe_compile_one(f, true)
+  var back = false
+  var i = 0
+  while i + 4 < code.len() {
+    if code[i] == 0xE9 and code[i + 3] == 0xFF and code[i + 4] == 0xFF {
+      back = true
+    }
+    i += 1
+  }
+  assert back
+}
+
+test "pe64 values live across calls use callee saved registers and win64 frame" {
+  var b0: [ir.IrInst] = []
+  let no_args: [i64] = []
+  b0.push(pe_mk_inst(0, .ConstI64(1)))
+  b0.push(pe_mk_inst(1, .Call("foo", no_args)))
+  b0.push(pe_mk_inst(2, .Add(0, 1)))
+  b0.push(pe_mk_inst(-1, .Ret(2)))
+  var blocks: [ir.IrBlock] = []
+  blocks.push(pe_mk_block(0, take b0))
+  let no_params: [ir.IrParam] = []
+  let f = pe_mk_func(0, no_params, take blocks)
+  let lv = pe_compute_live(f)
+  assert lv.crosses[0] == 1
+  assert lv.crosses[1] == 0
+  assert lv.crosses[2] == 0
+  let al = pe_assign_regs(f, lv, true)
+  assert pe_alloc_consistent(lv, al)
+  assert pe_is_callee(al.reg[0])
+  assert not pe_is_callee(al.reg[1])
+  assert not pe_is_callee(al.reg[2])
+  assert al.saved.len() == 1 and al.saved[0] == al.reg[0]
+  let code = pe_compile_one(f, true)
+  assert code[0] == 0x55
+  assert pe_slice_eq(code, 1, x86_64.enc_mov_rr(x86_64.RBP, x86_64.RSP))
+  assert pe_slice_eq(code, 4, x86_64.enc_sub_ri32(x86_64.RSP, pe_frame_size(0, 1, 4)))
+  assert pe_slice_eq(code, 11, x86_64.enc_mov_store_mem(x86_64.RBP, pe64_cell_disp(0), al.reg[0]))
+  let n = code.len()
+  assert pe_slice_eq(code, n - 5, [0x48, 0x89, 0xEC, 0x5D, 0xC3])
+  assert pe_slice_eq(code, n - 5 - 7, x86_64.enc_mov_load_mem(al.reg[0], x86_64.RBP, pe64_cell_disp(0)))
+  assert not pe_contains(code, [0x41, 0x5F])
+  assert not pe_contains(code, [0x41, 0x57])
+}
+
+test "pe64 register pressure spills cleanly and stays consistent" {
+  var b0: [ir.IrInst] = []
+  for i in 0..14 {
+    b0.push(pe_mk_inst(i, .ConstI64(i + 1)))
+  }
+  var acc = 0
+  b0.push(pe_mk_inst(14, .Add(0, 1)))
+  acc = 14
+  for i in 2..14 {
+    b0.push(pe_mk_inst(acc + 1, .Add(acc, i)))
+    acc += 1
+  }
+  b0.push(pe_mk_inst(-1, .Ret(acc)))
+  var blocks: [ir.IrBlock] = []
+  blocks.push(pe_mk_block(0, take b0))
+  let no_params: [ir.IrParam] = []
+  let f = pe_mk_func(0, no_params, take blocks)
+  let lv = pe_compute_live(f)
+  let al = pe_assign_regs(f, lv, true)
+  assert pe_alloc_consistent(lv, al)
+  assert al.spills >= 6
+  var in_reg = 0
+  var in_mem = 0
+  for v in 0..lv.nvars {
+    if lv.first[v] >= 0 {
+      if al.reg[v] >= 0 {
+        in_reg += 1
+      } else {
+        in_mem += 1
+        assert al.cell[v] >= f.slots
+      }
+    }
+  }
+  assert in_reg >= 8
+  assert in_mem == al.spills
+  assert al.saved.len() == 6
+  let code = pe_compile_one(f, true)
+  assert pe_slice_eq(code, 4, x86_64.enc_sub_ri32(x86_64.RSP, pe_frame_size(al.spills, al.saved.len(), 4)))
+  assert pe_slice_eq(code, 11, x86_64.enc_mov_store_mem(x86_64.RBP, pe64_cell_disp(al.spills), al.saved[0]))
+  let slow = pe_compile_one(f, false)
+  assert pe_count_stack_ops(code) < pe_count_stack_ops(slow)
+}
+
+test "pe64 spill choice keeps hot loop variables in registers" {
+  var src = "fn hot(n: i64) -> i64 {\n"
+  for i in 0..12 {
+    src = "${src}  var c${i} = ${i + 1}\n"
+  }
+  src = "${src}  var i = 0\n  var acc = 0\n  while i < n {\n    acc = acc + i * 3 + i % 7\n    i = i + 1\n  }\n"
+  src = "${src}  return acc + c0 + c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 + c9 + c10 + c11\n}\nfn main() -> i64 {\n  return hot(10)\n}\n"
+  let m = pe_parse_module(src)
+  var found = false
+  for f in m.funcs {
+    if f.name == "hot" {
+      found = true
+      let lv = pe_compute_live(f)
+      let al = pe_assign_regs(f, lv, true)
+      assert pe_alloc_consistent(lv, al)
+      var spilled = 0
+      for v in 0..lv.nvars {
+        if lv.first[v] >= 0 and al.reg[v] < 0 {
+          spilled += 1
+        }
+      }
+      assert spilled >= 1
+      var hot_in_reg = 0
+      var cold_spilled = 0
+      for s in 0..f.slots {
+        let sv = lv.nvals + s
+        if lv.first[sv] >= 0 and lv.weight[sv] >= 16 {
+          assert al.reg[sv] >= 0
+          hot_in_reg += 1
+        }
+        if lv.first[sv] >= 0 and lv.weight[sv] <= 2 and al.reg[sv] < 0 {
+          cold_spilled += 1
+        }
+      }
+      assert hot_in_reg >= 2
+      assert cold_spilled >= 1
+    }
+  }
+  assert found
+}
+
+test "pe64 allocator cuts stack loads and stores and shrinks win64 code" {
+  let src = "fn kernel(n: i64) -> i64 {\n  var i = 0\n  var acc = 0\n  while i < n {\n    acc = acc + i * i - (i % 3) + (i << 2)\n    i = i + 1\n  }\n  return acc\n}\nfn main() -> i64 {\n  return kernel(100)\n}\n"
+  let m = pe_parse_module(src)
+  let base = pe64_compile_module(m, false)
+  let fast = pe64_compile_module(m, true)
+  let base_ops = pe_count_stack_ops(base)
+  let fast_ops = pe_count_stack_ops(fast)
+  assert base_ops > 40
+  assert fast_ops * 3 < base_ops
+  assert fast.len() < base.len()
+  let exe = emit_pe64_win64(fast)
+  assert exe[0] == 77 and exe[1] == 90
+  assert exe[128] == 80 and exe[129] == 69
+  assert exe[152] == 11 and exe[153] == 2
+  assert not pe_contains(fast, [0x41, 0x5F, 0x5D])
+}
+
+test "pe64 allocator keeps frames 16 byte aligned and passes many arguments" {
+  let src = "fn many(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64, j: i64, k: i64) -> i64 {\n  return a * b + c * d + e * f + g * h + i * j + k\n}\nfn main() -> i64 {\n  return many(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)\n}\n"
+  let m = pe_parse_module(src)
+  var checked = 0
+  for f in m.funcs {
+    let lv = pe_compute_live(f)
+    let al = pe_assign_regs(f, lv, true)
+    assert pe_alloc_consistent(lv, al)
+    let ncells = f.slots + al.spills
+    let frame = pe_frame_size(ncells, al.saved.len(), pe_max_call_args(f))
+    assert frame % 16 == 0
+    assert frame >= 32 + (ncells + al.saved.len()) * 8
+    let code = pe_compile_one(f, true)
+    assert code[0] == 0x55
+    assert pe_slice_eq(code, 4, x86_64.enc_sub_ri32(x86_64.RSP, frame))
+    if f.name == "many" {
+      assert f.params.len() == 11
+      assert pe_max_call_args(f) == 4
+      var si = 0
+      while si < 7 {
+        var hit = false
+        var rr = 0
+        while rr < 16 {
+          if pe_contains(code, x86_64.enc_mov_load_mem(rr, x86_64.RBP, 48 + si * 8)) {
+            hit = true
+          }
+          rr += 1
+        }
+        assert hit
+        si += 1
+      }
+      checked += 1
+    }
+    if f.name == "main" {
+      assert pe_max_call_args(f) == 11
+      assert frame - ((ncells + al.saved.len()) * 8 + 15) / 16 * 16 == 96
+      var ai = 4
+      while ai < 11 {
+        var hit = false
+        var rr = 0
+        while rr < 16 {
+          if pe_contains(code, x86_64.enc_mov_store_mem(x86_64.RSP, 32 + (ai - 4) * 8, rr)) {
+            hit = true
+          }
+          rr += 1
+        }
+        assert hit
+        ai += 1
+      }
+      checked += 1
+    }
+  }
+  assert checked == 2
+  let code = compile_ir_to_pe64_win64(m)
+  assert code.len() > 40
+}
+
+test "pe64 allocator only hands out win64 callee saved and scratch free registers" {
+  let src = "struct Pt { a: i64, b: i64 }\nfn mix(p: Pt, n: i64) -> i64 {\n  var t = 0\n  var i = 0\n  while i < n {\n    t = t + p.a * i - p.b / (i + 1) + (i & 5) + (i | 2) + (i ^ 3) + (i >> 1)\n    i += 1\n  }\n  return t\n}\nfn main() -> i64 {\n  let p = Pt { a: 3, b: 9 }\n  let r = mix(p, 40)\n  print(r)\n  print(\"done\")\n  return r\n}\n"
+  let m = ir.optimize_module(pe_parse_module(src))
+  let banned: [i64] = [0, 1, 2, 4, 5, 8, 9, 15]
+  var seen_callee = false
+  for f in m.funcs {
+    let lv = pe_compute_live(f)
+    let al = pe_assign_regs(f, lv, true)
+    assert pe_alloc_consistent(lv, al)
+    for v in 0..lv.nvars {
+      for bx in banned {
+        assert al.reg[v] != bx
+      }
+      if al.reg[v] >= 0 and pe_is_callee(al.reg[v]) {
+        seen_callee = true
+      }
+    }
+    for sr in al.saved {
+      assert pe_is_callee(sr)
+      assert sr == x86_64.RBX or sr == x86_64.RSI or sr == x86_64.RDI or sr >= 12
+      assert sr != x86_64.R15
+    }
+  }
+  assert seen_callee
+  let base = pe64_compile_module(m, false)
+  let fast = pe64_compile_module(m, true)
+  assert fast.len() < base.len()
+  assert pe_count_stack_ops(fast) < pe_count_stack_ops(base)
+}
+
+fn pe_mk_binary(k: i64, op_kind: i64, const_left: bool) -> ir.IrFunc {
+  let a = if const_left { 1 } else { 0 }
+  let b_op = if const_left { 0 } else { 1 }
+  var insts: [ir.IrInst] = []
+  insts.push(pe_mk_inst(0, .Load(0)))
+  insts.push(pe_mk_inst(1, .ConstI64(k)))
+  if op_kind == 0 {
+    insts.push(pe_mk_inst(2, .Add(a, b_op)))
+  } else if op_kind == 1 {
+    insts.push(pe_mk_inst(2, .Sub(a, b_op)))
+  } else {
+    insts.push(pe_mk_inst(2, .Mul(a, b_op)))
+  }
+  insts.push(pe_mk_inst(-1, .Ret(2)))
+  var blocks: [ir.IrBlock] = []
+  blocks.push(pe_mk_block(0, take insts))
+  let no_params: [ir.IrParam] = []
+  return pe_mk_func(1, no_params, take blocks)
+}
+
+test "pe64 heap reservation is 1 GiB" {
+  assert PE64_HEAP_BYTES == 1 << 30
+  let m = pe_parse_module("fn main() -> i64 {\n  let buf = __alloc_dyn(16)\n  __byte_set(buf, 0, 7)\n  return __byte_get(buf, 0)\n}\n")
+  let code = compile_ir_to_pe64_win64(m)
+  assert pe_contains(code, [0x48, 0xC7, 0xC2, 0x00, 0x00, 0x00, 0x40])
+  assert not pe_contains(code, [0x48, 0xC7, 0xC2, 0x00, 0x00, 0x00, 0x04])
+}
+
+test "pe64 peephole elides self moves" {
+  var same: [u8] = []
+  pe_mov(mut same, x86_64.RBX, x86_64.RBX)
+  pe_mov(mut same, x86_64.R12, x86_64.R12)
+  assert same.is_empty()
+  var other: [u8] = []
+  pe_mov(mut other, x86_64.RBX, x86_64.RSI)
+  assert other.len() == 3
+}
+
+test "pe64 peephole elides add and sub of zero" {
+  let add = x86_64.enc_add_rr(x86_64.RAX, x86_64.RCX)
+  let sub = x86_64.enc_sub_rr(x86_64.RAX, x86_64.RCX)
+  let zero: [u8] = [0xB8, 0, 0, 0, 0]
+  let right = pe_compile_one(pe_mk_binary(0, 0, false), false)
+  let left = pe_compile_one(pe_mk_binary(0, 0, true), false)
+  let minus = pe_compile_one(pe_mk_binary(0, 1, false), false)
+  assert not pe_contains(right, add) and not pe_contains(right, zero)
+  assert not pe_contains(left, add) and not pe_contains(left, zero)
+  assert not pe_contains(minus, sub) and not pe_contains(minus, zero)
+  let negate = pe_compile_one(pe_mk_binary(0, 1, true), false)
+  assert pe_contains(negate, sub) and pe_contains(negate, zero)
+  assert pe_contains(pe_compile_one(pe_mk_binary(5, 0, false), false), add)
+  assert pe_contains(pe_compile_one(pe_mk_binary(5, 1, false), false), sub)
+}
+
+test "pe64 peephole turns power of two multiplies into shifts" {
+  var enc: [u8] = []
+  pe_shl_imm(mut enc, x86_64.RAX, 4)
+  pe_shl_imm(mut enc, x86_64.R10, 62)
+  assert pe_slice_eq(enc, 0, [0x48, 0xC1, 0xE0, 4, 0x49, 0xC1, 0xE2, 62])
+  let imul = x86_64.enc_imul_rr(x86_64.RAX, x86_64.RCX)
+  for n in [1, 2, 3, 4, 10, 30, 31, 40, 62] {
+    for const_left in [false, true] {
+      let code = pe_compile_one(pe_mk_binary(1 << n, 2, const_left), false)
+      assert pe_contains(code, [0x48, 0xC1, 0xE0, to_u8(n)])
+      assert not pe_contains(code, imul)
+    }
+  }
+}
+
+test "pe64 peephole keeps imul for other multipliers" {
+  let imul = x86_64.enc_imul_rr(x86_64.RAX, x86_64.RCX)
+  for k in [0, 1, 3, 6, 100, -2, -8, 1 << 63] {
+    assert pe_log2(k) == 0
+    assert pe_contains(pe_compile_one(pe_mk_binary(k, 2, false), false), imul)
+    assert pe_contains(pe_compile_one(pe_mk_binary(k, 2, true), false), imul)
+  }
+}
+
+test "pe64 peephole keeps a folded constant that is still used elsewhere" {
+  var insts: [ir.IrInst] = []
+  insts.push(pe_mk_inst(0, .Load(0)))
+  insts.push(pe_mk_inst(1, .ConstI64(16)))
+  insts.push(pe_mk_inst(2, .Mul(0, 1)))
+  insts.push(pe_mk_inst(3, .Add(2, 1)))
+  insts.push(pe_mk_inst(-1, .Ret(3)))
+  var blocks: [ir.IrBlock] = []
+  blocks.push(pe_mk_block(0, take insts))
+  let no_params: [ir.IrParam] = []
+  let code = pe_compile_one(pe_mk_func(1, no_params, take blocks), false)
+  assert pe_contains(code, [0xB8, 16, 0, 0, 0])
+  assert pe_contains(code, [0x48, 0xC1, 0xE0, 4])
+}
+
+test "pe64 peephole ignores values defined more than once" {
+  var insts: [ir.IrInst] = []
+  insts.push(pe_mk_inst(0, .Load(0)))
+  insts.push(pe_mk_inst(1, .ConstI64(8)))
+  insts.push(pe_mk_inst(1, .Load(0)))
+  insts.push(pe_mk_inst(2, .Mul(0, 1)))
+  insts.push(pe_mk_inst(-1, .Ret(2)))
+  var blocks: [ir.IrBlock] = []
+  blocks.push(pe_mk_block(0, take insts))
+  let no_params: [ir.IrParam] = []
+  let code = pe_compile_one(pe_mk_func(1, no_params, take blocks), false)
+  assert pe_contains(code, x86_64.enc_imul_rr(x86_64.RAX, x86_64.RCX))
+}

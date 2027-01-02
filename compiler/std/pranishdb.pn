@@ -1,0 +1,2259 @@
+import std.fs
+import std.compress
+import std.sys
+
+pub enum PdbError {
+  Io(str),
+  Corrupt(str),
+  Tx(str),
+  Sql(str),
+  NotFound(str),
+}
+
+pub struct QueryResult {
+  pub columns: [str],
+  pub rows: [[str]],
+  pub affected: i64,
+}
+
+impl QueryResult {
+  pub fn row_count(self) -> i64 {
+    return self.rows.len()
+  }
+
+  pub fn column_index(self, name: str) -> i64 {
+    var ci = 0
+    while ci < self.columns.len() {
+      if self.columns[ci] == name { return ci }
+      ci += 1
+    }
+    return -1
+  }
+
+  pub fn has_column(self, name: str) -> bool {
+    return self.column_index(name) >= 0
+  }
+
+  pub fn get(self, row: i64, col: str) -> str? {
+    if row < 0 or row >= self.rows.len() {
+      return .None
+    }
+    var ci = 0
+    while ci < self.columns.len() {
+      if self.columns[ci] == col {
+        if ci < self.rows[row].len() {
+          return self.rows[row][ci]
+        }
+        return .None
+      }
+      ci += 1
+    }
+    return .None
+  }
+}
+
+fn str_to_bytes(s: str) -> [u8] {
+  var out: [u8] = []
+  var i = 0
+  let n = s.len()
+  while i < n {
+    out.push(s.byte_at(i))
+    i += 1
+  }
+  return out
+}
+
+fn crc32_str(s: str) -> u32 {
+  return compress.crc32(str_to_bytes(s))
+}
+
+fn hex_digit(n: i64) -> str {
+  let digits = "0123456789abcdef"
+  return digits.slice(n, n + 1)
+}
+
+fn hex_val(b: u8) -> i64 {
+  let v = b as i64
+  if v >= 48 and v <= 57 {
+    return v - 48
+  }
+  if v >= 97 and v <= 102 {
+    return v - 87
+  }
+  if v >= 65 and v <= 70 {
+    return v - 55
+  }
+  return -1
+}
+
+fn hex_encode(s: str) -> str {
+  var out = ""
+  var i = 0
+  let n = s.len()
+  while i < n {
+    let b = s.byte_at(i) as i64
+    let hi = (b >> 4) & 15
+    let lo = b & 15
+    let hd = hex_digit(hi)
+    let ld = hex_digit(lo)
+    out = "${out}${hd}${ld}"
+    i += 1
+  }
+  return out
+}
+
+fn hex_decode(h: str) -> str fails PdbError {
+  let n = h.len()
+  if (n % 2) != 0 {
+    fail PdbError.Corrupt("invalid hex length")
+  }
+  var bs: [u8] = []
+  var i = 0
+  while i < n {
+    let hi = hex_val(h.byte_at(i))
+    let lo = hex_val(h.byte_at(i + 1))
+    if hi < 0 or lo < 0 {
+      fail PdbError.Corrupt("invalid hex digit")
+    }
+    let byte_val = u8.from((hi * 16) + lo) ?? 0
+    bs.push(byte_val)
+    i += 2
+  }
+  let s = sys.bytes_to_str(bs) catch _ {
+    fail PdbError.Corrupt("invalid utf8 in hex")
+  }
+  return s
+}
+
+fn join_strs(xs: [str], sep: str) -> str {
+  var out = ""
+  var i = 0
+  let n = xs.len()
+  while i < n {
+    if i > 0 {
+      out = "${out}${sep}"
+    }
+    let item = xs[i]
+    out = "${out}${item}"
+    i += 1
+  }
+  return out
+}
+
+fn encode_list(xs: [str]) -> str {
+  var parts: [str] = []
+  var i = 0
+  while i < xs.len() {
+    parts.push(hex_encode(xs[i]))
+    i += 1
+  }
+  return join_strs(parts, ",")
+}
+
+fn decode_list(s: str) -> [str] fails PdbError {
+  if s == "" {
+    return []
+  }
+  let raw = s.split(",")
+  var out: [str] = []
+  var i = 0
+  while i < raw.len() {
+    out.push(hex_decode(raw[i])?)
+    i += 1
+  }
+  return out
+}
+
+struct BPage {
+  pub is_leaf: bool,
+  pub keys: [str],
+  pub vals: [str],
+  pub children: [i64],
+  pub next_leaf: i64,
+}
+
+struct SplitInfo {
+  pub split: bool,
+  pub key: str,
+  pub right: i64,
+}
+
+struct BPlusTree {
+  pub pages: [BPage],
+  pub root: i64,
+  pub entry_count: i64,
+}
+
+fn leaf_find(keys: [str], k: str) -> i64 {
+  var lo = 0
+  var hi = keys.len()
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    if keys[mid] < k {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  return lo
+}
+
+fn child_idx(keys: [str], k: str) -> i64 {
+  var lo = 0
+  var hi = keys.len()
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    if k < keys[mid] {
+      hi = mid
+    } else {
+      lo = mid + 1
+    }
+  }
+  return lo
+}
+
+impl BPlusTree {
+  pub fn new() -> BPlusTree {
+    let root_page = BPage { is_leaf: true, keys: [], vals: [], children: [], next_leaf: -1 }
+    return BPlusTree { pages: [root_page], root: 0, entry_count: 0 }
+  }
+
+  fn find_leaf(self, k: str) -> i64 {
+    if self.pages.len() == 0 { return -1 }
+    if self.root < 0 or self.root >= self.pages.len() { return -1 }
+    var cur = self.root
+    var guard = 0
+    while guard < self.pages.len() + 1 {
+      if cur < 0 or cur >= self.pages.len() { return -1 }
+      if self.pages[cur].is_leaf { return cur }
+      let ci = child_idx(self.pages[cur].keys, k)
+      if ci < 0 or ci >= self.pages[cur].children.len() { return -1 }
+      cur = self.pages[cur].children[ci]
+      guard += 1
+    }
+    return -1
+  }
+
+  pub fn get(self, k: str) -> str? {
+    let lid = self.find_leaf(k)
+    if lid < 0 or lid >= self.pages.len() { return .None }
+    let pos = leaf_find(self.pages[lid].keys, k)
+    if pos < self.pages[lid].keys.len() and self.pages[lid].keys[pos] == k {
+      if pos < self.pages[lid].vals.len() {
+        return self.pages[lid].vals[pos]
+      }
+    }
+    return .None
+  }
+
+  pub fn contains(self, k: str) -> bool {
+    match self.get(k) {
+      .Some(_) => return true
+      .None => return false
+    }
+  }
+
+  pub fn put(mut self, k: str, v: str) {
+    let res = self.insert_at(self.root, k, v)
+    if res.split {
+      let new_root = BPage {
+        is_leaf: false,
+        keys: [res.key],
+        vals: [],
+        children: [self.root, res.right],
+        next_leaf: -1,
+      }
+      self.pages.push(new_root)
+      self.root = self.pages.len() - 1
+    }
+  }
+
+  fn insert_at(mut self, pid: i64, k: str, v: str) -> SplitInfo {
+    if self.pages[pid].is_leaf {
+      let pos = leaf_find(self.pages[pid].keys, k)
+      if pos < self.pages[pid].keys.len() and self.pages[pid].keys[pos] == k {
+        self.pages[pid].vals[pos] = v
+        return SplitInfo { split: false, key: "", right: -1 }
+      }
+      self.pages[pid].keys.insert(pos, k)
+      self.pages[pid].vals.insert(pos, v)
+      self.entry_count += 1
+      if self.pages[pid].keys.len() <= 8 {
+        return SplitInfo { split: false, key: "", right: -1 }
+      }
+      let total = self.pages[pid].keys.len()
+      let mid = total / 2
+      var rkeys: [str] = []
+      var rvals: [str] = []
+      var i = mid
+      while i < total {
+        rkeys.push(self.pages[pid].keys[i])
+        rvals.push(self.pages[pid].vals[i])
+        i += 1
+      }
+      while self.pages[pid].keys.len() > mid {
+        let _ = self.pages[pid].keys.pop()
+        let _ = self.pages[pid].vals.pop()
+      }
+      let old_next = self.pages[pid].next_leaf
+      let rpage = BPage { is_leaf: true, keys: rkeys, vals: rvals, children: [], next_leaf: old_next }
+      self.pages.push(rpage)
+      let rid = self.pages.len() - 1
+      self.pages[pid].next_leaf = rid
+      let pkey = self.pages[rid].keys[0]
+      return SplitInfo { split: true, key: pkey, right: rid }
+    }
+    let ci = child_idx(self.pages[pid].keys, k)
+    let child_pid = self.pages[pid].children[ci]
+    let res = self.insert_at(child_pid, k, v)
+    if not res.split {
+      return SplitInfo { split: false, key: "", right: -1 }
+    }
+    self.pages[pid].keys.insert(ci, res.key)
+    self.pages[pid].children.insert(ci + 1, res.right)
+    if self.pages[pid].keys.len() <= 8 {
+      return SplitInfo { split: false, key: "", right: -1 }
+    }
+    let total = self.pages[pid].keys.len()
+    let mid = total / 2
+    let up_key = self.pages[pid].keys[mid]
+    var rkeys: [str] = []
+    var rchildren: [i64] = []
+    var i = mid + 1
+    while i < total {
+      rkeys.push(self.pages[pid].keys[i])
+      i += 1
+    }
+    var j = mid + 1
+    while j < self.pages[pid].children.len() {
+      rchildren.push(self.pages[pid].children[j])
+      j += 1
+    }
+    while self.pages[pid].keys.len() > mid {
+      let _ = self.pages[pid].keys.pop()
+    }
+    while self.pages[pid].children.len() > mid + 1 {
+      let _ = self.pages[pid].children.pop()
+    }
+    let rpage = BPage { is_leaf: false, keys: rkeys, vals: [], children: rchildren, next_leaf: -1 }
+    self.pages.push(rpage)
+    let rid = self.pages.len() - 1
+    return SplitInfo { split: true, key: up_key, right: rid }
+  }
+
+  pub fn delete(mut self, k: str) -> bool {
+    let lid = self.find_leaf(k)
+    let pos = leaf_find(self.pages[lid].keys, k)
+    if pos < self.pages[lid].keys.len() and self.pages[lid].keys[pos] == k {
+      let _ = self.pages[lid].keys.remove(pos)
+      let _ = self.pages[lid].vals.remove(pos)
+      self.entry_count -= 1
+      return true
+    }
+    return false
+  }
+
+  pub fn scan_range(self, lo: str, hi: str) -> [(str, str)] {
+    var out: [(str, str)] = []
+    if lo > hi {
+      return out
+    }
+    var cur = self.find_leaf(lo)
+    var guard = 0
+    while cur != -1 and guard < self.pages.len() + 1 {
+      if cur < 0 or cur >= self.pages.len() { break }
+      var i = 0
+      let n = self.pages[cur].keys.len()
+      while i < n {
+        if i >= self.pages[cur].vals.len() { break }
+        let k = self.pages[cur].keys[i]
+        if k > hi {
+          return out
+        }
+        if k >= lo {
+          out.push((k, self.pages[cur].vals[i]))
+        }
+        i += 1
+      }
+      cur = self.pages[cur].next_leaf
+      guard += 1
+    }
+    return out
+  }
+
+  pub fn scan_prefix(self, prefix: str) -> [(str, str)] {
+    var out: [(str, str)] = []
+    var cur = self.find_leaf(prefix)
+    var guard = 0
+    while cur != -1 and guard < self.pages.len() + 1 {
+      if cur < 0 or cur >= self.pages.len() { break }
+      var i = 0
+      let n = self.pages[cur].keys.len()
+      while i < n {
+        if i >= self.pages[cur].vals.len() { break }
+        let k = self.pages[cur].keys[i]
+        if k >= prefix {
+          if not k.starts_with(prefix) {
+            return out
+          }
+          out.push((k, self.pages[cur].vals[i]))
+        }
+        i += 1
+      }
+      cur = self.pages[cur].next_leaf
+      guard += 1
+    }
+    return out
+  }
+
+  pub fn leaf_pages_in_order(self) -> [[(str, str)]] {
+    var out: [[(str, str)]] = []
+    if self.pages.len() == 0 { return out }
+    if self.root < 0 or self.root >= self.pages.len() { return out }
+    var cur = self.root
+    var guard = 0
+    while guard < self.pages.len() + 1 and cur >= 0 and cur < self.pages.len() and not self.pages[cur].is_leaf {
+      if self.pages[cur].children.len() == 0 { break }
+      cur = self.pages[cur].children[0]
+      guard += 1
+    }
+    guard = 0
+    while cur != -1 and guard < self.pages.len() + 1 {
+      if cur < 0 or cur >= self.pages.len() { break }
+      if self.pages[cur].keys.len() > 0 {
+        var page_items: [(str, str)] = []
+        var i = 0
+        while i < self.pages[cur].keys.len() {
+          if i < self.pages[cur].vals.len() {
+            page_items.push((self.pages[cur].keys[i], self.pages[cur].vals[i]))
+          }
+          i += 1
+        }
+        out.push(page_items)
+      }
+      cur = self.pages[cur].next_leaf
+      guard += 1
+    }
+    return out
+  }
+
+  pub fn compact(mut self) {
+    let groups = self.leaf_pages_in_order()
+    var rebuilt = BPlusTree.new()
+    var gi = 0
+    while gi < groups.len() {
+      var ei = 0
+      while ei < groups[gi].len() {
+        let pair = groups[gi][ei].clone()
+        rebuilt.put(pair.0, pair.1)
+        ei += 1
+      }
+      gi += 1
+    }
+    self.pages = rebuilt.pages.clone()
+    self.root = rebuilt.root
+    self.entry_count = rebuilt.entry_count
+  }
+}
+
+struct TxKvStage {
+  pub keys: [str],
+  pub is_del: [bool],
+  pub vals: [str],
+}
+
+impl TxKvStage {
+  pub fn new() -> TxKvStage {
+    return TxKvStage { keys: [], is_del: [], vals: [] }
+  }
+
+  pub fn put(mut self, k: str, v: str) {
+    let pos = leaf_find(self.keys, k)
+    if pos < self.keys.len() and self.keys[pos] == k {
+      self.is_del[pos] = false
+      self.vals[pos] = v
+      return
+    }
+    self.keys.insert(pos, k)
+    self.is_del.insert(pos, false)
+    self.vals.insert(pos, v)
+  }
+
+  pub fn mark_delete(mut self, k: str) {
+    let pos = leaf_find(self.keys, k)
+    if pos < self.keys.len() and self.keys[pos] == k {
+      self.is_del[pos] = true
+      self.vals[pos] = ""
+      return
+    }
+    self.keys.insert(pos, k)
+    self.is_del.insert(pos, true)
+    self.vals.insert(pos, "")
+  }
+
+  pub fn lookup(self, k: str) -> i64 {
+    let pos = leaf_find(self.keys, k)
+    if pos < self.keys.len() and self.keys[pos] == k {
+      return pos
+    }
+    return -1
+  }
+}
+
+struct Row {
+  pub id: i64,
+  pub values: [str],
+}
+
+struct SecIndex {
+  pub col: str,
+  pub col_idx: i64,
+  pub tree: BPlusTree,
+}
+
+struct Table {
+  pub name: str,
+  pub cols: [str],
+  pub rows: [Row],
+  pub next_id: i64,
+  pub indexes: [SecIndex],
+}
+
+fn find_table_idx(tables: [Table], name: str) -> i64 {
+  var i = 0
+  while i < tables.len() {
+    if tables[i].name == name {
+      return i
+    }
+    i += 1
+  }
+  return -1
+}
+
+fn find_col_idx(cols: [str], name: str) -> i64 {
+  var i = 0
+  while i < cols.len() {
+    if cols[i] == name {
+      return i
+    }
+    i += 1
+  }
+  return -1
+}
+
+fn find_row_by_id(rows: [Row], row_id: i64) -> i64 {
+  var lo = 0
+  var hi = rows.len()
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    if rows[mid].id < row_id {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  if lo < rows.len() and rows[lo].id == row_id {
+    return lo
+  }
+  return -1
+}
+
+fn find_index_idx(indexes: [SecIndex], col: str) -> i64 {
+  var i = 0
+  while i < indexes.len() {
+    if indexes[i].col == col {
+      return i
+    }
+    i += 1
+  }
+  return -1
+}
+
+fn index_key(val: str, row_id: i64) -> str {
+  let hv = hex_encode(val)
+  return "${hv}|${row_id}"
+}
+
+impl Table {
+  pub fn index_add_row(mut self, row: Row) {
+    var ii = 0
+    while ii < self.indexes.len() {
+      let ci = self.indexes[ii].col_idx
+      if ci >= 0 and ci < row.values.len() {
+        let k = index_key(row.values[ci], row.id)
+        self.indexes[ii].tree.put(k, "${row.id}")
+      }
+      ii += 1
+    }
+  }
+
+  pub fn index_remove_row(mut self, row: Row) {
+    var ii = 0
+    while ii < self.indexes.len() {
+      let ci = self.indexes[ii].col_idx
+      let k = index_key(row.values[ci], row.id)
+      let _ = self.indexes[ii].tree.delete(k)
+      ii += 1
+    }
+  }
+
+  pub fn insert_row(mut self, row_id: i64, values: [str]) {
+    var vals = values.clone()
+    while vals.len() < self.cols.len() {
+      vals.push("")
+    }
+    while vals.len() > self.cols.len() and self.cols.len() > 0 {
+      let _ = vals.pop()
+    }
+    let row = Row { id: row_id, values: vals }
+    let pos = find_row_by_id(self.rows, row_id)
+    if pos >= 0 {
+      let old = self.rows[pos].clone()
+      self.index_remove_row(old)
+      self.rows[pos] = row.clone()
+    } else {
+      var insert_pos = self.rows.len()
+      if insert_pos > 0 and self.rows[insert_pos - 1].id > row_id {
+        var lo = 0
+        var hi = self.rows.len()
+        while lo < hi {
+          let mid = (lo + hi) / 2
+          if self.rows[mid].id < row_id {
+            lo = mid + 1
+          } else {
+            hi = mid
+          }
+        }
+        insert_pos = lo
+      }
+      self.rows.insert(insert_pos, row.clone())
+    }
+    if row_id >= self.next_id {
+      self.next_id = row_id + 1
+    }
+    self.index_add_row(row)
+  }
+
+  pub fn delete_row(mut self, row_id: i64) {
+    let pos = find_row_by_id(self.rows, row_id)
+    if pos >= 0 {
+      let old = self.rows[pos].clone()
+      self.index_remove_row(old)
+      let _ = self.rows.remove(pos)
+    }
+  }
+
+  pub fn create_index(mut self, col: str) fails PdbError {
+    let ci = find_col_idx(self.cols, col)
+    if ci < 0 {
+      fail PdbError.Sql("unknown column ${col} in table ${self.name}")
+    }
+    if find_index_idx(self.indexes, col) >= 0 {
+      return
+    }
+    var tree = BPlusTree.new()
+    var ri = 0
+    while ri < self.rows.len() {
+      let r = self.rows[ri].clone()
+      tree.put(index_key(r.values[ci], r.id), "${r.id}")
+      ri += 1
+    }
+    self.indexes.push(SecIndex { col: col, col_idx: ci, tree: tree })
+  }
+}
+
+fn is_strict_int(s: str) -> bool {
+  let n = s.len()
+  if n == 0 {
+    return false
+  }
+  var i = 0
+  if s.byte_at(0) == 45 {
+    if n == 1 {
+      return false
+    }
+    i = 1
+  }
+  while i < n {
+    let b = s.byte_at(i)
+    if b < 48 or b > 57 {
+      return false
+    }
+    i += 1
+  }
+  return true
+}
+
+fn is_strict_num(s: str) -> bool {
+  let n = s.len()
+  if n == 0 {
+    return false
+  }
+  var i = 0
+  if s.byte_at(0) == 45 {
+    if n == 1 {
+      return false
+    }
+    i = 1
+  }
+  var seen_digit = false
+  var seen_dot = false
+  while i < n {
+    let b = s.byte_at(i)
+    if b >= 48 and b <= 57 {
+      seen_digit = true
+    } else if b == 46 and not seen_dot {
+      seen_dot = true
+    } else {
+      return false
+    }
+    i += 1
+  }
+  return seen_digit
+}
+
+fn compare_values(a: str, b: str) -> i64 {
+  if is_strict_int(a) and is_strict_int(b) {
+    let ia = i64.parse(a) ?? 0
+    let ib = i64.parse(b) ?? 0
+    if ia < ib {
+      return -1
+    }
+    if ia > ib {
+      return 1
+    }
+    return 0
+  }
+  if is_strict_num(a) and is_strict_num(b) {
+    let fa = f64.parse(a) ?? 0.0
+    let fb = f64.parse(b) ?? 0.0
+    if fa < fb {
+      return -1
+    }
+    if fa > fb {
+      return 1
+    }
+    return 0
+  }
+  if a < b {
+    return -1
+  }
+  if a > b {
+    return 1
+  }
+  return 0
+}
+
+struct Tok {
+  pub kind: str,
+  pub text: str,
+}
+
+fn is_ws(b: u8) -> bool {
+  return b == 32 or b == 9 or b == 10 or b == 13
+}
+
+fn is_digit(b: u8) -> bool {
+  return b >= 48 and b <= 57
+}
+
+fn is_word_start(b: u8) -> bool {
+  return (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95
+}
+
+fn is_word_char(b: u8) -> bool {
+  return is_word_start(b) or is_digit(b) or b == 46
+}
+
+fn tokenize_sql(sql: str) -> [Tok] fails PdbError {
+  var toks: [Tok] = []
+  var i = 0
+  let n = sql.len()
+  while i < n {
+    let b = sql.byte_at(i)
+    if is_ws(b) {
+      i += 1
+      continue
+    }
+    if b == 44 {
+      toks.push(Tok { kind: "COMMA", text: "," })
+      i += 1
+      continue
+    }
+    if b == 40 {
+      toks.push(Tok { kind: "LPAREN", text: "(" })
+      i += 1
+      continue
+    }
+    if b == 41 {
+      toks.push(Tok { kind: "RPAREN", text: ")" })
+      i += 1
+      continue
+    }
+    if b == 42 {
+      toks.push(Tok { kind: "STAR", text: "*" })
+      i += 1
+      continue
+    }
+    if b == 59 {
+      toks.push(Tok { kind: "SEMI", text: ";" })
+      i += 1
+      continue
+    }
+    if b == 39 or b == 34 {
+      let quote = b
+      i += 1
+      var val = ""
+      var closed = false
+      while i < n {
+        let ch = sql.byte_at(i)
+        if ch == quote {
+          if i + 1 < n and sql.byte_at(i + 1) == quote {
+            let piece = sql.slice(i, i + 1)
+            val = "${val}${piece}"
+            i += 2
+          } else {
+            closed = true
+            i += 1
+            break
+          }
+        } else {
+          let piece = sql.slice(i, i + 1)
+          val = "${val}${piece}"
+          i += 1
+        }
+      }
+      if not closed {
+        fail PdbError.Sql("unterminated string literal")
+      }
+      toks.push(Tok { kind: "STR", text: val })
+      continue
+    }
+    if b == 61 {
+      toks.push(Tok { kind: "OP", text: "=" })
+      i += 1
+      continue
+    }
+    if b == 33 and i + 1 < n and sql.byte_at(i + 1) == 61 {
+      toks.push(Tok { kind: "OP", text: "!=" })
+      i += 2
+      continue
+    }
+    if b == 60 {
+      if i + 1 < n and sql.byte_at(i + 1) == 62 {
+        toks.push(Tok { kind: "OP", text: "!=" })
+        i += 2
+      } else if i + 1 < n and sql.byte_at(i + 1) == 61 {
+        toks.push(Tok { kind: "OP", text: "<=" })
+        i += 2
+      } else {
+        toks.push(Tok { kind: "OP", text: "<" })
+        i += 1
+      }
+      continue
+    }
+    if b == 62 {
+      if i + 1 < n and sql.byte_at(i + 1) == 61 {
+        toks.push(Tok { kind: "OP", text: ">=" })
+        i += 2
+      } else {
+        toks.push(Tok { kind: "OP", text: ">" })
+        i += 1
+      }
+      continue
+    }
+    if is_digit(b) or (b == 45 and i + 1 < n and is_digit(sql.byte_at(i + 1))) {
+      let start = i
+      i += 1
+      while i < n and (is_digit(sql.byte_at(i)) or sql.byte_at(i) == 46) {
+        i += 1
+      }
+      toks.push(Tok { kind: "NUM", text: sql.slice(start, i) })
+      continue
+    }
+    if is_word_start(b) {
+      let start = i
+      i += 1
+      while i < n and is_word_char(sql.byte_at(i)) {
+        i += 1
+      }
+      toks.push(Tok { kind: "WORD", text: sql.slice(start, i) })
+      continue
+    }
+    fail PdbError.Sql("unexpected character in SQL")
+  }
+  toks.push(Tok { kind: "EOF", text: "" })
+  return toks
+}
+
+struct WherePred {
+  pub col: str,
+  pub op: str,
+  pub val: str,
+}
+
+struct Assign {
+  pub col: str,
+  pub val: str,
+}
+
+struct SqlExecRes {
+  pub tables: [Table],
+  pub ops: [str],
+  pub res: QueryResult,
+  pub mutated: bool,
+}
+
+fn parse_val_tok(t: Tok) -> str fails PdbError {
+  if t.kind == "STR" or t.kind == "NUM" or t.kind == "WORD" {
+    return t.text
+  }
+  fail PdbError.Sql("expected literal value, got ${t.text}")
+}
+
+fn parse_where(toks: [Tok], pos: i64) -> ([WherePred], i64) fails PdbError {
+  var preds: [WherePred] = []
+  var p = pos
+  if toks[p].kind == "WORD" and toks[p].text.upper() == "WHERE" {
+    p += 1
+    while true {
+      if toks[p].kind != "WORD" {
+        fail PdbError.Sql("expected column in WHERE")
+      }
+      let col = toks[p].text
+      p += 1
+      if toks[p].kind != "OP" {
+        fail PdbError.Sql("expected comparison operator in WHERE")
+      }
+      let op = toks[p].text
+      p += 1
+      let val = parse_val_tok(toks[p])?
+      p += 1
+      preds.push(WherePred { col: col, op: op, val: val })
+      if toks[p].kind == "WORD" and toks[p].text.upper() == "AND" {
+        p += 1
+      } else {
+        break
+      }
+    }
+  }
+  return (preds, p)
+}
+
+fn eval_pred(row: Row, cols: [str], pred: WherePred) -> bool fails PdbError {
+  let ci = find_col_idx(cols, pred.col)
+  if ci < 0 {
+    fail PdbError.Sql("unknown column ${pred.col}")
+  }
+  let cmp = compare_values(row.values[ci], pred.val)
+  if pred.op == "=" {
+    return cmp == 0
+  }
+  if pred.op == "!=" {
+    return cmp != 0
+  }
+  if pred.op == "<" {
+    return cmp < 0
+  }
+  if pred.op == ">" {
+    return cmp > 0
+  }
+  if pred.op == "<=" {
+    return cmp <= 0
+  }
+  if pred.op == ">=" {
+    return cmp >= 0
+  }
+  fail PdbError.Sql("unsupported operator ${pred.op}")
+}
+
+fn eval_preds(row: Row, cols: [str], preds: [WherePred]) -> bool fails PdbError {
+  var i = 0
+  while i < preds.len() {
+    if not eval_pred(row, cols, preds[i])? {
+      return false
+    }
+    i += 1
+  }
+  return true
+}
+
+fn find_matching_row_indices(tbl: Table, preds: [WherePred]) -> [i64] fails PdbError {
+  var pi = 0
+  while pi < preds.len() {
+    let pred = preds[pi].clone()
+    if pred.op == "=" {
+      let idx_pos = find_index_idx(tbl.indexes, pred.col)
+      if idx_pos >= 0 {
+        let hv = hex_encode(pred.val)
+        let prefix = "${hv}|"
+        let hits = tbl.indexes[idx_pos].tree.scan_prefix(prefix)
+        var out: [i64] = []
+        var hi = 0
+        while hi < hits.len() {
+          let rid = i64.parse(hits[hi].1) ?? -1
+          let rpos = find_row_by_id(tbl.rows, rid)
+          if rpos >= 0 and eval_preds(tbl.rows[rpos].clone(), tbl.cols, preds)? {
+            out.push(rpos)
+          }
+          hi += 1
+        }
+        return out
+      }
+    }
+    pi += 1
+  }
+  var out: [i64] = []
+  var ri = 0
+  while ri < tbl.rows.len() {
+    if eval_preds(tbl.rows[ri].clone(), tbl.cols, preds)? {
+      out.push(ri)
+    }
+    ri += 1
+  }
+  return out
+}
+
+fn sort_rows_by_col(rows: [Row], col_idx: i64, desc: bool) -> [Row] {
+  let n = rows.len()
+  if n <= 1 {
+    return rows.clone()
+  }
+  if col_idx < 0 {
+    return rows.clone()
+  }
+  let mid = n / 2
+  var left: [Row] = []
+  var right: [Row] = []
+  var i = 0
+  while i < mid {
+    left.push(rows[i].clone())
+    i += 1
+  }
+  while i < n {
+    right.push(rows[i].clone())
+    i += 1
+  }
+  let sl = sort_rows_by_col(left, col_idx, desc)
+  let sr = sort_rows_by_col(right, col_idx, desc)
+  var out: [Row] = []
+  var li = 0
+  var ri = 0
+  while li < sl.len() and ri < sr.len() {
+    var lval = ""
+    if col_idx < sl[li].values.len() { lval = sl[li].values[col_idx] }
+    var rval = ""
+    if col_idx < sr[ri].values.len() { rval = sr[ri].values[col_idx] }
+    let cmp = compare_values(lval, rval)
+    let take_left = if desc { cmp >= 0 } else { cmp <= 0 }
+    if take_left {
+      out.push(sl[li].clone())
+      li += 1
+    } else {
+      out.push(sr[ri].clone())
+      ri += 1
+    }
+  }
+  while li < sl.len() {
+    out.push(sl[li].clone())
+    li += 1
+  }
+  while ri < sr.len() {
+    out.push(sr[ri].clone())
+    ri += 1
+  }
+  return out
+}
+
+fn exec_sql_on(tables_in: [Table], sql: str) -> SqlExecRes fails PdbError {
+  var tables = tables_in.clone()
+  let toks = tokenize_sql(sql)?
+  var p = 0
+  if toks[p].kind == "EOF" {
+    fail PdbError.Sql("empty SQL statement")
+  }
+  if toks[p].kind != "WORD" {
+    fail PdbError.Sql("expected SQL keyword")
+  }
+  let kw = toks[p].text.upper()
+
+  if kw == "CREATE" {
+    p += 1
+    if toks[p].kind != "WORD" or toks[p].text.upper() != "TABLE" {
+      fail PdbError.Sql("expected TABLE after CREATE")
+    }
+    p += 1
+    var if_not_exists = false
+    if toks[p].kind == "WORD" and toks[p].text.upper() == "IF" {
+      p += 1
+      if toks[p].kind != "WORD" or toks[p].text.upper() != "NOT" {
+        fail PdbError.Sql("expected IF NOT EXISTS")
+      }
+      p += 1
+      if toks[p].kind != "WORD" or toks[p].text.upper() != "EXISTS" {
+        fail PdbError.Sql("expected IF NOT EXISTS")
+      }
+      p += 1
+      if_not_exists = true
+    }
+    if toks[p].kind != "WORD" {
+      fail PdbError.Sql("expected table name")
+    }
+    let tname = toks[p].text
+    p += 1
+    if toks[p].kind != "LPAREN" {
+      fail PdbError.Sql("expected '(' in CREATE TABLE")
+    }
+    p += 1
+    var cols: [str] = []
+    while toks[p].kind != "RPAREN" {
+      if toks[p].kind != "WORD" {
+        fail PdbError.Sql("expected column name")
+      }
+      let cname = toks[p].text
+      if find_col_idx(cols, cname) >= 0 {
+        fail PdbError.Sql("duplicate column ${cname}")
+      }
+      cols.push(cname)
+      p += 1
+      while toks[p].kind != "COMMA" and toks[p].kind != "RPAREN" and toks[p].kind != "EOF" {
+        p += 1
+      }
+      if toks[p].kind == "COMMA" {
+        p += 1
+      }
+    }
+    if toks[p].kind != "RPAREN" or cols.len() == 0 {
+      fail PdbError.Sql("invalid column list in CREATE TABLE")
+    }
+    p += 1
+    if toks[p].kind == "SEMI" {
+      p += 1
+    }
+    if toks[p].kind != "EOF" {
+      fail PdbError.Sql("unexpected trailing tokens in CREATE TABLE")
+    }
+    let existing = find_table_idx(tables, tname)
+    if existing >= 0 {
+      if if_not_exists {
+        let qr = QueryResult { columns: [], rows: [], affected: 0 }
+        return SqlExecRes { tables: tables, ops: [], res: qr, mutated: false }
+      }
+      fail PdbError.Sql("table ${tname} already exists")
+    }
+    tables.push(Table { name: tname, cols: cols.clone(), rows: [], next_id: 1, indexes: [] })
+    let ht = hex_encode(tname)
+    let ec = encode_list(cols)
+    let op = "CT:${ht}:${ec}"
+    let qr = QueryResult { columns: [], rows: [], affected: 0 }
+    return SqlExecRes { tables: tables, ops: [op], res: qr, mutated: true }
+  }
+
+  if kw == "INSERT" {
+    p += 1
+    if toks[p].kind != "WORD" or toks[p].text.upper() != "INTO" {
+      fail PdbError.Sql("expected INTO after INSERT")
+    }
+    p += 1
+    if toks[p].kind != "WORD" {
+      fail PdbError.Sql("expected table name")
+    }
+    let tname = toks[p].text
+    p += 1
+    let tidx = find_table_idx(tables, tname)
+    if tidx < 0 {
+      fail PdbError.Sql("no such table ${tname}")
+    }
+    var target_cols: [str] = []
+    var has_col_list = false
+    if toks[p].kind == "LPAREN" {
+      has_col_list = true
+      p += 1
+      while toks[p].kind != "RPAREN" {
+        if toks[p].kind != "WORD" {
+          fail PdbError.Sql("expected column name in INSERT")
+        }
+        target_cols.push(toks[p].text)
+        p += 1
+        if toks[p].kind == "COMMA" {
+          p += 1
+        } else if toks[p].kind != "RPAREN" {
+          fail PdbError.Sql("expected ',' or ')' in INSERT column list")
+        }
+      }
+      p += 1
+    }
+    if toks[p].kind != "WORD" or toks[p].text.upper() != "VALUES" {
+      fail PdbError.Sql("expected VALUES")
+    }
+    p += 1
+    if toks[p].kind != "LPAREN" {
+      fail PdbError.Sql("expected '(' after VALUES")
+    }
+    p += 1
+    var raw_vals: [str] = []
+    while toks[p].kind != "RPAREN" {
+      raw_vals.push(parse_val_tok(toks[p])?)
+      p += 1
+      if toks[p].kind == "COMMA" {
+        p += 1
+      } else if toks[p].kind != "RPAREN" {
+        fail PdbError.Sql("expected ',' or ')' in VALUES")
+      }
+    }
+    p += 1
+    if toks[p].kind == "SEMI" {
+      p += 1
+    }
+    if toks[p].kind != "EOF" {
+      fail PdbError.Sql("unexpected trailing tokens in INSERT")
+    }
+    var tbl = tables[tidx].clone()
+    var row_vals: [str] = []
+    if has_col_list {
+      if target_cols.len() != raw_vals.len() {
+        fail PdbError.Sql("column/value count mismatch")
+      }
+      var ci = 0
+      while ci < tbl.cols.len() {
+        row_vals.push("")
+        ci += 1
+      }
+      var vi = 0
+      while vi < target_cols.len() {
+        let pos = find_col_idx(tbl.cols, target_cols[vi])
+        if pos < 0 {
+          fail PdbError.Sql("unknown column ${target_cols[vi]}")
+        }
+        row_vals[pos] = raw_vals[vi]
+        vi += 1
+      }
+    } else {
+      if raw_vals.len() != tbl.cols.len() {
+        fail PdbError.Sql("expected ${tbl.cols.len()} values, got ${raw_vals.len()}")
+      }
+      row_vals = raw_vals
+    }
+    let rid = tbl.next_id
+    tbl.insert_row(rid, row_vals.clone())
+    tables[tidx] = tbl
+    let ht = hex_encode(tname)
+    let ev = encode_list(row_vals)
+    let op = "TR:${ht}:${rid}:${ev}"
+    let qr = QueryResult { columns: [], rows: [], affected: 1 }
+    return SqlExecRes { tables: tables, ops: [op], res: qr, mutated: true }
+  }
+
+  if kw == "SELECT" {
+    p += 1
+    var sel_all = false
+    var sel_cols: [str] = []
+    if toks[p].kind == "STAR" {
+      sel_all = true
+      p += 1
+    } else {
+      while true {
+        if toks[p].kind != "WORD" {
+          fail PdbError.Sql("expected column name in SELECT")
+        }
+        sel_cols.push(toks[p].text)
+        p += 1
+        if toks[p].kind == "COMMA" {
+          p += 1
+        } else {
+          break
+        }
+      }
+    }
+    if toks[p].kind != "WORD" or toks[p].text.upper() != "FROM" {
+      fail PdbError.Sql("expected FROM in SELECT")
+    }
+    p += 1
+    if toks[p].kind != "WORD" {
+      fail PdbError.Sql("expected table name in SELECT")
+    }
+    let tname = toks[p].text
+    p += 1
+    let tidx = find_table_idx(tables, tname)
+    if tidx < 0 {
+      fail PdbError.Sql("no such table ${tname}")
+    }
+    let tbl = tables[tidx].clone()
+    if sel_all {
+      sel_cols = tbl.cols.clone()
+    }
+    var col_indices: [i64] = []
+    var si = 0
+    while si < sel_cols.len() {
+      let ci = find_col_idx(tbl.cols, sel_cols[si])
+      if ci < 0 {
+        fail PdbError.Sql("unknown column ${sel_cols[si]}")
+      }
+      col_indices.push(ci)
+      si += 1
+    }
+    let (preds, next_p) = parse_where(toks, p)?
+    p = next_p
+    var order_col_idx = -1
+    var order_desc = false
+    if toks[p].kind == "WORD" and toks[p].text.upper() == "ORDER" {
+      p += 1
+      if toks[p].kind != "WORD" or toks[p].text.upper() != "BY" {
+        fail PdbError.Sql("expected BY after ORDER")
+      }
+      p += 1
+      if toks[p].kind != "WORD" {
+        fail PdbError.Sql("expected column after ORDER BY")
+      }
+      let ocol = toks[p].text
+      p += 1
+      order_col_idx = find_col_idx(tbl.cols, ocol)
+      if order_col_idx < 0 {
+        fail PdbError.Sql("unknown column ${ocol} in ORDER BY")
+      }
+      if toks[p].kind == "WORD" {
+        let dir = toks[p].text.upper()
+        if dir == "ASC" {
+          p += 1
+        } else if dir == "DESC" {
+          order_desc = true
+          p += 1
+        }
+      }
+    }
+    var limit_n = -1
+    if toks[p].kind == "WORD" and toks[p].text.upper() == "LIMIT" {
+      p += 1
+      if toks[p].kind != "NUM" {
+        fail PdbError.Sql("expected number after LIMIT")
+      }
+      let parsed_lim = i64.parse(toks[p].text) catch _ {
+        fail PdbError.Sql("invalid LIMIT value")
+      }
+      limit_n = parsed_lim
+      if limit_n < 0 {
+        fail PdbError.Sql("negative LIMIT")
+      }
+      p += 1
+    }
+    if toks[p].kind == "SEMI" {
+      p += 1
+    }
+    if toks[p].kind != "EOF" {
+      fail PdbError.Sql("unexpected trailing tokens in SELECT")
+    }
+    let r_indices = find_matching_row_indices(tbl, preds)?
+    var matched: [Row] = []
+    var mi = 0
+    while mi < r_indices.len() {
+      matched.push(tbl.rows[r_indices[mi]].clone())
+      mi += 1
+    }
+    if order_col_idx >= 0 {
+      matched = sort_rows_by_col(matched, order_col_idx, order_desc)
+    }
+    var out_rows: [[str]] = []
+    var ri = 0
+    let max_rows = if limit_n >= 0 and limit_n < matched.len() { limit_n } else { matched.len() }
+    while ri < max_rows {
+      var proj: [str] = []
+      var ci = 0
+      while ci < col_indices.len() {
+        proj.push(matched[ri].values[col_indices[ci]])
+        ci += 1
+      }
+      out_rows.push(proj)
+      ri += 1
+    }
+    let qr = QueryResult { columns: sel_cols, rows: out_rows.clone(), affected: out_rows.len() }
+    return SqlExecRes { tables: tables, ops: [], res: qr, mutated: false }
+  }
+
+  if kw == "UPDATE" {
+    p += 1
+    if toks[p].kind != "WORD" {
+      fail PdbError.Sql("expected table name after UPDATE")
+    }
+    let tname = toks[p].text
+    p += 1
+    let tidx = find_table_idx(tables, tname)
+    if tidx < 0 {
+      fail PdbError.Sql("no such table ${tname}")
+    }
+    if toks[p].kind != "WORD" or toks[p].text.upper() != "SET" {
+      fail PdbError.Sql("expected SET in UPDATE")
+    }
+    p += 1
+    var assigns: [Assign] = []
+    while true {
+      if toks[p].kind != "WORD" {
+        fail PdbError.Sql("expected column name in SET")
+      }
+      let col = toks[p].text
+      p += 1
+      if toks[p].kind != "OP" or toks[p].text != "=" {
+        fail PdbError.Sql("expected '=' in SET")
+      }
+      p += 1
+      let val = parse_val_tok(toks[p])?
+      p += 1
+      assigns.push(Assign { col: col, val: val })
+      if toks[p].kind == "COMMA" {
+        p += 1
+      } else {
+        break
+      }
+    }
+    let (preds, next_p) = parse_where(toks, p)?
+    p = next_p
+    if toks[p].kind == "SEMI" {
+      p += 1
+    }
+    if toks[p].kind != "EOF" {
+      fail PdbError.Sql("unexpected trailing tokens in UPDATE")
+    }
+    var tbl = tables[tidx].clone()
+    var assign_cidx: [i64] = []
+    var ai = 0
+    while ai < assigns.len() {
+      let ci = find_col_idx(tbl.cols, assigns[ai].col)
+      if ci < 0 {
+        fail PdbError.Sql("unknown column ${assigns[ai].col}")
+      }
+      assign_cidx.push(ci)
+      ai += 1
+    }
+    let r_indices = find_matching_row_indices(tbl, preds)?
+    var target_ids: [i64] = []
+    var ri = 0
+    while ri < r_indices.len() {
+      target_ids.push(tbl.rows[r_indices[ri]].id)
+      ri += 1
+    }
+    var ops: [str] = []
+    var ti = 0
+    while ti < target_ids.len() {
+      let rid = target_ids[ti]
+      let pos = find_row_by_id(tbl.rows, rid)
+      if pos >= 0 {
+        var new_vals = tbl.rows[pos].values.clone()
+        var k = 0
+        while k < assigns.len() {
+          new_vals[assign_cidx[k]] = assigns[k].val
+          k += 1
+        }
+        tbl.insert_row(rid, new_vals.clone())
+        let ht = hex_encode(tname)
+        let ev = encode_list(new_vals)
+        ops.push("TR:${ht}:${rid}:${ev}")
+      }
+      ti += 1
+    }
+    tables[tidx] = tbl
+    let qr = QueryResult { columns: [], rows: [], affected: target_ids.len() }
+    return SqlExecRes { tables: tables, ops: ops, res: qr, mutated: target_ids.len() > 0 }
+  }
+
+  if kw == "DELETE" {
+    p += 1
+    if toks[p].kind != "WORD" or toks[p].text.upper() != "FROM" {
+      fail PdbError.Sql("expected FROM after DELETE")
+    }
+    p += 1
+    if toks[p].kind != "WORD" {
+      fail PdbError.Sql("expected table name after DELETE FROM")
+    }
+    let tname = toks[p].text
+    p += 1
+    let tidx = find_table_idx(tables, tname)
+    if tidx < 0 {
+      fail PdbError.Sql("no such table ${tname}")
+    }
+    let (preds, next_p) = parse_where(toks, p)?
+    p = next_p
+    if toks[p].kind == "SEMI" {
+      p += 1
+    }
+    if toks[p].kind != "EOF" {
+      fail PdbError.Sql("unexpected trailing tokens in DELETE")
+    }
+    var tbl = tables[tidx].clone()
+    let r_indices = find_matching_row_indices(tbl, preds)?
+    var target_ids: [i64] = []
+    var ri = 0
+    while ri < r_indices.len() {
+      target_ids.push(tbl.rows[r_indices[ri]].id)
+      ri += 1
+    }
+    var ops: [str] = []
+    var ti = 0
+    while ti < target_ids.len() {
+      let rid = target_ids[ti]
+      tbl.delete_row(rid)
+      let ht = hex_encode(tname)
+      ops.push("TD:${ht}:${rid}")
+      ti += 1
+    }
+    tables[tidx] = tbl
+    let qr = QueryResult { columns: [], rows: [], affected: target_ids.len() }
+    return SqlExecRes { tables: tables, ops: ops, res: qr, mutated: target_ids.len() > 0 }
+  }
+
+  fail PdbError.Sql("unsupported SQL statement: ${kw}")
+}
+
+fn apply_wal_op(kv_in: BPlusTree, tables_in: [Table], op: str) -> (BPlusTree, [Table]) fails PdbError {
+  var kv = kv_in.clone()
+  var tables = tables_in.clone()
+  let parts = op.split(":")
+  if parts.len() < 2 {
+    fail PdbError.Corrupt("invalid WAL op")
+  }
+  let kind = parts[0]
+  if kind == "KP" {
+    if parts.len() != 3 {
+      fail PdbError.Corrupt("invalid KP op")
+    }
+    let k = hex_decode(parts[1])?
+    let v = hex_decode(parts[2])?
+    kv.put(k, v)
+    return (kv, tables)
+  }
+  if kind == "KD" {
+    if parts.len() != 2 {
+      fail PdbError.Corrupt("invalid KD op")
+    }
+    let k = hex_decode(parts[1])?
+    let _ = kv.delete(k)
+    return (kv, tables)
+  }
+  if kind == "CT" {
+    if parts.len() != 3 {
+      fail PdbError.Corrupt("invalid CT op")
+    }
+    let tname = hex_decode(parts[1])?
+    let cols = decode_list(parts[2])?
+    if find_table_idx(tables, tname) < 0 {
+      tables.push(Table { name: tname, cols: cols, rows: [], next_id: 1, indexes: [] })
+    }
+    return (kv, tables)
+  }
+  if kind == "TR" {
+    if parts.len() != 4 {
+      fail PdbError.Corrupt("invalid TR op")
+    }
+    let tname = hex_decode(parts[1])?
+    let rid = i64.parse(parts[2]) catch _ {
+      fail PdbError.Corrupt("invalid row id in TR")
+    }
+    let vals = decode_list(parts[3])?
+    let tidx = find_table_idx(tables, tname)
+    if tidx < 0 {
+      fail PdbError.Corrupt("missing table ${tname} in WAL")
+    }
+    tables[tidx].insert_row(rid, vals)
+    return (kv, tables)
+  }
+  if kind == "TD" {
+    if parts.len() != 3 {
+      fail PdbError.Corrupt("invalid TD op")
+    }
+    let tname = hex_decode(parts[1])?
+    let rid = i64.parse(parts[2]) catch _ {
+      fail PdbError.Corrupt("invalid row id in TD")
+    }
+    let tidx = find_table_idx(tables, tname)
+    if tidx >= 0 {
+      tables[tidx].delete_row(rid)
+    }
+    return (kv, tables)
+  }
+  if kind == "CI" {
+    if parts.len() != 3 {
+      fail PdbError.Corrupt("invalid CI op")
+    }
+    let tname = hex_decode(parts[1])?
+    let col = hex_decode(parts[2])?
+    let tidx = find_table_idx(tables, tname)
+    if tidx >= 0 {
+      tables[tidx].create_index(col)?
+    }
+    return (kv, tables)
+  }
+  fail PdbError.Corrupt("unknown WAL op ${kind}")
+}
+
+fn io_err_msg(e: IoError) -> str {
+  match e {
+    .NotFound(m) => return m
+    .Denied(m) => return m
+    .Other(m) => return m
+  }
+}
+
+fn pdb_err_msg(e: PdbError) -> str {
+  match e {
+    .Io(m) => return m
+    .Corrupt(m) => return m
+    .Tx(m) => return m
+    .Sql(m) => return m
+    .NotFound(m) => return m
+  }
+}
+
+pub struct PranishDb {
+  path: str,
+  wal_path: str,
+  kv: BPlusTree,
+  tables: [Table],
+  in_tx: bool,
+  tx_kv: TxKvStage,
+  tx_sql_active: bool,
+  tx_tables: [Table],
+  tx_wal_ops: [str],
+  next_tx_id: i64,
+  wal_buf: str,
+  closed: bool,
+  last_err: str?,
+}
+
+impl PranishDb {
+  pub fn in_memory() -> PranishDb {
+    return PranishDb {
+      path: "",
+      wal_path: "",
+      kv: BPlusTree.new(),
+      tables: [],
+      in_tx: false,
+      tx_kv: TxKvStage.new(),
+      tx_sql_active: false,
+      tx_tables: [],
+      tx_wal_ops: [],
+      next_tx_id: 1,
+      wal_buf: "",
+      closed: false,
+      last_err: .None,
+    }
+  }
+
+  pub fn open(path: str) -> PranishDb fails PdbError {
+    if path == "" {
+      fail PdbError.Io("database path cannot be empty")
+    }
+    var db = PranishDb.in_memory()
+    db.path = path
+    db.wal_path = "${path}.wal"
+    if fs.exists(path) {
+      let content = fs.read_text(path) catch e {
+        match e {
+          .NotFound(m) => fail PdbError.NotFound(m)
+          .Denied(m) => fail PdbError.Io(m)
+          .Other(m) => fail PdbError.Io(m)
+        }
+      }
+      if content.trim() != "" {
+        let lines = content.split("\n")
+        var saw_header = false
+        var saw_end = false
+        var acc = ""
+        var li = 0
+        while li < lines.len() {
+          let line = lines[li].trim()
+          li += 1
+          if line == "" {
+            continue
+          }
+          let parts = line.split("|")
+          let tag = parts[0]
+          if tag == "PDB1" {
+            if parts.len() != 4 {
+              fail PdbError.Corrupt("invalid snapshot header")
+            }
+            let body = "PDB1|${parts[1]}|${parts[2]}"
+            let expected = "${crc32_str(body)}"
+            if parts[3] != expected {
+              fail PdbError.Corrupt("snapshot header CRC mismatch")
+            }
+            let ntx = i64.parse(parts[2]) catch _ {
+              fail PdbError.Corrupt("invalid tx id in header")
+            }
+            db.next_tx_id = ntx
+            saw_header = true
+            acc = "${acc}${line}\n"
+          } else if tag == "PAGE" {
+            if parts.len() != 4 {
+              fail PdbError.Corrupt("invalid PAGE record")
+            }
+            let body = "PAGE|${parts[1]}|${parts[3]}"
+            let expected = "${crc32_str(body)}"
+            if parts[2] != expected {
+              fail PdbError.Corrupt("PAGE CRC mismatch")
+            }
+            if parts[3] != "" {
+              let pairs = parts[3].split(",")
+              var pi = 0
+              while pi < pairs.len() {
+                let kv_pair = pairs[pi].split("=")
+                if kv_pair.len() != 2 {
+                  fail PdbError.Corrupt("invalid PAGE entry")
+                }
+                let k = hex_decode(kv_pair[0])?
+                let v = hex_decode(kv_pair[1])?
+                db.kv.put(k, v)
+                pi += 1
+              }
+            }
+            acc = "${acc}${line}\n"
+          } else if tag == "TBL" {
+            if parts.len() != 5 {
+              fail PdbError.Corrupt("invalid TBL record")
+            }
+            let body = "TBL|${parts[1]}|${parts[2]}|${parts[4]}"
+            let expected = "${crc32_str(body)}"
+            if parts[3] != expected {
+              fail PdbError.Corrupt("TBL CRC mismatch")
+            }
+            let tname = hex_decode(parts[1])?
+            let nid = i64.parse(parts[2]) catch _ {
+              fail PdbError.Corrupt("invalid next_id in TBL")
+            }
+            let cols = decode_list(parts[4])?
+            db.tables.push(Table { name: tname, cols: cols, rows: [], next_id: nid, indexes: [] })
+            acc = "${acc}${line}\n"
+          } else if tag == "ROW" {
+            if parts.len() != 5 {
+              fail PdbError.Corrupt("invalid ROW record")
+            }
+            let body = "ROW|${parts[1]}|${parts[2]}|${parts[4]}"
+            let expected = "${crc32_str(body)}"
+            if parts[3] != expected {
+              fail PdbError.Corrupt("ROW CRC mismatch")
+            }
+            let tname = hex_decode(parts[1])?
+            let rid = i64.parse(parts[2]) catch _ {
+              fail PdbError.Corrupt("invalid row id in ROW")
+            }
+            let vals = decode_list(parts[4])?
+            let tidx = find_table_idx(db.tables, tname)
+            if tidx < 0 {
+              fail PdbError.Corrupt("ROW references missing table")
+            }
+            db.tables[tidx].insert_row(rid, vals)
+            acc = "${acc}${line}\n"
+          } else if tag == "IDX" {
+            if parts.len() != 4 {
+              fail PdbError.Corrupt("invalid IDX record")
+            }
+            let body = "IDX|${parts[1]}|${parts[2]}"
+            let expected = "${crc32_str(body)}"
+            if parts[3] != expected {
+              fail PdbError.Corrupt("IDX CRC mismatch")
+            }
+            let tname = hex_decode(parts[1])?
+            let col = hex_decode(parts[2])?
+            let tidx = find_table_idx(db.tables, tname)
+            if tidx >= 0 {
+              db.tables[tidx].create_index(col)?
+            }
+            acc = "${acc}${line}\n"
+          } else if tag == "END" {
+            if parts.len() != 2 {
+              fail PdbError.Corrupt("invalid END record")
+            }
+            let expected = "${crc32_str(acc)}"
+            if parts[1] != expected {
+              fail PdbError.Corrupt("snapshot footer CRC mismatch")
+            }
+            saw_end = true
+          } else {
+            fail PdbError.Corrupt("unknown snapshot record ${tag}")
+          }
+        }
+        if not saw_header or not saw_end {
+          fail PdbError.Corrupt("incomplete snapshot file")
+        }
+      }
+    }
+
+    if fs.exists(db.wal_path) {
+      let wal_content = fs.read_text(db.wal_path) catch e {
+        match e {
+          .NotFound(m) => fail PdbError.NotFound(m)
+          .Denied(m) => fail PdbError.Io(m)
+          .Other(m) => fail PdbError.Io(m)
+        }
+      }
+      let lines = wal_content.split("\n")
+      var non_empty: [str] = []
+      var i = 0
+      while i < lines.len() {
+        let trimmed = lines[i].trim()
+        if trimmed != "" {
+          non_empty.push(trimmed)
+        }
+        i += 1
+      }
+      var wi = 0
+      while wi < non_empty.len() {
+        let wline = non_empty[wi]
+        let is_last = wi == (non_empty.len() - 1)
+        let parts = wline.split("|")
+        var valid = true
+        if parts.len() != 4 or parts[0] != "WAL1" {
+          valid = false
+        }
+        var tx_id: i64 = 0
+        if valid {
+          let parsed_tx = i64.parse(parts[1]) ?? -1
+          if parsed_tx < 0 {
+            valid = false
+          } else {
+            tx_id = parsed_tx
+          }
+        }
+        if valid {
+          let body = "WAL1|${parts[1]}|${parts[3]}"
+          let expected = "${crc32_str(body)}"
+          if parts[2] != expected {
+            valid = false
+          }
+        }
+        if not valid {
+          if is_last {
+            break
+          }
+          fail PdbError.Corrupt("WAL frame CRC or format error")
+        }
+        if parts[3] != "" {
+          let ops = parts[3].split(";")
+          var oi = 0
+          while oi < ops.len() {
+            let (new_kv, new_tables) = apply_wal_op(db.kv.clone(), db.tables.clone(), ops[oi])?
+            db.kv = new_kv
+            db.tables = new_tables
+            oi += 1
+          }
+        }
+        if tx_id >= db.next_tx_id {
+          db.next_tx_id = tx_id + 1
+        }
+        db.wal_buf = "${db.wal_buf}${wline}\n"
+        wi += 1
+      }
+    }
+    return db
+  }
+
+  fn flush_wal(mut self, ops: [str]) {
+    if self.path == "" or ops.len() == 0 {
+      return
+    }
+    let tx_id = self.next_tx_id
+    self.next_tx_id += 1
+    let ops_str = join_strs(ops, ";")
+    let body = "WAL1|${tx_id}|${ops_str}"
+    let crc = crc32_str(body)
+    let line = "WAL1|${tx_id}|${crc}|${ops_str}"
+    self.wal_buf = "${self.wal_buf}${line}\n"
+    fs.write_text(self.wal_path, self.wal_buf) catch e {
+      self.last_err = io_err_msg(e)
+    }
+  }
+
+  pub fn last_error(self) -> str? {
+    return self.last_err
+  }
+
+  pub fn is_closed(self) -> bool {
+    return self.closed
+  }
+
+  pub fn close(mut self) {
+    if self.in_tx {
+      self.rollback()
+    }
+    self.closed = true
+  }
+
+  pub fn put(mut self, k: str, v: str) {
+    if self.closed {
+      self.last_err = "database is closed"
+      return
+    }
+    if self.in_tx {
+      self.tx_kv.put(k, v)
+      return
+    }
+    self.kv.put(k, v)
+    let hk = hex_encode(k)
+    let hv = hex_encode(v)
+    let op = "KP:${hk}:${hv}"
+    self.flush_wal([op])
+  }
+
+  pub fn get(self, k: str) -> str? {
+    if self.in_tx {
+      let spos = self.tx_kv.lookup(k)
+      if spos >= 0 {
+        if self.tx_kv.is_del[spos] {
+          return .None
+        }
+        return self.tx_kv.vals[spos]
+      }
+    }
+    return self.kv.get(k)
+  }
+
+  pub fn delete(mut self, k: str) -> bool {
+    if self.closed {
+      self.last_err = "database is closed"
+      return false
+    }
+    if self.in_tx {
+      let existed = self.get(k)
+      let had = match existed {
+        .Some(_) => true
+        .None => false
+      }
+      if had {
+        self.tx_kv.mark_delete(k)
+      }
+      return had
+    }
+    let deleted = self.kv.delete(k)
+    if deleted {
+      let hk = hex_encode(k)
+      let op = "KD:${hk}"
+      self.flush_wal([op])
+    }
+    return deleted
+  }
+
+  pub fn scan_range(self, lo: str, hi: str) -> [(str, str)] {
+    let base = self.kv.scan_range(lo, hi)
+    if not self.in_tx or lo > hi {
+      return base
+    }
+    var staged_keys: [str] = []
+    var staged_del: [bool] = []
+    var staged_vals: [str] = []
+    var si = 0
+    while si < self.tx_kv.keys.len() {
+      let sk = self.tx_kv.keys[si]
+      if sk >= lo and sk <= hi {
+        staged_keys.push(sk)
+        staged_del.push(self.tx_kv.is_del[si])
+        staged_vals.push(self.tx_kv.vals[si])
+      }
+      si += 1
+    }
+    return merge_kv_overlay(base, staged_keys, staged_del, staged_vals)
+  }
+
+  pub fn scan_prefix(self, prefix: str) -> [(str, str)] {
+    let base = self.kv.scan_prefix(prefix)
+    if not self.in_tx {
+      return base
+    }
+    var staged_keys: [str] = []
+    var staged_del: [bool] = []
+    var staged_vals: [str] = []
+    var si = 0
+    while si < self.tx_kv.keys.len() {
+      let sk = self.tx_kv.keys[si]
+      if sk.starts_with(prefix) {
+        staged_keys.push(sk)
+        staged_del.push(self.tx_kv.is_del[si])
+        staged_vals.push(self.tx_kv.vals[si])
+      }
+      si += 1
+    }
+    return merge_kv_overlay(base, staged_keys, staged_del, staged_vals)
+  }
+
+  pub fn count(self) -> i64 {
+    var total = self.kv.entry_count
+    if not self.in_tx {
+      return total
+    }
+    var si = 0
+    while si < self.tx_kv.keys.len() {
+      let k = self.tx_kv.keys[si]
+      let in_base = self.kv.get(k)
+      let had_base = match in_base {
+        .Some(_) => true
+        .None => false
+      }
+      if self.tx_kv.is_del[si] {
+        if had_base {
+          total -= 1
+        }
+      } else {
+        if not had_base {
+          total += 1
+        }
+      }
+      si += 1
+    }
+    return total
+  }
+
+  pub fn begin(mut self) {
+    if self.closed {
+      self.last_err = "database is closed"
+      return
+    }
+    if self.in_tx {
+      self.last_err = "transaction already active"
+      return
+    }
+    self.in_tx = true
+    self.tx_kv = TxKvStage.new()
+    self.tx_sql_active = false
+    self.tx_tables = []
+    self.tx_wal_ops = []
+  }
+
+  pub fn commit(mut self) {
+    if self.closed {
+      self.last_err = "database is closed"
+      return
+    }
+    if not self.in_tx {
+      self.last_err = "no active transaction"
+      return
+    }
+    var ops: [str] = []
+    var si = 0
+    while si < self.tx_kv.keys.len() {
+      let k = self.tx_kv.keys[si]
+      if self.tx_kv.is_del[si] {
+        let _ = self.kv.delete(k)
+        let hk = hex_encode(k)
+        ops.push("KD:${hk}")
+      } else {
+        let v = self.tx_kv.vals[si]
+        self.kv.put(k, v)
+        let hk = hex_encode(k)
+        let hv = hex_encode(v)
+        ops.push("KP:${hk}:${hv}")
+      }
+      si += 1
+    }
+    var wi = 0
+    while wi < self.tx_wal_ops.len() {
+      ops.push(self.tx_wal_ops[wi])
+      wi += 1
+    }
+    if self.tx_sql_active {
+      self.tables = self.tx_tables.clone()
+    }
+    self.in_tx = false
+    self.tx_kv = TxKvStage.new()
+    self.tx_sql_active = false
+    self.tx_tables = []
+    self.tx_wal_ops = []
+    self.flush_wal(ops)
+  }
+
+  pub fn rollback(mut self) {
+    if not self.in_tx {
+      self.last_err = "no active transaction"
+      return
+    }
+    self.in_tx = false
+    self.tx_kv = TxKvStage.new()
+    self.tx_sql_active = false
+    self.tx_tables = []
+    self.tx_wal_ops = []
+  }
+
+  pub fn checkpoint(mut self) {
+    if self.closed {
+      self.last_err = "database is closed"
+      return
+    }
+    self.kv.compact()
+    if self.path == "" {
+      return
+    }
+    let groups = self.kv.leaf_pages_in_order()
+    var snap = ""
+    let hdr_body = "PDB1|${groups.len()}|${self.next_tx_id}"
+    let hdr_crc = crc32_str(hdr_body)
+    snap = "${snap}${hdr_body}|${hdr_crc}\n"
+    var gi = 0
+    while gi < groups.len() {
+      var entries: [str] = []
+      var ei = 0
+      while ei < groups[gi].len() {
+        let pair = groups[gi][ei].clone()
+        let hk = hex_encode(pair.0)
+        let hv = hex_encode(pair.1)
+        entries.push("${hk}=${hv}")
+        ei += 1
+      }
+      let payload = join_strs(entries, ",")
+      let pbody = "PAGE|${gi}|${payload}"
+      let pcrc = crc32_str(pbody)
+      snap = "${snap}PAGE|${gi}|${pcrc}|${payload}\n"
+      gi += 1
+    }
+    var ti = 0
+    while ti < self.tables.len() {
+      let tbl = self.tables[ti].clone()
+      let t_hex = hex_encode(tbl.name)
+      let cols_enc = encode_list(tbl.cols)
+      let tbody = "TBL|${t_hex}|${tbl.next_id}|${cols_enc}"
+      let tcrc = crc32_str(tbody)
+      snap = "${snap}TBL|${t_hex}|${tbl.next_id}|${tcrc}|${cols_enc}\n"
+      var ri = 0
+      while ri < tbl.rows.len() {
+        let row = tbl.rows[ri].clone()
+        let vals_enc = encode_list(row.values)
+        let rbody = "ROW|${t_hex}|${row.id}|${vals_enc}"
+        let rcrc = crc32_str(rbody)
+        snap = "${snap}ROW|${t_hex}|${row.id}|${rcrc}|${vals_enc}\n"
+        ri += 1
+      }
+      var ii = 0
+      while ii < tbl.indexes.len() {
+        let c_hex = hex_encode(tbl.indexes[ii].col)
+        let ibody = "IDX|${t_hex}|${c_hex}"
+        let icrc = crc32_str(ibody)
+        snap = "${snap}IDX|${t_hex}|${c_hex}|${icrc}\n"
+        ii += 1
+      }
+      ti += 1
+    }
+    let end_crc = crc32_str(snap)
+    snap = "${snap}END|${end_crc}\n"
+    fs.write_text(self.path, snap) catch e {
+      self.last_err = io_err_msg(e)
+      return
+    }
+    self.wal_buf = ""
+    fs.write_text(self.wal_path, "") catch e {
+      self.last_err = io_err_msg(e)
+    }
+  }
+
+  pub fn exec(mut self, sql: str) -> QueryResult fails PdbError {
+    if self.closed {
+      fail PdbError.Io("database is closed")
+    }
+    let active_tables = if self.in_tx and self.tx_sql_active {
+      self.tx_tables.clone()
+    } else {
+      self.tables.clone()
+    }
+    let out = exec_sql_on(active_tables, sql)?
+    if out.mutated {
+      if self.in_tx {
+        self.tx_tables = out.tables.clone()
+        self.tx_sql_active = true
+        var oi = 0
+        while oi < out.ops.len() {
+          self.tx_wal_ops.push(out.ops[oi])
+          oi += 1
+        }
+      } else {
+        self.tables = out.tables.clone()
+        self.flush_wal(out.ops.clone())
+      }
+    }
+    return out.res.clone()
+  }
+
+  pub fn create_index(mut self, table: str, col: str) {
+    if self.closed {
+      self.last_err = "database is closed"
+      return
+    }
+    var target_tables = if self.in_tx and self.tx_sql_active {
+      self.tx_tables.clone()
+    } else {
+      self.tables.clone()
+    }
+    let tidx = find_table_idx(target_tables, table)
+    if tidx < 0 {
+      self.last_err = "no such table ${table}"
+      return
+    }
+    var tbl_copy = target_tables[tidx].clone()
+    tbl_copy.create_index(col) catch e {
+      self.last_err = pdb_err_msg(e)
+      return
+    }
+    target_tables[tidx] = tbl_copy
+    let ht = hex_encode(table)
+    let hc = hex_encode(col)
+    let op = "CI:${ht}:${hc}"
+    if self.in_tx {
+      self.tx_tables = target_tables
+      self.tx_sql_active = true
+      self.tx_wal_ops.push(op)
+    } else {
+      self.tables = target_tables
+      self.flush_wal([op])
+    }
+  }
+
+  pub fn has_index(self, table: str, col: str) -> bool {
+    let tidx = if self.in_tx and self.tx_sql_active {
+      find_table_idx(self.tx_tables, table)
+    } else {
+      find_table_idx(self.tables, table)
+    }
+    if tidx < 0 {
+      return false
+    }
+    let tbl = if self.in_tx and self.tx_sql_active {
+      self.tx_tables[tidx].clone()
+    } else {
+      self.tables[tidx].clone()
+    }
+    return find_index_idx(tbl.indexes, col) >= 0
+  }
+}
+
+fn merge_kv_overlay(
+  base: [(str, str)],
+  s_keys: [str],
+  s_del: [bool],
+  s_vals: [str],
+) -> [(str, str)] {
+  var out: [(str, str)] = []
+  var bi = 0
+  var si = 0
+  while bi < base.len() and si < s_keys.len() {
+    let bk = base[bi].0
+    let sk = s_keys[si]
+    if bk < sk {
+      out.push(base[bi].clone())
+      bi += 1
+    } else if bk == sk {
+      if not s_del[si] {
+        out.push((sk, s_vals[si]))
+      }
+      bi += 1
+      si += 1
+    } else {
+      if not s_del[si] {
+        out.push((sk, s_vals[si]))
+      }
+      si += 1
+    }
+  }
+  while bi < base.len() {
+    out.push(base[bi].clone())
+    bi += 1
+  }
+  while si < s_keys.len() {
+    if not s_del[si] {
+      out.push((s_keys[si], s_vals[si]))
+    }
+    si += 1
+  }
+  return out
+}

@@ -1,0 +1,5287 @@
+import ast
+import packages
+import lexer
+import parser
+import std.env
+import std.fs
+import words
+
+fn soft_code(code: str) -> bool {
+  return code == "E0002" or code == "E0004" or code == "E0019" or code == "E0006" or code == "E0016" or code == "E0017" or code == "E0109" or code == "E0900"
+}
+
+fn hard_parse(ds: [lexer.Diag]) -> bool {
+  var i = 0
+  while i < ds.len() {
+    let code = ds[i].code
+    if code.starts_with("E") and not soft_code(code) {
+      return true
+    }
+    i += 1
+  }
+  return false
+}
+
+fn builtin_ret(n: str) -> str {
+  if n == "print" or n == "asm" or n == "free_bytes" or n == "set_allocator" or n == "reset_allocator" or n == "atomic_fence" { return "unit" }
+  if n == "panic" { return "never" }
+  if n == "html_raw" { return "str" }
+  if n == "size_of" or n == "align_of" or n == "offset_of" { return "i:usize" }
+  if n == "addr_of" or n == "ptr_addr" or n == "alloc_bytes" { return "i:u64" }
+  if n == "volatile_read_u8" or n == "ptr_read_u8" { return "i:u8" }
+  if n == "volatile_read_u16" { return "i:u16" }
+  if n == "volatile_read_u32" or n == "atomic_load_u32" or n == "atomic_fetch_add_u32" { return "i:u32" }
+  if n == "volatile_read_u64" or n == "ptr_read_u64" or n == "atomic_load_u64" or n == "atomic_fetch_add_u64" { return "i:u64" }
+  if n == "atomic_cas_u32" or n == "atomic_cas_u64" { return "bool" }
+  if n == "ptr_of" or n == "ptr_offset" or n == "ptr_read" or n == "ptr_read_volatile" or n == "ptr_from" { return "any" }
+  if n == "volatile_write_u8" or n == "volatile_write_u16" or n == "volatile_write_u32" or n == "volatile_write_u64" or n == "ptr_write_u8" or n == "ptr_write_u64" or n == "ptr_write" or n == "ptr_write_volatile" or n == "atomic_store_u64" or n == "atomic_store_u32" {
+    return "unit"
+  }
+  return ""
+}
+
+fn unsafe_intrinsic(n: str) -> bool {
+  return n == "asm" or n == "addr_of" or n.starts_with("volatile_") or n.starts_with("ptr_")
+}
+
+fn numeric_hint(h: str) -> str {
+  if h.starts_with("i:") or h.starts_with("f:") { return h }
+  return ""
+}
+
+fn paren_at(s: str, i: i64) -> (str, i64) {
+  var d = 0
+  var j = i
+  let n = s.byte_len()
+  while j < n {
+    let b = s.byte_at(j)
+    if b == 40 {
+      d += 1
+    } else if b == 41 {
+      d -= 1
+      if d == 0 {
+        return (s.slice(i + 1, j), j + 1)
+      }
+    }
+    j += 1
+  }
+  return ("", n)
+}
+
+fn local_import(path: str, alias: ast.Ident?) -> str {
+  match alias.clone() {
+    .Some(a) => return a.name
+    .None => {
+      var last = 0
+      var i = 0
+      let n = path.byte_len()
+      while i < n {
+        if path.byte_at(i) == 46 { last = i + 1 }
+        i += 1
+      }
+      return path.slice(last, n)
+    }
+  }
+}
+
+fn dir_of(path: str) -> str {
+  var last = -1
+  var i = 0
+  let n = path.byte_len()
+  while i < n {
+    let b = path.byte_at(i)
+    if b == 47 or b == 92 { last = i }
+    i += 1
+  }
+  if last < 0 { return "" }
+  return path.slice(0, last + 1)
+}
+
+fn join_path(dir: str, rel: str) -> str {
+  if dir == "" { return rel }
+  if dir.ends_with("/") or dir.ends_with("\\") { return "${dir}${rel}" }
+  return "${dir}/${rel}"
+}
+
+fn strip_type_tail(path: str) -> (str, str) {
+  var last = -1
+  var i = 0
+  let n = path.byte_len()
+  while i < n {
+    if path.byte_at(i) == 46 { last = i }
+    i += 1
+  }
+  if last > 0 and last + 1 < n {
+    let b = path.byte_at(last + 1)
+    if b >= 65 and b <= 90 {
+      return (path.slice(0, last), path.slice(last + 1, n))
+    }
+  }
+  return (path, "")
+}
+
+fn mod_file_path(dir: str, mod_path: str) -> str {
+  var out = ""
+  var start = 0
+  var i = 0
+  let n = mod_path.byte_len()
+  while i <= n {
+    if i == n or mod_path.byte_at(i) == 46 {
+      let seg = mod_path.slice(start, i)
+      out = if out == "" { seg } else { "${out}/${seg}" }
+      start = i + 1
+    }
+    i += 1
+  }
+  return join_path(dir, "${out}.pn")
+}
+
+fn is_known_std_mod(name: str) -> bool {
+  return name == "chart" or name == "filetype" or name == "office.docx" or name == "office.pptx" or name == "office.xlsx" or name == "zip" or name == "algo" or name == "archive" or name == "async_io" or name == "audio" or name == "autograd" or name == "bigint" or name == "cache" or name == "collections" or name == "complex" or name == "compress" or name == "cron" or name == "crypto" or name == "csv" or name == "dataframe" or name == "db" or name == "decimal" or name == "draft" or name == "env" or name == "fetch" or name == "ffi" or name == "fs" or name == "gguf" or name == "gpu" or name == "graph" or name == "graphql" or name == "http" or name == "http2" or name == "hw" or name == "io" or name == "json" or name == "jwt" or name == "linear" or name == "list" or name == "log" or name == "math" or name == "mysql" or name == "net" or name == "nn" or name == "ode" or name == "path" or name == "pdf" or name == "pg" or name == "plot" or name == "process" or name == "protobuf" or name == "rag" or name == "random" or name == "regex" or name == "socket" or name == "stats" or name == "task" or name == "tensor" or name == "text" or name == "time" or name == "tls" or name == "tokenizer" or name == "toml" or name == "tz" or name == "ui" or name == "vector" or name == "web" or name == "ws" or name == "yaml" or name == "xml" or name == "units" or name == "semver" or name == "simd" or name == "quic" or name == "pranishdb" or name == "image" or name == "device" or name == "cli" or name == "diff" or name == "dns" or name == "fsm" or name == "ini" or name == "markdown" or name == "mime" or name == "mqtt" or name == "oauth" or name == "otp" or name == "redis" or name == "template" or name == "uuid"
+}
+
+fn is_simple_c_name(s: str) -> bool {
+  let n = s.byte_len()
+  if n == 0 { return false }
+  let b0 = s.byte_at(0)
+  if b0 == 45 or b0 == 46 { return false }
+  var i = 0
+  while i < n {
+    let b = s.byte_at(i)
+    let alnum = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+    let extra = b == 95 or b == 43 or b == 45 or b == 46 or b == 47
+    if not alnum and not extra { return false }
+    i += 1
+  }
+  return true
+}
+
+fn c_value_ty(t: str) -> bool {
+  return t.starts_with("i:") or t.starts_with("f:") or t == "bool" or t == "name(ffi.Ptr)" or t == "name(Ptr)" or t.starts_with("app(Ptr)(")
+}
+
+fn cap_bit(name: str) -> u64 {
+  if name == "Fs" { return 1 }
+  if name == "Net" { return 2 }
+  if name == "Env" { return 4 }
+  if name == "Proc" { return 8 }
+  if name == "Ffi" { return 16 }
+  return 0
+}
+
+fn cap_mask_str(mask: u64) -> str {
+  var out = ""
+  if (mask & 1) != 0 { out = "Fs" }
+  if (mask & 2) != 0 { out = if out == "" { "Net" } else { "${out}, Net" } }
+  if (mask & 4) != 0 { out = if out == "" { "Env" } else { "${out}, Env" } }
+  if (mask & 8) != 0 { out = if out == "" { "Proc" } else { "${out}, Proc" } }
+  if (mask & 16) != 0 { out = if out == "" { "Ffi" } else { "${out}, Ffi" } }
+  return out
+}
+
+fn std_mod_cap(mname: str, fname: str) -> u64 {
+  if mname == "fs" { return 1 }
+  if mname == "env" { return 4 }
+  if mname == "net" or mname == "http" or mname == "socket" or mname == "tls" or mname == "fetch" { return 2 }
+  if mname == "process" { return 8 }
+  if mname == "sys" {
+    if fname == "save_file" or fname == "move_file" or fname == "db_open" or fname == "db_run" or fname == "db_close" { return 1 }
+    if fname == "run" or fname == "exit" { return 8 }
+    if fname == "serve" or fname == "accept" or fname == "reply" or fname == "upgrade" or fname == "connect" or fname == "secure" or fname == "connection" or fname == "send" or fname == "send_bytes" or fname == "receive" or fname == "recv_bytes" or fname == "close" or fname == "resolve" or fname == "udp" or fname == "send_to" or fname == "from" or fname == "local_port" { return 2 }
+  }
+  return 0
+}
+
+fn std_parse_fails(mname: str, fname: str) -> bool {
+  if mname == "dns" { return fname == "decode_name" or fname == "decode_packet" }
+  if mname == "mqtt" { return fname == "decode_varint" or fname == "decode_connect" or fname == "decode_publish" }
+  if mname == "otp" { return fname == "base32_decode" }
+  if mname == "redis" { return fname == "decode" or fname == "decode_at" or fname == "decode_all" }
+  return false
+}
+
+fn builtin_err_has(en: str, vn: str) -> bool {
+  if en == "IoError" { return vn == "NotFound" or vn == "Denied" or vn == "Other" }
+  if en == "ParseError" { return vn == "Invalid" }
+  if en == "RangeError" { return vn == "OutOfRange" }
+  if en == "CancelErr" { return vn == "Cancelled" }
+  return false
+}
+
+fn std_priv_field(sn: str, fnm: str) -> (bool, bool) {
+  if sn == "net.Conn" or sn == "net.Listener" or sn == "net.Udp" or sn == "db.Db" or sn == "http.Server" or sn == "http.Request" {
+    return (true, fnm == "id")
+  }
+  if sn == "db.Sql" {
+    return (true, fnm == "text" or fnm == "kinds" or fnm == "values")
+  }
+  if sn == "db.Row" {
+    return (true, fnm == "names" or fnm == "kinds" or fnm == "cells")
+  }
+  if sn == "http.HttpsServer" {
+    return (true, fnm == "listener" or fnm == "cert_der" or fnm == "cipher_suite")
+  }
+  if sn == "http.HttpsRequest" {
+    return (true, fnm == "conn")
+  }
+  if sn == "ui.Screen" {
+    return (true, fnm == "title" or fnm == "parts" or fnm == "buttons" or fnm == "names" or fnm == "start")
+  }
+  if sn == "ui.Window" {
+    return (true, fnm == "server" or fnm == "host" or fnm == "secret" or fnm == "pending" or fnm == "done")
+  }
+  if sn == "regex.Pattern" {
+    return (true, fnm == "code" or fnm == "sets" or fnm == "find_at" or fnm == "full_at" or fnm == "groups")
+  }
+  return (false, false)
+}
+
+fn drop_at(mut xs: [i64], at: i64) {
+  var i = at
+  while i + 1 < xs.len() {
+    xs[i] = xs[i + 1]
+    i += 1
+  }
+  let _last = xs.pop()
+}
+
+struct Check {
+  tree: ast.Ast
+  ds: [lexer.Diag]
+  fn_names: [str]
+  fn_owners: [str]
+  fn_rets: [str]
+  struct_names: [str]
+  field_at: [i64]
+  field_n: [i64]
+  field_names: [str]
+  field_tys: [str]
+  enum_names: [str]
+  enum_at: [i64]
+  enum_n: [i64]
+  variant_names: [str]
+  iface_names: [str]
+  imports: [str]
+  const_names: [str]
+  const_tys: [str]
+  var_names: [str]
+  var_tys: [str]
+  var_mut: [bool]
+  var_depth: [i64]
+  var_owned: [bool]
+  var_copy: [bool]
+  fn_param_at: [i64]
+  fn_param_n: [i64]
+  fn_modes: [str]
+  fn_ptys: [str]
+  fn_fail: [str]
+  struct_gen: [i64]
+  struct_gen_at: [i64]
+  struct_gen_names: [str]
+  enum_gen: [i64]
+  enum_pay: [i64]
+  variant_argc: [i64]
+  variant_ty: [str]
+  iface_at: [i64]
+  iface_n: [i64]
+  iface_fns: [str]
+  gen_bounds: [str]
+  impls: [str]
+  const_vals: [i64]
+  const_has_val: [bool]
+  fn_gen_at: [i64]
+  fn_gen_n: [i64]
+  fn_gen_names: [str]
+  fn_gen_bounds: [str]
+  moved: [i64]
+  locks: [i64]
+  depth: i64
+  loops: i64
+  loop_cut: i64
+  unsafe_depth: i64
+  scope_depth: i64
+  spawn_depth: i64
+  spawn_cut: i64
+  lambda_depth: i64
+  lambda_cut: i64
+  held: i64
+  taking: bool
+  placing: bool
+  fail_ok: bool
+  in_defer: i64
+  in_const: i64
+  in_call_arg: i64
+  ret_stack: [str]
+  gen_names: [str]
+  wait_vars: [i64]
+  wait_depths: [i64]
+  wait_lo: [i64]
+  wait_hi: [i64]
+  cur_fn: str
+  cur_fi: i64
+  fn_is_c: [bool]
+  fn_has_needs: [bool]
+  fn_needs_mask: [u64]
+  fn_cap_uses: [u64]
+  fn_fail_set: [str]
+  cap_site_caller: [i64]
+  cap_site_req: [u64]
+  cap_site_name: [str]
+  cap_site_lo: [i64]
+  cap_site_hi: [i64]
+  cap_call_caller: [i64]
+  cap_call_callee: [i64]
+  cap_call_lo: [i64]
+  cap_call_hi: [i64]
+  gen_edge_from: [i64]
+  gen_edge_from_g: [str]
+  gen_edge_to: [i64]
+  gen_edge_to_g: [str]
+  gen_edge_wrap: [bool]
+  gen_edge_lo: [i64]
+  gen_edge_hi: [i64]
+  has_source_path: bool
+  source_dir: str
+  loaded_mods: [str]
+  checked_mods: [str]
+  guard_at: i64
+  send_depth: i64
+  ext_fn_keys: [str]
+  ext_fn_pub: [bool]
+  ext_fn_ret: [str]
+  ext_fn_fail: [str]
+  ext_fn_argc: [i64]
+  ext_fn_at: [i64]
+  ext_kinds: [str]
+  ext_const_keys: [str]
+  ext_const_pub: [bool]
+  ext_const_ty: [str]
+  ext_struct_keys: [str]
+  ext_struct_pub: [bool]
+  ext_struct_priv_fields: [bool]
+  ext_field_keys: [str]
+  ext_field_pub: [bool]
+  ext_field_ty: [str]
+  ext_type_aliases: [str]
+}
+
+impl Check {
+  fn new(take tree: ast.Ast) -> Check {
+    let args = env.args()
+    var has_src = false
+    var src_dir = ""
+    let at = if args.len() >= 2 and args[0] == "--std" { 2 } else { 0 }
+    if args.len() >= at + 2 and (args[at] == "--check" or args[at] == "check" or args[at] == "build" or args[at].starts_with("--emit-")) {
+      has_src = true
+      src_dir = dir_of(args[at + 1])
+    }
+    return Check {
+      tree: tree
+      ds: []
+      fn_names: []
+      fn_owners: []
+      fn_rets: []
+      struct_names: []
+      field_at: []
+      field_n: []
+      field_names: []
+      field_tys: []
+      enum_names: []
+      enum_at: []
+      enum_n: []
+      variant_names: []
+      iface_names: []
+      imports: []
+      const_names: []
+      const_tys: []
+      var_names: []
+      var_tys: []
+      var_mut: []
+      var_depth: []
+      var_owned: []
+      var_copy: []
+      fn_param_at: []
+      fn_param_n: []
+      fn_modes: []
+      fn_ptys: []
+      fn_fail: []
+      struct_gen: []
+      struct_gen_at: []
+      struct_gen_names: []
+      enum_gen: []
+      enum_pay: []
+      variant_argc: []
+      variant_ty: []
+      iface_at: []
+      iface_n: []
+      iface_fns: []
+      gen_bounds: []
+      impls: []
+      const_vals: []
+      const_has_val: []
+      fn_gen_at: []
+      fn_gen_n: []
+      fn_gen_names: []
+      fn_gen_bounds: []
+      moved: []
+      locks: []
+      depth: 0
+      loops: 0
+      loop_cut: -1
+      unsafe_depth: 0
+      scope_depth: 0
+      spawn_depth: 0
+      spawn_cut: -1
+      lambda_depth: 0
+      lambda_cut: -1
+      held: 0
+      taking: false
+      placing: false
+      fail_ok: false
+      in_defer: 0
+      in_const: 0
+      in_call_arg: 0
+      ret_stack: []
+      gen_names: []
+      wait_vars: []
+      wait_depths: []
+      wait_lo: []
+      wait_hi: []
+      cur_fn: ""
+      cur_fi: -1
+      fn_is_c: []
+      fn_has_needs: []
+      fn_needs_mask: []
+      fn_cap_uses: []
+      fn_fail_set: []
+      cap_site_caller: []
+      cap_site_req: []
+      cap_site_name: []
+      cap_site_lo: []
+      cap_site_hi: []
+      cap_call_caller: []
+      cap_call_callee: []
+      cap_call_lo: []
+      cap_call_hi: []
+      gen_edge_from: []
+      gen_edge_from_g: []
+      gen_edge_to: []
+      gen_edge_to_g: []
+      gen_edge_wrap: []
+      gen_edge_lo: []
+      gen_edge_hi: []
+      has_source_path: has_src
+      source_dir: src_dir
+      loaded_mods: []
+      checked_mods: []
+      guard_at: -1
+      send_depth: -1
+      ext_fn_keys: []
+      ext_fn_pub: []
+      ext_fn_ret: []
+      ext_fn_fail: []
+      ext_fn_argc: []
+      ext_fn_at: []
+      ext_kinds: []
+      ext_const_keys: []
+      ext_const_pub: []
+      ext_const_ty: []
+      ext_struct_keys: []
+      ext_struct_pub: []
+      ext_struct_priv_fields: []
+      ext_field_keys: []
+      ext_field_pub: []
+      ext_field_ty: []
+      ext_type_aliases: []
+    }
+  }
+
+  fn err(mut self, code: str, lo: i64, hi: i64, msg: str) {
+    var i = self.ds.len() - 1
+    while i >= 0 {
+      if self.ds[i].lo == lo and self.ds[i].hi == hi and self.ds[i].code == code and self.ds[i].msg == msg { return }
+      i -= 1
+    }
+    self.ds.push(lexer.Diag { code: code, lo: lo, hi: hi, msg: msg })
+  }
+
+  fn span(self, id: i64) -> (i64, i64) {
+    if id < 0 or id >= self.tree.exprs.len() { return (0, 0) }
+    return (self.tree.exprs[id].lo, self.tree.exprs[id].hi)
+  }
+
+  fn add_builtin(mut self, n: str, ret: str) {
+    self.fn_names.push(n)
+    self.fn_owners.push("")
+    self.fn_rets.push(ret)
+    self.fn_param_at.push(0)
+    self.fn_param_n.push(-1)
+    self.fn_fail.push("no")
+    self.fn_gen_at.push(0)
+    self.fn_gen_n.push(0)
+    self.fn_is_c.push(false)
+    self.fn_has_needs.push(false)
+    self.fn_needs_mask.push(0)
+    self.fn_cap_uses.push(0)
+    self.fn_fail_set.push("")
+  }
+
+  fn add_builtins(mut self) {
+    self.add_builtin("print", "unit")
+    self.add_builtin("panic", "never")
+    self.add_builtin("asm", "unit")
+    self.add_builtin("html_raw", "str")
+    self.add_builtin("size_of", "i:usize")
+    self.add_builtin("align_of", "i:usize")
+    self.add_builtin("offset_of", "i:usize")
+    self.add_builtin("addr_of", "i:u64")
+    self.add_builtin("ptr_addr", "i:u64")
+    self.add_builtin("alloc_bytes", "i:u64")
+    self.add_builtin("free_bytes", "unit")
+    self.add_builtin("set_allocator", "unit")
+    self.add_builtin("reset_allocator", "unit")
+    self.add_builtin("ptr_of", "any")
+    self.add_builtin("ptr_offset", "any")
+    self.add_builtin("ptr_read", "any")
+    self.add_builtin("ptr_write", "unit")
+    self.add_builtin("ptr_from", "any")
+    self.add_builtin("atomic_fence", "unit")
+    self.add_builtin("atomic_load_u32", "i:u32")
+    self.add_builtin("atomic_load_u64", "i:u64")
+    self.add_builtin("atomic_store_u32", "unit")
+    self.add_builtin("atomic_store_u64", "unit")
+    self.add_builtin("atomic_fetch_add_u32", "i:u32")
+    self.add_builtin("atomic_fetch_add_u64", "i:u64")
+    self.add_builtin("atomic_cas_u32", "bool")
+    self.add_builtin("atomic_cas_u64", "bool")
+    self.add_builtin("volatile_read_u8", "i:u8")
+    self.add_builtin("volatile_read_u16", "i:u16")
+    self.add_builtin("volatile_read_u32", "i:u32")
+    self.add_builtin("volatile_read_u64", "i:u64")
+    self.add_builtin("volatile_write_u8", "unit")
+    self.add_builtin("volatile_write_u16", "unit")
+    self.add_builtin("volatile_write_u32", "unit")
+    self.add_builtin("volatile_write_u64", "unit")
+    self.add_builtin("ptr_read_u8", "i:u8")
+    self.add_builtin("ptr_read_u64", "i:u64")
+    self.add_builtin("ptr_write_u8", "unit")
+    self.add_builtin("ptr_write_u64", "unit")
+  }
+
+  fn find_struct(self, name: str) -> i64 {
+    var i = 0
+    while i < self.struct_names.len() {
+      if self.struct_names[i] == name { return i }
+      i += 1
+    }
+    return -1
+  }
+
+  fn find_enum(self, name: str) -> i64 {
+    var i = 0
+    while i < self.enum_names.len() {
+      if self.enum_names[i] == name { return i }
+      i += 1
+    }
+    return -1
+  }
+
+  fn check_ext_args(mut self, fi: i64, ats: [str], n: str, lo: i64, hi: i64) {
+    if ats.len() != self.ext_fn_argc[fi] {
+      self.err("E0123", lo, hi, "`${n}` needs ${self.ext_fn_argc[fi]} argument(s), but ${ats.len()} given")
+      return
+    }
+    for i in 0..ats.len() {
+      let want = self.ext_kinds[self.ext_fn_at[fi] + i]
+      let got = self.plain_kind(ats[i])
+      if want != "" and got != "" and want != got {
+        self.err("E0101", lo, hi, "expected `${want}`, found `${self.show(self.ground(ats[i]))}`")
+      }
+    }
+  }
+
+  fn literal_kind(self, id: i64) -> str {
+    if id < 0 or id >= self.tree.exprs.len() { return "" }
+    match self.tree.exprs[id].kind {
+      .Int(_) => return "number"
+      .Float(_) => return "number"
+      .Str(_) => return "str"
+      .Bool(_) => return "bool"
+      _ => return ""
+    }
+  }
+
+  fn builtin_kinds(self, bt: str, n: str) -> [str] {
+    if bt == "str" {
+      if n == "len" or n == "is_empty" or n == "byte_len" or n == "trim" or n == "upper" or n == "lower" or n == "lines" or n == "chars" { return [] }
+      if n == "find" or n == "contains" or n == "starts_with" or n == "ends_with" or n == "split" { return ["str"] }
+      if n == "replace" { return ["str", "str"] }
+      if n == "slice" { return ["number", "number"] }
+      if n == "byte_at" or n == "repeat" { return ["number"] }
+    }
+    if bt.starts_with("list(") {
+      let item = self.plain_kind(self.unwrap(bt))
+      if n == "len" or n == "is_empty" or n == "pop" or n == "clear" or n == "reverse" or n == "sort" { return [] }
+      if n == "push" or n == "contains" { return [item] }
+      if n == "get" or n == "remove" { return ["number"] }
+      if n == "insert" { return ["number", item] }
+      if n == "join" { return ["str"] }
+    }
+    if bt.starts_with("map(") {
+      let ps = self.parts(bt, "map")
+      if ps.len() == 2 {
+        let key = self.plain_kind(ps[0])
+        if n == "len" or n == "is_empty" or n == "keys" or n == "values" or n == "clear" { return [] }
+        if n == "has" or n == "get" or n == "remove" { return [key] }
+        if n == "set" { return [key, self.plain_kind(ps[1])] }
+      }
+    }
+    return ["unknown"]
+  }
+
+  fn check_builtin_method(mut self, bt: str, n: str, args: [ast.Arg], lo: i64, hi: i64) {
+    let want = self.builtin_kinds(bt, n)
+    if want.len() == 1 and want[0] == "unknown" { return }
+    if want.len() != args.len() {
+      self.err("E0123", lo, hi, "`${n}` needs ${want.len()} argument(s), but ${args.len()} given")
+      return
+    }
+    for i in 0..args.len() {
+      let got = self.literal_kind(args[i].expr)
+      if want[i] != "" and got != "" and want[i] != got {
+        self.err("E0101", lo, hi, "expected `${want[i]}`, found `${got}`")
+      }
+    }
+  }
+
+  fn any_fn_named(self, n: str) -> bool {
+    for name in self.fn_names {
+      if name == n { return true }
+    }
+    for key in self.ext_fn_keys {
+      if key.ends_with(".${n}") { return true }
+    }
+    return false
+  }
+
+  fn find_free(self, n: str) -> i64 {
+    var i = self.fn_names.len() - 1
+    while i >= 0 {
+      if self.fn_owners[i] == "" and self.fn_names[i] == n { return i }
+      i -= 1
+    }
+    return -1
+  }
+
+  fn find_method(self, owner: str, n: str) -> i64 {
+    var i = self.fn_names.len() - 1
+    while i >= 0 {
+      if self.fn_owners[i] == owner and self.fn_names[i] == n { return i }
+      i -= 1
+    }
+    return -1
+  }
+
+  fn lookup(self, name: str) -> i64 {
+    var i = self.var_names.len() - 1
+    while i >= 0 {
+      if self.var_names[i] == name { return i }
+      i -= 1
+    }
+    return -1
+  }
+
+  fn const_ty(self, n: str) -> str {
+    var i = self.const_names.len() - 1
+    while i >= 0 {
+      if self.const_names[i] == n { return self.const_tys[i] }
+      i -= 1
+    }
+    return ""
+  }
+
+  fn is_import(self, n: str) -> bool {
+    var i = 0
+    while i < self.imports.len() {
+      if self.imports[i] == n { return true }
+      i += 1
+    }
+    return false
+  }
+
+  fn is_gen(self, n: str) -> bool {
+    var i = self.gen_names.len() - 1
+    while i >= 0 {
+      if self.gen_names[i] == n { return true }
+      i -= 1
+    }
+    return false
+  }
+
+  fn gen_bound(self, n: str) -> str {
+    var i = self.gen_names.len() - 1
+    while i >= 0 {
+      if self.gen_names[i] == n and i < self.gen_bounds.len() { return self.gen_bounds[i] }
+      i -= 1
+    }
+    return ""
+  }
+
+  fn has_bound(self, n: str, b: str) -> bool {
+    let s = self.gen_bound(n)
+    var start = 0
+    var i = 0
+    while i <= s.byte_len() {
+      let at_end = i == s.byte_len()
+      let comma = if at_end { false } else { s.byte_at(i) == 44 }
+      if at_end or comma {
+        if s.slice(start, i) == b { return true }
+        start = i + 1
+      }
+      i += 1
+    }
+    return false
+  }
+
+  fn bound_text(self, gs: [ast.Ident]) -> str {
+    var s = ""
+    var i = 0
+    while i < gs.len() {
+      if i > 0 { s = "${s}," }
+      s = "${s}${gs[i].name}"
+      i += 1
+    }
+    return s
+  }
+
+  fn prim_name(self, n: str) -> bool {
+    return n == "bool" or n == "str" or n == "never" or n == "f32" or n == "f64" or n == "i8" or n == "i16" or n == "i32" or n == "i64" or n == "u8" or n == "u16" or n == "u32" or n == "u64" or n == "usize"
+  }
+
+  fn builtin_type(self, n: str) -> bool {
+    return n == "Mutex" or n == "Channel" or n == "Shared" or n == "Weak" or n == "Atomic" or n == "Arena" or n == "Handle" or n == "Task" or n == "Ptr" or n == "IoError" or n == "ParseError" or n == "RangeError" or n == "CancelErr" or n == "DbError"
+  }
+
+  fn find_iface(self, name: str) -> i64 {
+    var i = 0
+    while i < self.iface_names.len() {
+      if self.iface_names[i] == name { return i }
+      i += 1
+    }
+    return -1
+  }
+
+  fn non_ascii(self, s: str) -> bool {
+    var i = 0
+    while i < s.byte_len() {
+      if s.byte_at(i) > 127 { return true }
+      i += 1
+    }
+    return false
+  }
+
+  fn imports_std(self) -> bool {
+    for item in self.tree.items {
+      match item {
+        .Import(path, _, _, _) => {
+          if path.starts_with("std.") { return true }
+        }
+        _ => {}
+      }
+    }
+    return false
+  }
+
+  fn known_name(self, n: str) -> bool {
+    if self.lookup(n) >= 0 { return true }
+    if self.const_ty(n) != "" { return true }
+    if self.is_import(n) { return true }
+    if builtin_ret(n) != "" { return true }
+    if self.find_free(n) >= 0 { return true }
+    if self.prim_name(n) or self.builtin_type(n) { return true }
+    if self.find_struct(n) >= 0 or self.find_enum(n) >= 0 or self.find_iface(n) >= 0 { return true }
+    if self.is_gen(n) { return true }
+    if n.contains(".") { return true }
+    return false
+  }
+
+  fn sync_ty(self, t: str) -> bool {
+    if t == "atomic" or t.starts_with("mutex(") or t.starts_with("chan(") or t.starts_with("shared(") { return true }
+    if t.starts_with("name(Mutex") or t.starts_with("name(Channel") or t.starts_with("name(Atomic") or t.starts_with("name(Shared") { return true }
+    return false
+  }
+
+  fn is_copy_ty(self, t: str) -> bool {
+    if t == "" or t == "any" or t == "bad" or t == "never" or t == "unit" or t == "bool" or t == "str" or t == "fn" or t.starts_with("fn(") or t == "mod" or t == "lit" or t == "flt" or t == "ty" or t == "atomic" {
+      return true
+    }
+    if t.starts_with("gen(") or t == "arena" or t.starts_with("shared(") or t.starts_with("weak(") or t.starts_with("list(") or t.starts_with("map(") or t.starts_with("arr(") {
+      return false
+    }
+    if t.starts_with("i:") or t.starts_with("f:") or t.starts_with("mutex(") or t.starts_with("chan(") or t.starts_with("task(") {
+      return true
+    }
+    if t.starts_with("opt(") { return self.is_copy_ty(self.unwrap(t)) }
+    if t.starts_with("tup(") {
+      let ps = self.parts(t, "tup")
+      var i = 0
+      while i < ps.len() {
+        if not self.is_copy_ty(ps[i]) { return false }
+        i += 1
+      }
+      return true
+    }
+    if t.starts_with("name(") or t.starts_with("app(") {
+      let n = if t.starts_with("name(") { self.unwrap(t) } else { self.head(t) }
+      if n == "Shared" or n == "Weak" or n == "Arena" { return false }
+      let si = self.find_struct(n)
+      if si >= 0 { return false }
+      let ei = self.find_enum(n)
+      if ei >= 0 {
+        if ei < self.enum_pay.len() { return self.enum_pay[ei] == 0 }
+        return false
+      }
+      return true
+    }
+    return true
+  }
+
+  fn sendable(self, t: str) -> bool {
+    if t == "" or t == "any" or t == "bad" or t == "never" or t == "unit" or t == "bool" or t == "str" or t == "fn" or t.starts_with("fn(") or t == "mod" or t == "lit" or t == "flt" or t == "ty" or t == "atomic" {
+      return true
+    }
+    if t == "arena" or t.starts_with("shared(") or t.starts_with("weak(") or t.starts_with("gen(") { return false }
+    if t.starts_with("i:") or t.starts_with("f:") { return true }
+    if t.starts_with("opt(") { return self.sendable(self.unwrap(t)) }
+    if t.starts_with("list(") or t.starts_with("mutex(") or t.starts_with("chan(") or t.starts_with("task(") or t.starts_with("arr(") {
+      return self.sendable(self.unwrap(t))
+    }
+    if t.starts_with("map(") {
+      let ps = self.parts(t, "map")
+      if ps.len() == 2 { return self.sendable(ps[0]) and self.sendable(ps[1]) }
+      return true
+    }
+    if t.starts_with("tup(") {
+      let ps = self.parts(t, "tup")
+      var i = 0
+      while i < ps.len() {
+        if not self.sendable(ps[i]) { return false }
+        i += 1
+      }
+      return true
+    }
+    if t.starts_with("app(") {
+      let h = self.head(t)
+      if h == "Shared" or h == "Weak" or h == "Arena" or h == "Handle" { return false }
+      let ps = self.parts(t, "app")
+      var i = 1
+      while i < ps.len() {
+        if not self.sendable(ps[i]) { return false }
+        i += 1
+      }
+      if self.find_struct(h) >= 0 { return self.fields_send(h) }
+      return true
+    }
+    if t.starts_with("name(") {
+      let n = self.unwrap(t)
+      if n == "Arena" or n == "Handle" or n == "Shared" or n == "Weak" or n == "Db" or n == "Request" or n == "Window" or n == "Conn" or n.ends_with(".Db") or n.ends_with(".Request") or n.ends_with(".Window") or n.ends_with(".Conn") {
+        return false
+      }
+      if self.find_struct(n) >= 0 { return self.fields_send(n) }
+      return true
+    }
+    return true
+  }
+
+  fn fields_send(self, sn: str) -> bool {
+    let si = self.find_struct(sn)
+    if si < 0 { return true }
+    let start = self.field_at[si]
+    let stop = start + self.field_n[si]
+    var i = start
+    while i < stop and i < self.field_tys.len() {
+      if not self.sendable(self.field_tys[i]) { return false }
+      i += 1
+    }
+    return true
+  }
+
+  fn task_local(self, t: str) -> bool {
+    return not self.sendable(t)
+  }
+
+  fn moved_has(self, vi: i64) -> bool {
+    var i = 0
+    while i < self.moved.len() {
+      if self.moved[i] == vi { return true }
+      i += 1
+    }
+    return false
+  }
+
+  fn moved_add(mut self, vi: i64) {
+    if not self.moved_has(vi) { self.moved.push(vi) }
+  }
+
+  fn moved_del(mut self, vi: i64) {
+    var i = 0
+    while i < self.moved.len() {
+      if self.moved[i] == vi {
+        drop_at(mut self.moved, i)
+      } else {
+        i += 1
+      }
+    }
+  }
+
+  fn moved_union(self, a: [i64], b: [i64]) -> [i64] {
+    var out = a.clone()
+    var i = 0
+    while i < b.len() {
+      let v = b[i]
+      var j = 0
+      var found = false
+      while j < out.len() {
+        if out[j] == v { found = true }
+        j += 1
+      }
+      if not found { out.push(v) }
+      i += 1
+    }
+    return out
+  }
+
+  fn lock_has(self, vi: i64) -> bool {
+    var i = 0
+    while i < self.locks.len() {
+      if self.locks[i] == vi { return true }
+      i += 1
+    }
+    return false
+  }
+
+  fn root_var(self, id: i64) -> i64 {
+    let n = self.root_name(id)
+    if n == "" { return -1 }
+    return self.lookup(n)
+  }
+
+  fn int_ok(self, k: str, n: u64, neg: bool) -> bool {
+    if k == "u8" { return not neg and n <= 255 }
+    if k == "u16" { return not neg and n <= 65535 }
+    if k == "u32" { return not neg and n <= 4294967295 }
+    if k == "u64" or k == "usize" { return not neg }
+    if k == "i8" {
+      if neg { return n <= 128 }
+      return n <= 127
+    }
+    if k == "i16" {
+      if neg { return n <= 32768 }
+      return n <= 32767
+    }
+    if k == "i32" {
+      if neg { return n <= 2147483648 }
+      return n <= 2147483647
+    }
+    return true
+  }
+
+  fn lit_u64(self, id: i64) -> u64 {
+    if id < 0 or id >= self.tree.exprs.len() { return 0 }
+    match self.tree.exprs[id].kind.clone() {
+      .Int(n) => return n
+      _ => return 0
+    }
+  }
+
+  fn is_int_lit(self, id: i64) -> bool {
+    if id < 0 or id >= self.tree.exprs.len() { return false }
+    match self.tree.exprs[id].kind.clone() {
+      .Int(_) => return true
+      .Neg(e) => return self.is_int_lit(e)
+      _ => return false
+    }
+  }
+
+  fn lit_neg(self, id: i64) -> bool {
+    if id < 0 or id >= self.tree.exprs.len() { return false }
+    match self.tree.exprs[id].kind.clone() {
+      .Neg(_) => return true
+      _ => return false
+    }
+  }
+
+  fn arr_size(self, t: str) -> i64 {
+    if not t.starts_with("arr(") { return -1 }
+    let ps = self.parts(t, "arr")
+    if ps.len() < 2 { return -1 }
+    return parse_index(ps[1])
+  }
+
+  fn arr_elem(self, t: str) -> str {
+    if not t.starts_with("arr(") { return "any" }
+    let ps = self.parts(t, "arr")
+    if ps.len() == 0 { return "any" }
+    return ps[0]
+  }
+
+  fn mut_method(self, n: str) -> bool {
+    return n == "push" or n == "pop" or n == "insert" or n == "remove" or n == "clear" or n == "reverse" or n == "sort" or n == "set" or n == "add" or n == "store" or n == "swap_if"
+  }
+
+  fn array_banned(self, n: str) -> bool {
+    return n == "push" or n == "pop" or n == "insert" or n == "remove" or n == "clear" or n == "reverse" or n == "sort" or n == "set"
+  }
+
+  fn collection_method(self, t: str, n: str) -> bool {
+    if n == "len" or n == "is_empty" or n == "clone" or n == "get" or n == "remove" or n == "clear" { return true }
+    if t.starts_with("list(") or t.starts_with("arr(") {
+      return n == "push" or n == "pop" or n == "insert" or n == "set" or n == "contains" or n == "reverse" or n == "sort" or n == "join" or n == "map" or n == "filter" or n == "fold" or n == "find" or n == "any" or n == "all"
+    }
+    if t.starts_with("map(") {
+      return n == "set" or n == "has" or n == "contains" or n == "keys" or n == "values"
+    }
+    return false
+  }
+
+  fn std_argc(self, owner: str, n: str) -> i64 {
+    if owner == "task" and n == "cancelled" { return 0 }
+    if n == "len" or n == "is_empty" or n == "clone" or n == "pop" or n == "clear" or n == "reverse" or n == "sort" or n == "load" or n == "keys" or n == "weak" or n == "get" and owner != "map" {
+      if n == "get" { return 1 }
+      return 0
+    }
+    if n == "push" or n == "remove" or n == "contains" or n == "wait" or n == "store" or n == "add" { return 1 }
+    if n == "insert" or n == "set" or n == "swap_if" or n == "map" or n == "filter" { return -2 }
+    return -1
+  }
+
+  fn push_gen_list(mut self, gs: [ast.Generic]) {
+    var i = 0
+    while i < gs.len() {
+      let g = gs[i].clone()
+      self.gen_names.push(g.name.name.clone())
+      self.gen_bounds.push(self.bound_text(g.bounds.clone()))
+      i += 1
+    }
+  }
+
+  fn push_idents(mut self, ids: [ast.Ident]) {
+    var i = 0
+    while i < ids.len() {
+      let idn = ids[i].clone()
+      self.gen_names.push(idn.name.clone())
+      self.gen_bounds.push("")
+      i += 1
+    }
+  }
+
+  fn pop_gens_to(mut self, m: i64) {
+    while self.gen_names.len() > m {
+      self.gen_names.pop()
+      if self.gen_bounds.len() > 0 { self.gen_bounds.pop() }
+    }
+  }
+
+  fn bind_own(mut self, name: str, ty: str, mutable: bool, owned: bool) {
+    self.var_names.push(name)
+    self.var_tys.push(ty)
+    self.var_mut.push(mutable)
+    self.var_depth.push(self.depth)
+    self.var_owned.push(owned)
+    self.var_copy.push(self.is_copy_ty(ty))
+  }
+
+  fn bind(mut self, name: str, ty: str, mutable: bool) {
+    self.bind_own(name, ty, mutable, true)
+  }
+
+  fn pop_depth(mut self) {
+    while self.var_depth.len() > 0 {
+      let last = self.var_depth.len() - 1
+      if self.var_depth[last] != self.depth { break }
+      self.moved_del(last)
+      var li = 0
+      while li < self.locks.len() {
+        if self.locks[li] == last {
+          drop_at(mut self.locks, li)
+        } else {
+          li += 1
+        }
+      }
+      var wi = 0
+      while wi < self.wait_vars.len() {
+        if self.wait_vars[wi] == last {
+          let vn = if last < self.var_names.len() { self.var_names[last] } else { "task" }
+          let wlo = if wi < self.wait_lo.len() { self.wait_lo[wi] } else { 0 }
+          let whi = if wi < self.wait_hi.len() { self.wait_hi[wi] } else { 0 }
+          self.err("E0153", wlo, whi, "task `${vn}` can fail and must be waited on")
+          drop_at(mut self.wait_vars, wi)
+          if wi < self.wait_depths.len() { drop_at(mut self.wait_depths, wi) }
+          if wi < self.wait_lo.len() { drop_at(mut self.wait_lo, wi) }
+          if wi < self.wait_hi.len() { drop_at(mut self.wait_hi, wi) }
+        } else {
+          wi += 1
+        }
+      }
+      self.var_names.pop()
+      self.var_tys.pop()
+      self.var_mut.pop()
+      self.var_depth.pop()
+      if self.var_owned.len() > 0 { self.var_owned.pop() }
+      if self.var_copy.len() > 0 { self.var_copy.pop() }
+    }
+    if self.depth > 0 { self.depth -= 1 }
+  }
+
+  fn parts(self, t: str, pre: str) -> [str] {
+    var out: [str] = []
+    var i = pre.byte_len()
+    let n = t.byte_len()
+    while i < n {
+      if t.byte_at(i) != 40 { break }
+      let (inner, next) = paren_at(t, i)
+      out.push(inner)
+      i = next
+    }
+    return out
+  }
+
+  fn unwrap(self, t: str) -> str {
+    let i = t.find("(") ?? -1
+    if i < 0 { return t }
+    let (inner, _) = paren_at(t, i)
+    return inner
+  }
+
+  fn head(self, t: str) -> str {
+    let ps = self.parts(t, "app")
+    if ps.len() == 0 { return "" }
+    return ps[0]
+  }
+
+  fn ground(self, t: str) -> str {
+    if t == "lit" { return "i:i64" }
+    if t == "flt" { return "f:f64" }
+    return t
+  }
+
+  fn show(self, t: str) -> str {
+    if t == "lit" { return "i64" }
+    if t == "flt" { return "f64" }
+    if t == "unit" { return "()" }
+    if t == "any" or t == "bad" or t == "never" or t == "bool" or t == "str" or t == "fn" or t == "mod" {
+      return t
+    }
+    if t.starts_with("i:") or t.starts_with("f:") { return t.slice(2, t.byte_len()) }
+    if t.starts_with("list(") { return "[${self.show(self.unwrap(t))}]" }
+    if t.starts_with("opt(") { return "${self.show(self.unwrap(t))}?" }
+    if t.starts_with("name(") { return self.unwrap(t) }
+    if t.starts_with("map(") {
+      let ps = self.parts(t, "map")
+      if ps.len() == 2 { return "Map<${self.show(ps[0])}, ${self.show(ps[1])}>" }
+      return "Map"
+    }
+    if t.starts_with("tup(") {
+      let ps = self.parts(t, "tup")
+      var s = "("
+      var i = 0
+      while i < ps.len() {
+        if i > 0 { s = "${s}, " }
+        s = "${s}${self.show(ps[i])}"
+        i += 1
+      }
+      return "${s})"
+    }
+    if t.starts_with("app(") {
+      let ps = self.parts(t, "app")
+      if ps.len() == 0 { return "any" }
+      var s = "${ps[0]}<"
+      var i = 1
+      while i < ps.len() {
+        if i > 1 { s = "${s}, " }
+        s = "${s}${self.show(ps[i])}"
+        i += 1
+      }
+      return "${s}>"
+    }
+    return t
+  }
+
+  fn fits(self, w: str, g: str) -> bool {
+    if w.contains("Self.") or g.contains("Self.") { return true }
+    if w == g or w == "" { return true }
+    if w == "any" or w == "bad" or w == "never" or g == "any" or g == "bad" or g == "never" { return true }
+    if w.starts_with("gen(") or g.starts_with("gen(") { return true }
+    if w.starts_with("arr(") and g.starts_with("arr(") {
+      if self.arr_size(w) != self.arr_size(g) { return false }
+      return self.fits(self.arr_elem(w), self.arr_elem(g))
+    }
+    if w.starts_with("mutex(") and g.starts_with("mutex(") { return self.fits(self.unwrap(w), self.unwrap(g)) }
+    if w.starts_with("chan(") and g.starts_with("chan(") { return self.fits(self.unwrap(w), self.unwrap(g)) }
+    if w.starts_with("shared(") and g.starts_with("shared(") { return self.fits(self.unwrap(w), self.unwrap(g)) }
+    if w.starts_with("weak(") and g.starts_with("weak(") { return self.fits(self.unwrap(w), self.unwrap(g)) }
+    if g == "lit" and (w.starts_with("i:") or w.starts_with("f:")) { return true }
+    if g == "flt" and w.starts_with("f:") { return true }
+    if w.starts_with("opt(") and g.starts_with("opt(") { return self.fits(self.unwrap(w), self.unwrap(g)) }
+    if w.starts_with("opt(") { return self.fits(self.unwrap(w), g) }
+    if w.starts_with("list(") and g.starts_with("list(") { return self.fits(self.unwrap(w), self.unwrap(g)) }
+    if w.starts_with("map(") and g.starts_with("map(") { return true }
+    if w.starts_with("tup(") and g.starts_with("tup(") { return self.fits_tups(w, g) }
+    if w.starts_with("name(") and g.starts_with("name(") { return self.unwrap(w) == self.unwrap(g) }
+    if w.starts_with("app(") and g.starts_with("app(") { return self.head(w) == self.head(g) }
+    if w.starts_with("name(") and g.starts_with("app(") { return self.unwrap(w) == self.head(g) }
+    if w.starts_with("app(") and g.starts_with("name(") { return self.head(w) == self.unwrap(g) }
+    if (w == "fn" or w.starts_with("fn(")) and (g == "fn" or g.starts_with("fn(")) { return true }
+    return false
+  }
+
+  fn fits_tups(self, w: str, g: str) -> bool {
+    let a = self.parts(w, "tup")
+    let b = self.parts(g, "tup")
+    if a.len() != b.len() { return false }
+    var i = 0
+    while i < a.len() {
+      if not self.fits(a[i], b[i]) { return false }
+      i += 1
+    }
+    return true
+  }
+
+  fn lub(self, a: str, b: str) -> str {
+    if a == "" { return b }
+    if a == b { return a }
+    if a == "any" or b == "any" or a == "bad" or b == "bad" { return "any" }
+    if a == "lit" and (b == "lit" or b.starts_with("i:")) { return b }
+    if b == "lit" and a.starts_with("i:") { return a }
+    if a == "flt" and (b == "flt" or b.starts_with("f:")) { return b }
+    if b == "flt" and a.starts_with("f:") { return a }
+    if a.starts_with("list(") and b.starts_with("list(") {
+      let ea = self.unwrap(a)
+      let eb = self.unwrap(b)
+      if ea == "any" { return b }
+      if eb == "any" { return a }
+      return "list(${self.lub(ea, eb)})"
+    }
+    if a.starts_with("opt(") and b.starts_with("opt(") {
+      let ea = self.unwrap(a)
+      let eb = self.unwrap(b)
+      if ea == "any" { return b }
+      if eb == "any" { return a }
+      return "opt(${self.lub(ea, eb)})"
+    }
+    return "any"
+  }
+
+  fn ty_name(mut self, n: str, lo: i64, hi: i64) -> str {
+    if self.is_gen(n) { return "gen(${n})" }
+    if n == "bool" { return "bool" }
+    if n == "str" { return "str" }
+    if n == "never" { return "never" }
+    if n == "f32" or n == "f64" { return "f:${n}" }
+    if n == "i8" or n == "i16" or n == "i32" or n == "i64" or n == "u8" or n == "u16" or n == "u32" or n == "u64" or n == "usize" {
+      return "i:${n}"
+    }
+    if n == "Atomic" { return "atomic" }
+    if n == "Mutex" or n == "Channel" or n == "Shared" or n == "Weak" or n == "Arena" or n == "Handle" or n == "Task" {
+      return "name(${n})"
+    }
+    if self.builtin_type(n) { return "name(${n})" }
+    if self.find_iface(n) >= 0 {
+      self.err("E0104", lo, hi, "`${n}` is an interface, not a type")
+      return "bad"
+    }
+    if self.find_struct(n) >= 0 or self.find_enum(n) >= 0 { return "name(${n})" }
+    let ext_n = self.resolve_ext_type(n)
+    if ext_n != n { return "name(${ext_n})" }
+    if n.contains(".") { return "name(${n})" }
+    if n == "Self" or self.imports_std() { return "any" }
+    self.err("E0104", lo, hi, "there is no type named `${n}`")
+    return "bad"
+  }
+
+  fn type_arity(self, n: str) -> i64 {
+    if n == "Atomic" { return 0 }
+    if n == "Task" or n == "Mutex" or n == "Channel" or n == "Shared" or n == "Weak" or n == "Arena" or n == "Handle" or n == "Ptr" { return 1 }
+    let si = self.find_struct(n)
+    if si >= 0 and si < self.struct_gen.len() { return self.struct_gen[si] }
+    let ei = self.find_enum(n)
+    if ei >= 0 and ei < self.enum_gen.len() { return self.enum_gen[ei] }
+    return -1
+  }
+
+  fn resolve_ty(mut self, id: i64) -> str {
+    if id < 0 or id >= self.tree.tys.len() { return "any" }
+    let lo = self.tree.tys[id].lo
+    let hi = self.tree.tys[id].hi
+    match self.tree.tys[id].kind.clone() {
+      .Name(n) => return self.ty_name(n, lo, hi)
+      .List(sub) => return "list(${self.resolve_ty(sub)})"
+      .Array(sub, neg, cnt) => {
+        if neg or cnt == 0 or cnt > 4096 {
+          self.err("E0157", lo, hi, "a fixed array needs a size from 1 to 4096")
+          return "bad"
+        }
+        return "arr(${self.resolve_ty(sub)})(${cnt})"
+      }
+      .Map(k, v) => {
+        let kt = self.resolve_ty(k)
+        let vt = self.resolve_ty(v)
+        if kt.starts_with("gen(") {
+          let gn = self.unwrap(kt)
+          if not self.has_bound(gn, "Key") {
+            self.err("E0129", lo, hi, "a map key needs the `Key` bound")
+          }
+        } else if not self.keyable(kt) and kt != "any" and kt != "bad" and kt != "gen" {
+          self.err("E0129", lo, hi, "`${self.show(kt)}` cannot be a map key")
+        }
+        return "map(${kt})(${vt})"
+      }
+      .Opt(sub) => return "opt(${self.resolve_ty(sub)})"
+      .Of(n, args) => {
+        if self.is_gen(n) { return "any" }
+        let want = self.type_arity(n)
+        if want >= 0 and args.len() != want {
+          self.err("E0123", lo, hi, "`${n}` takes ${want} type(s), but ${args.len()} given")
+        }
+        if (n == "Channel" or n == "Mutex") and args.len() > 0 {
+          let inner = self.resolve_ty(args[0])
+          if not inner.starts_with("gen(") and not self.sendable(inner) {
+            self.err("E0151", lo, hi, "a `${self.show(inner)}` cannot be given to a task")
+          }
+        }
+        if n == "Atomic" { return "atomic" }
+        if n == "Mutex" and args.len() > 0 { return "mutex(${self.resolve_ty(args[0])})" }
+        if n == "Channel" and args.len() > 0 { return "chan(${self.resolve_ty(args[0])})" }
+        if n == "Task" and args.len() > 0 { return "task(${self.resolve_ty(args[0])})" }
+        if n == "Shared" and args.len() > 0 { return "shared(${self.resolve_ty(args[0])})" }
+        if n == "Weak" and args.len() > 0 { return "weak(${self.resolve_ty(args[0])})" }
+        var s = "app(${n})"
+        var i = 0
+        var open = false
+        while i < args.len() {
+          let a = self.resolve_ty(args[i])
+          if a == "any" { open = true }
+          s = "${s}(${a})"
+          i += 1
+        }
+        if open { return "any" }
+        if want < 0 { return "any" }
+        return s
+      }
+      .Tuple(ts) => {
+        var s = "tup"
+        var i = 0
+        while i < ts.len() {
+          s = "${s}(${self.resolve_ty(ts[i])})"
+          i += 1
+        }
+        return s
+      }
+      .Fn(ps, r) => {
+        var s = "fn("
+        var i = 0
+        while i < ps.len() {
+          if i > 0 { s = "${s}," }
+          s = "${s}${self.resolve_ty(ps[i])}"
+          i += 1
+        }
+        let rt = if r >= 0 { self.resolve_ty(r) } else { "unit" }
+        return "${s})->${rt}"
+      }
+    }
+  }
+
+  fn keyable(self, t: str) -> bool {
+    if t == "str" or t == "bool" or t == "lit" or t.starts_with("i:") { return true }
+    if t.starts_with("name(") {
+      let n = self.unwrap(t)
+      let ei = self.find_enum(n)
+      if ei >= 0 and ei < self.enum_pay.len() { return self.enum_pay[ei] == 0 }
+    }
+    return false
+  }
+
+  fn struct_of(self, t: str) -> str {
+    if t.starts_with("name(") { return self.unwrap(t) }
+    if t.starts_with("app(") { return self.head(t) }
+    return ""
+  }
+
+  fn field_ty(self, sn: str, fname: str) -> str {
+    let si = self.find_struct(sn)
+    if si < 0 { return "" }
+    let start = self.field_at[si]
+    let stop = start + self.field_n[si]
+    var i = start
+    while i < stop and i < self.field_names.len() {
+      if self.field_names[i] == fname { return self.field_tys[i] }
+      i += 1
+    }
+    return ""
+  }
+
+  fn fill_struct(mut self, name: str, gs: [ast.Generic], fs: [ast.FieldDef]) {
+    let si = self.find_struct(name)
+    if si < 0 { return }
+    if si < self.struct_gen.len() { self.struct_gen[si] = gs.len() }
+    if si < self.struct_gen_at.len() { self.struct_gen_at[si] = self.struct_gen_names.len() }
+    var gi = 0
+    while gi < gs.len() {
+      self.struct_gen_names.push(gs[gi].name.name.clone())
+      gi += 1
+    }
+    let mark = self.gen_names.len()
+    self.push_gen_list(gs)
+    let start = self.field_names.len()
+    var i = 0
+    while i < fs.len() {
+      let f = fs[i].clone()
+      let ft = self.resolve_ty(f.ty)
+      if self.endless_ty(ft, name) or self.wrapped_self(ft, name) {
+        self.err("E0107", f.name.lo, f.name.hi, "`${name}` asks for a new type inside itself, without end")
+      }
+      self.field_names.push(f.name.name.clone())
+      self.field_tys.push(ft)
+      i += 1
+    }
+    self.field_at[si] = start
+    self.field_n[si] = fs.len()
+    self.pop_gens_to(mark)
+  }
+
+  fn endless_ty(self, t: str, name: str) -> bool {
+    if t.starts_with("opt(") { return self.endless_ty(self.unwrap(t), name) }
+    if t.starts_with("name(") { return self.unwrap(t) == name }
+    if t.starts_with("app(") and self.head(t) == name and self.parts(t, "app").len() == 1 { return true }
+    return false
+  }
+
+  fn wrapped_self(self, t: str, name: str) -> bool {
+    if t.starts_with("list(") or t.starts_with("opt(") { return self.wrapped_self(self.unwrap(t), name) }
+    if t.starts_with("app(") and self.head(t) == name {
+      let ps = self.parts(t, "app")
+      var i = 1
+      while i < ps.len() {
+        let a = ps[i]
+        if a.starts_with("list(") or a.starts_with("opt(") or a.starts_with("app(") or a.starts_with("map(") or a.starts_with("arr(") {
+          return true
+        }
+        i += 1
+      }
+    }
+    if t.starts_with("list(") { return false }
+    return false
+  }
+
+  fn fill_enum(mut self, name: str, gs: [ast.Generic], vs: [ast.EnumVar]) {
+    let ei = self.find_enum(name)
+    if ei < 0 { return }
+    if ei < self.enum_gen.len() { self.enum_gen[ei] = gs.len() }
+    let mark = self.gen_names.len()
+    self.push_gen_list(gs)
+    let start = self.variant_names.len()
+    var pay = 0
+    var i = 0
+    var endless = false
+    while i < vs.len() {
+      let v = vs[i].clone()
+      for held in v.tys {
+        let shape = self.resolve_ty(held)
+        if not endless and self.endless_ty(shape, name) {
+          endless = true
+          self.err("E0107", v.name.lo, v.name.hi, "`${name}` contains itself, so its size would be infinite")
+        }
+      }
+      self.variant_names.push(v.name.name.clone())
+      self.variant_argc.push(v.tys.len())
+      if v.tys.len() == 0 {
+        self.variant_ty.push("")
+      } else {
+        pay = 1
+        let vty = self.resolve_ty(v.tys[0])
+        self.variant_ty.push(vty)
+      }
+      i += 1
+    }
+    self.enum_at[ei] = start
+    self.enum_n[ei] = vs.len()
+    if ei < self.enum_pay.len() { self.enum_pay[ei] = pay }
+    self.pop_gens_to(mark)
+  }
+
+  fn add_fn(mut self, f: ast.Func) {
+    let mark = self.gen_names.len()
+    self.push_idents(f.owner_args.clone())
+    self.push_gen_list(f.generics.clone())
+    let owner = match f.owner.clone() {
+      .None => ""
+      .Some(o) => o.name.clone()
+    }
+    let nm = f.name.name.clone()
+    if owner == "" {
+      if nm == "print" or nm == "panic" {
+        self.err("E0106", f.name.lo, f.name.hi, "`${nm}` is built in; choose another name")
+      } else if self.find_free(nm) >= 0 {
+        self.err("E0106", f.name.lo, f.name.hi, "`${nm}` is defined twice")
+      }
+    } else if self.find_method(owner, nm) >= 0 {
+      self.err("E0106", f.name.lo, f.name.hi, "`${nm}` is defined twice")
+    }
+    let rt = if f.ret >= 0 { self.resolve_ty(f.ret) } else { "unit" }
+    if not f.c and self.has_arena(rt) {
+      self.err("E0156", f.name.lo, f.name.hi, "an arena cannot be returned; return a `Handle<...>` or values from it instead")
+    }
+    let at = self.fn_modes.len()
+    var pi = 0
+    while pi < f.params.len() {
+      let p = f.params[pi].clone()
+      let mode = match p.mode {
+        .Mut => "m"
+        .Take => "t"
+        .Read => "r"
+      }
+      let pt = if p.ty >= 0 { self.resolve_ty(p.ty) } else { self.self_ty(f.clone()) }
+      if not f.c {
+        if self.is_arena_ty(pt) {
+          if mode == "t" {
+            self.err("E0156", p.name.lo, p.name.hi, "an arena cannot be moved with `take`; use `mut` to add to it")
+          }
+          if pt.starts_with("app(Arena)(") and self.has_arena(self.unwrap(pt)) {
+            self.err("E0156", p.name.lo, p.name.hi, "an arena cannot be stored; pass it as `mut name: Arena<...>` or store a `Handle<...>`")
+          }
+        } else if self.has_arena(pt) {
+          self.err("E0156", p.name.lo, p.name.hi, "an arena cannot be stored; pass it as `mut name: Arena<...>` or store a `Handle<...>`")
+        }
+      }
+      if f.c and pt != "bad" {
+        let ok = if pt == "str" { mode == "r" } else if pt == "list(i:u8)" { mode != "t" } else { mode != "t" and c_value_ty(pt) }
+        if not ok {
+          self.err("E0135", f.name.lo, f.name.hi, "`${p.name.name}: ${self.show(pt)}` cannot be given to a C function")
+        }
+      }
+      self.fn_modes.push(mode)
+      self.fn_ptys.push(pt)
+      pi += 1
+    }
+    if f.c {
+      let no_err = match f.err_spec.clone() {
+        .No => true
+        _ => false
+      }
+      let plain = not nm.starts_with("pn_") and nm != "main" and not self.non_ascii(nm) and f.generics.len() == 0 and no_err
+      if not plain {
+        self.err("E0135", f.name.lo, f.name.hi, "`${nm}` cannot be a C function: use the plain C name, without generics or `fails`")
+      }
+      let ret_ok = rt == "unit" or rt == "bad" or rt == "opt(str)" or c_value_ty(rt)
+      if not ret_ok {
+        self.err("E0135", f.name.lo, f.name.hi, "a C function cannot return `${self.show(rt)}`")
+      }
+    }
+    let fl = match f.err_spec.clone() {
+      .No => "no"
+      .Any(_, _) => "yes"
+      .Set(_) => "yes"
+    }
+    var fail_set = ""
+    match f.err_spec.clone() {
+      .Set(ts) => {
+        var fi_i = 0
+        while fi_i < ts.len() {
+          let et = self.resolve_ty(ts[fi_i])
+          let en = self.struct_of(et)
+          if en != "" {
+            fail_set = if fail_set == "" { en } else { "${fail_set}|${en}" }
+          }
+          fi_i += 1
+        }
+      }
+      _ => {}
+    }
+    var has_needs = false
+    var needs_mask: u64 = 0
+    match f.needs.clone() {
+      .Some(cs) => {
+        has_needs = true
+        var ci = 0
+        while ci < cs.len() {
+          needs_mask = needs_mask | cap_bit(cs[ci])
+          ci += 1
+        }
+      }
+      .None => {}
+    }
+    self.fn_names.push(nm)
+    self.fn_owners.push(owner)
+    self.fn_rets.push(rt)
+    self.fn_param_at.push(at)
+    self.fn_param_n.push(f.params.len())
+    self.fn_fail.push(fl)
+    self.fn_gen_at.push(self.fn_gen_names.len())
+    self.fn_gen_n.push(f.generics.len())
+    self.fn_is_c.push(f.c)
+    self.fn_has_needs.push(has_needs)
+    self.fn_needs_mask.push(needs_mask)
+    self.fn_cap_uses.push(0)
+    self.fn_fail_set.push(fail_set)
+    var gi = 0
+    while gi < f.generics.len() {
+      let g = f.generics[gi].clone()
+      self.fn_gen_names.push(g.name.name.clone())
+      self.fn_gen_bounds.push(self.bound_text(g.bounds.clone()))
+      gi += 1
+    }
+    self.pop_gens_to(mark)
+  }
+
+  fn is_arena_ty(self, t: str) -> bool {
+    return t == "name(Arena)" or t.starts_with("app(Arena)(")
+  }
+
+  fn has_arena(self, t: str) -> bool {
+    if self.is_arena_ty(t) { return true }
+    if t.starts_with("list(") or t.starts_with("opt(") or t.starts_with("mutex(") or t.starts_with("chan(") or t.starts_with("shared(") or t.starts_with("weak(") or t.starts_with("task(") {
+      return self.has_arena(self.unwrap(t))
+    }
+    if t.starts_with("arr(") { return self.has_arena(self.arr_elem(t)) }
+    if t.starts_with("map(") {
+      let ps = self.parts(t, "map")
+      if ps.len() == 2 { return self.has_arena(ps[0]) or self.has_arena(ps[1]) }
+    }
+    if t.starts_with("tup(") {
+      let ps = self.parts(t, "tup")
+      var i = 0
+      while i < ps.len() {
+        if self.has_arena(ps[i]) { return true }
+        i += 1
+      }
+    }
+    if t.starts_with("app(") {
+      let ps = self.parts(t, "app")
+      var i = 1
+      while i < ps.len() {
+        if self.has_arena(ps[i]) { return true }
+        i += 1
+      }
+    }
+    return false
+  }
+
+  fn add_const(mut self, name: ast.Ident, ty: i64, expr: i64) {
+    self.const_names.push(name.name.clone())
+    let cty = self.resolve_ty(ty)
+    self.const_tys.push(cty)
+    let (ok, val) = self.expr_const_i64(expr)
+    self.const_has_val.push(ok)
+    self.const_vals.push(val)
+  }
+
+  fn expr_const_i64(self, id: i64) -> (bool, i64) {
+    if id < 0 or id >= self.tree.exprs.len() { return (false, 0) }
+    match self.tree.exprs[id].kind.clone() {
+      .Int(n) => {
+        let v = i64.from(n) ?? -1
+        if v < 0 and n > 0 { return (false, 0) }
+        return (true, v)
+      }
+      .Neg(sub) => {
+        if sub >= 0 and sub < self.tree.exprs.len() {
+          match self.tree.exprs[sub].kind.clone() {
+            .Int(n) => {
+              let v = i64.from(n) ?? -1
+              if v < 0 { return (false, 0) }
+              return (true, -v)
+            }
+            _ => return (false, 0)
+          }
+        }
+        return (false, 0)
+      }
+      .Name(n) => {
+        var i = self.const_names.len() - 1
+        while i >= 0 {
+          if self.const_names[i] == n and i < self.const_has_val.len() and self.const_has_val[i] {
+            return (true, self.const_vals[i])
+          }
+          i -= 1
+        }
+        return (false, 0)
+      }
+      _ => return (false, 0)
+    }
+  }
+
+  fn self_ty(self, f: ast.Func) -> str {
+    match f.owner.clone() {
+      .None => return "any"
+      .Some(o) => {
+        if f.owner_args.len() == 0 { return "name(${o.name})" }
+        var s = "app(${o.name})"
+        var i = 0
+        while i < f.owner_args.len() {
+          s = "${s}(any)"
+          i += 1
+        }
+        return s
+      }
+    }
+  }
+
+  fn check_func(mut self, f: ast.Func) {
+    let mark = self.gen_names.len()
+    self.push_idents(f.owner_args.clone())
+    self.push_gen_list(f.generics.clone())
+    self.depth += 1
+    var i = 0
+    while i < f.params.len() {
+      let p = f.params[i].clone()
+      let t = if p.ty >= 0 { self.resolve_ty(p.ty) } else { self.self_ty(f.clone()) }
+      let mutable = match p.mode {
+        .Mut => true
+        .Read => false
+        .Take => false
+      }
+      let owned = match p.mode {
+        .Take => true
+        .Read => false
+        .Mut => false
+      }
+      self.bind_own(p.name.name.clone(), t, mutable, owned)
+      i += 1
+    }
+    let rt = if f.ret >= 0 { self.resolve_ty(f.ret) } else { "unit" }
+    let prev = self.cur_fn.clone()
+    let prev_i = self.cur_fi
+    let own = match f.owner.clone() {
+      .None => ""
+      .Some(o) => o.name.clone()
+    }
+    self.cur_fn = f.name.name.clone()
+    self.cur_fi = if own == "" { self.find_free(f.name.name.clone()) } else { self.find_method(own, f.name.name.clone()) }
+    self.ret_stack.push(rt)
+    self.walk_block(f.body)
+    let div = self.block_leaves(f.body)
+    if not f.c and f.body >= 0 and not div and rt != "unit" and rt != "any" and rt != "bad" and rt != "never" {
+      let end = if f.body >= 0 and f.body < self.tree.blocks.len() { self.tree.blocks[f.body].hi } else { f.name.hi }
+      let lo = if end > 0 { end - 1 } else { f.name.lo }
+      self.err("E0110", lo, end, "`${f.name.name}` can reach its end without returning a value")
+    }
+    self.ret_stack.pop()
+    self.cur_fn = prev
+    self.cur_fi = prev_i
+    self.pop_depth()
+    self.pop_gens_to(mark)
+  }
+
+  fn check_const(mut self, ty: i64, expr: i64) {
+    let t = self.resolve_ty(ty)
+    self.in_const += 1
+    let got = self.expr(expr, t)
+    self.in_const -= 1
+    if not self.fits(t, got) {
+      let (lo, hi) = self.span(expr)
+      let msg = "expected `${self.show(t)}`, found `${self.show(self.ground(got))}`"
+      self.err("E0101", lo, hi, msg)
+    }
+  }
+
+  fn has_impl(self, target: str, iface: str) -> bool {
+    let key = "${target}|${iface}"
+    var i = 0
+    while i < self.impls.len() {
+      if self.impls[i] == key { return true }
+      i += 1
+    }
+    return false
+  }
+
+  fn split_pipe(self, s: str) -> [str] {
+    var out: [str] = []
+    var start = 0
+    var i = 0
+    while i <= s.byte_len() {
+      if i == s.byte_len() or s.byte_at(i) == 124 {
+        out.push(s.slice(start, i))
+        start = i + 1
+      }
+      i += 1
+    }
+    return out
+  }
+
+  fn check_impl(mut self, iface: ast.Ident, target: ast.Ident, names: [ast.Ident]) {
+    let ii = self.find_iface(iface.name.clone())
+    if ii < 0 { return }
+    let start = self.iface_at[ii]
+    let stop = start + self.iface_n[ii]
+    var ni = 0
+    while ni < names.len() {
+      let mn = names[ni].clone()
+      var found = false
+      var k = start
+      while k < stop and k < self.iface_fns.len() {
+        let ps = self.split_pipe(self.iface_fns[k])
+        if ps.len() >= 1 and ps[0] == mn.name { found = true }
+        k += 1
+      }
+      if not found {
+        self.err("E0133", mn.lo, mn.hi, "`${mn.name}` is not part of `${iface.name}`")
+      }
+      ni += 1
+    }
+    var k = start
+    while k < stop and k < self.iface_fns.len() {
+      let ps = self.split_pipe(self.iface_fns[k])
+      if ps.len() == 3 {
+        let mname = ps[0]
+        let want_rt = ps[1]
+        let want_argc = parse_index(ps[2])
+        var in_names = false
+        var j = 0
+        while j < names.len() {
+          if names[j].name == mname { in_names = true }
+          j += 1
+        }
+        let mi = self.find_method(target.name.clone(), mname)
+        if not in_names or mi < 0 {
+          self.err("E0133", target.lo, target.hi, "`${target.name}` is missing method `${mname}` for `${iface.name}`")
+        } else {
+          let got_rt = self.show(self.fn_rets[mi])
+          let got_argc = self.fn_param_n[mi]
+          let rt_ok = got_rt == want_rt or (want_rt == "Self" and got_rt == target.name)
+          if not rt_ok or (want_argc >= 0 and got_argc != want_argc) {
+            self.err("E0133", target.lo, target.hi, "method `${mname}` on `${target.name}` does not match `${iface.name}`")
+          }
+        }
+      }
+      k += 1
+    }
+  }
+
+  fn check_test(mut self, b: i64) {
+    self.ret_stack.push("unit")
+    self.walk_block(b)
+    self.ret_stack.pop()
+  }
+
+  fn resolve_ext_type(self, name: str) -> str {
+    var i = 0
+    while i < self.ext_type_aliases.len() {
+      let ps = self.split_pipe(self.ext_type_aliases[i])
+      if ps.len() == 2 and ps[0] == name { return ps[1] }
+      i += 1
+    }
+    return name
+  }
+
+  fn find_ext_fn(self, key: str) -> i64 {
+    var i = 0
+    while i < self.ext_fn_keys.len() {
+      if self.ext_fn_keys[i] == key { return i }
+      i += 1
+    }
+    return -1
+  }
+
+  fn find_ext_struct(self, key: str) -> i64 {
+    var i = 0
+    while i < self.ext_struct_keys.len() {
+      if self.ext_struct_keys[i] == key { return i }
+      i += 1
+    }
+    return -1
+  }
+
+  fn find_ext_field(self, key: str) -> i64 {
+    var i = 0
+    while i < self.ext_field_keys.len() {
+      if self.ext_field_keys[i] == key { return i }
+      i += 1
+    }
+    return -1
+  }
+
+  fn find_ext_const(self, key: str) -> i64 {
+    var i = 0
+    while i < self.ext_const_keys.len() {
+      if self.ext_const_keys[i] == key { return i }
+      i += 1
+    }
+    return -1
+  }
+
+  fn mod_ty_str(self, m_tree: ast.Ast, id: i64, mod_alias: str, local_defs: [str]) -> str {
+    if id < 0 or id >= m_tree.tys.len() { return "any" }
+    match m_tree.tys[id].kind.clone() {
+      .Name(n) => {
+        var i = 0
+        while i < local_defs.len() {
+          if local_defs[i] == n { return "name(${mod_alias}.${n})" }
+          i += 1
+        }
+        if n == "bool" or n == "str" or n == "never" { return n }
+        if n == "f32" or n == "f64" { return "f:${n}" }
+        if n == "i8" or n == "i16" or n == "i32" or n == "i64" or n == "u8" or n == "u16" or n == "u32" or n == "u64" or n == "usize" {
+          return "i:${n}"
+        }
+        return "name(${n})"
+      }
+      .List(sub) => return "list(${self.mod_ty_str(m_tree, sub, mod_alias, local_defs)})"
+      .Opt(sub) => return "opt(${self.mod_ty_str(m_tree, sub, mod_alias, local_defs)})"
+      _ => return "any"
+    }
+  }
+
+  fn load_user_mod(mut self, fpath: str, mod_alias: str, lo: i64, hi: i64) {
+    var li = 0
+    while li < self.loaded_mods.len() {
+      if self.loaded_mods[li] == "${fpath}|${mod_alias}" { return }
+      li += 1
+    }
+    self.loaded_mods.push("${fpath}|${mod_alias}")
+    let text = fs.read_text(fpath) catch _e { return }
+    let wm = words.build_word_map()
+    var ds: [lexer.Diag] = []
+    let m_tree = parser.parse(text, 0, wm, mut ds)
+    var local_defs: [str] = []
+    var i = 0
+    while i < m_tree.items.len() {
+      match m_tree.items[i].clone() {
+        .Struct(name, _, _, _) => local_defs.push(name.name.clone())
+        .Enum(name, _, _) => local_defs.push(name.name.clone())
+        _ => {}
+      }
+      i += 1
+    }
+    i = 0
+    while i < m_tree.items.len() {
+      match m_tree.items[i].clone() {
+        .Struct(name, _, fs, _) => {
+          let is_pub = m_tree.public.has(name.id)
+          var has_priv = false
+          var fi = 0
+          while fi < fs.len() {
+            let f = fs[fi].clone()
+            let f_pub = m_tree.public.has(f.name.id)
+            if not f_pub { has_priv = true }
+            self.ext_field_keys.push("${mod_alias}.${name.name}.${f.name.name}")
+            self.ext_field_pub.push(f_pub)
+            self.ext_field_ty.push(self.mod_ty_str(m_tree.clone(), f.ty, mod_alias, local_defs))
+            fi += 1
+          }
+          self.ext_struct_keys.push("${mod_alias}.${name.name}")
+          self.ext_struct_pub.push(is_pub)
+          self.ext_struct_priv_fields.push(has_priv)
+        }
+        .Const(name, ty, _, _) => {
+          self.ext_const_keys.push("${mod_alias}.${name.name}")
+          self.ext_const_pub.push(m_tree.public.has(name.id))
+          self.ext_const_ty.push(self.mod_ty_str(m_tree.clone(), ty, mod_alias, local_defs))
+        }
+        .Fn(f) => {
+          let is_pub = m_tree.public.has(f.name.id)
+          let owner = match f.owner.clone() {
+            .None => ""
+            .Some(o) => o.name.clone()
+          }
+          let key = if owner == "" { "${mod_alias}.${f.name.name}" } else { "${mod_alias}.${owner}.${f.name.name}" }
+          let rt = if f.ret >= 0 { self.mod_ty_str(m_tree.clone(), f.ret, mod_alias, local_defs) } else { "unit" }
+          let fl = match f.err_spec.clone() {
+            .No => "no"
+            _ => "yes"
+          }
+          self.ext_fn_keys.push(key)
+          self.ext_fn_pub.push(is_pub)
+          self.ext_fn_ret.push(rt)
+          self.ext_fn_argc.push(f.params.len())
+          self.ext_fn_at.push(self.ext_kinds.len())
+          for param in f.params {
+            self.ext_kinds.push(self.plain_kind(self.mod_ty_str(m_tree.clone(), param.ty, mod_alias, local_defs)))
+          }
+          self.ext_fn_fail.push(fl)
+        }
+        _ => {}
+      }
+      i += 1
+    }
+  }
+
+  fn check_import(mut self, path: str, alias: ast.Ident?, lo: i64, hi: i64) {
+    self.imports.push(local_import(path, alias.clone()))
+    let (mod_path, type_tail) = strip_type_tail(path)
+    if mod_path.starts_with("std.") {
+      let std_name = mod_path.slice(4, mod_path.byte_len())
+      if not is_known_std_mod(std_name) {
+        self.err("E0109", lo, hi, "module `${mod_path}` was not found")
+      }
+      return
+    }
+    if not self.has_source_path { return }
+    var fpath = packages.file_for(self.source_dir, mod_path)
+    if fpath == "" { fpath = mod_file_path(self.source_dir, mod_path) }
+    if not fs.exists(fpath) and self.source_dir.ends_with("/") {
+      let parent = dir_of(self.source_dir.slice(0, self.source_dir.byte_len() - 1))
+      let parent_path = mod_file_path(parent, mod_path)
+      if fs.exists(parent_path) { fpath = parent_path }
+    }
+    if not fs.exists(fpath) {
+      self.err("E0109", lo, hi, "module `${mod_path}` was not found")
+      return
+    }
+    let mod_alias = if type_tail != "" { local_import(mod_path, .None) } else { local_import(path, alias) }
+    if type_tail != "" {
+      let local_nm = local_import(path, alias)
+      self.ext_type_aliases.push("${local_nm}|${mod_alias}.${type_tail}")
+    }
+    self.load_user_mod(fpath, mod_alias, lo, hi)
+    self.check_mod_body(fpath, lo, hi)
+  }
+
+  fn check_mod_body(mut self, fpath: str, lo: i64, hi: i64) {
+    for done in self.checked_mods {
+      if done == fpath { return }
+    }
+    self.checked_mods.push(fpath)
+    let text = fs.read_text(fpath) catch _e { return }
+    let wm = words.build_word_map()
+    var found: [lexer.Diag] = []
+    let tree = parser.parse(text, 0, wm, mut found)
+    if not hard_parse(found) {
+      var inner = Check.new(take tree)
+      inner.has_source_path = true
+      inner.source_dir = dir_of(fpath)
+      inner.checked_mods = self.checked_mods.clone()
+      inner.run()
+      self.checked_mods = inner.checked_mods.clone()
+      for d in inner.ds {
+        found.push(d.clone())
+      }
+    }
+    for d in found {
+      if d.code.starts_with("E") {
+        self.err(d.code, lo, hi, "in `${fpath}`: ${d.msg}")
+      }
+    }
+  }
+
+  fn check_extern(mut self, uses: [ast.ExternUse]) {
+    var i = 0
+    while i < uses.len() {
+      let u = uses[i].clone()
+      let simple = is_simple_c_name(u.text)
+      var ok = false
+      if u.kind == "library" {
+        ok = simple and not u.text.contains("/")
+      } else if u.kind == "source" {
+        ok = u.text.ends_with(".c") and (not self.has_source_path or fs.exists(join_path(self.source_dir, u.text)))
+      } else {
+        let on_disk = self.has_source_path and fs.exists(join_path(self.source_dir, u.text))
+        ok = simple or (on_disk and not u.text.contains("\""))
+      }
+      if not ok {
+        self.err("E0136", u.lo, u.hi, "the C ${u.kind} `${u.text}` cannot be used")
+      }
+      i += 1
+    }
+  }
+
+  fn check_caps(mut self) {
+    let n = self.fn_names.len()
+    var declared_trans: [u64] = []
+    var effective: [u64] = []
+    var k = 0
+    while k < n {
+      let d: u64 = if k < self.fn_needs_mask.len() { self.fn_needs_mask[k] } else { 0 }
+      let u: u64 = if k < self.fn_cap_uses.len() { self.fn_cap_uses[k] } else { 0 }
+      let c: u64 = if k < self.fn_is_c.len() and self.fn_is_c[k] { 16 } else { 0 }
+      declared_trans.push(d)
+      effective.push(d | u | c)
+      k += 1
+    }
+    var changed = true
+    while changed {
+      changed = false
+      var ci = 0
+      while ci < self.cap_call_caller.len() {
+        let caller = self.cap_call_caller[ci]
+        let callee = self.cap_call_callee[ci]
+        if caller >= 0 and caller < n and callee >= 0 and callee < n {
+          let nd = declared_trans[caller] | declared_trans[callee]
+          if nd != declared_trans[caller] {
+            declared_trans[caller] = nd
+            changed = true
+          }
+          let ne = effective[caller] | effective[callee]
+          if ne != effective[caller] {
+            effective[caller] = ne
+            changed = true
+          }
+        }
+        ci += 1
+      }
+    }
+    var si = 0
+    while si < self.cap_site_caller.len() {
+      let caller = self.cap_site_caller[si]
+      if caller >= 0 and caller < n and self.fn_has_needs[caller] and not self.fn_is_c[caller] {
+        let allowed = self.fn_needs_mask[caller]
+        let req = self.cap_site_req[si]
+        let miss = req & (~allowed)
+        if miss != 0 {
+          let ms = cap_mask_str(miss)
+          self.err("E0170", self.cap_site_lo[si], self.cap_site_hi[si], "`${self.fn_names[caller]}` cannot call `${self.cap_site_name[si]}`: missing capability `${ms}`")
+        }
+      }
+      si += 1
+    }
+    var ci = 0
+    while ci < self.cap_call_caller.len() {
+      let caller = self.cap_call_caller[ci]
+      let callee = self.cap_call_callee[ci]
+      if caller >= 0 and caller < n and callee >= 0 and callee < n and not self.fn_is_c[caller] {
+        if self.fn_has_needs[caller] {
+          let allowed = self.fn_needs_mask[caller]
+          let req = effective[callee]
+          let miss = req & (~allowed)
+          if miss != 0 {
+            let ms = cap_mask_str(miss)
+            self.err("E0170", self.cap_call_lo[ci], self.cap_call_hi[ci], "`${self.fn_names[caller]}` cannot call `${self.fn_names[callee]}`: missing capability `${ms}`")
+          }
+        } else if not (self.fn_names[caller] == "main" and self.fn_owners[caller] == "") {
+          let req = declared_trans[callee]
+          if req != 0 {
+            let rs = cap_mask_str(req)
+            self.err("E0170", self.cap_call_lo[ci], self.cap_call_hi[ci], "`${self.fn_names[caller]}` calls `${self.fn_names[callee]}` which requires `${rs}`")
+          }
+        }
+      }
+      ci += 1
+    }
+  }
+
+  fn check_endless_generics(mut self) {
+    let m = self.gen_edge_from.len()
+    var reported: [i64] = []
+    var i = 0
+    while i < m {
+      if self.gen_edge_wrap[i] {
+        let start_fi = self.gen_edge_from[i]
+        let start_g = self.gen_edge_from_g[i]
+        var already = false
+        var ri = 0
+        while ri < reported.len() {
+          if reported[ri] == start_fi { already = true }
+          ri += 1
+        }
+        if not already {
+          var q_fi: [i64] = [self.gen_edge_to[i]]
+          var q_g: [str] = [self.gen_edge_to_g[i]]
+          var seen_k: [str] = []
+          var qi = 0
+          var cycle = false
+          while qi < q_fi.len() {
+            let cfi = q_fi[qi]
+            let cg = q_g[qi]
+            qi += 1
+            if cfi == start_fi and cg == start_g {
+              cycle = true
+              break
+            }
+            let key = "${cfi}|${cg}"
+            var dup = false
+            var sk = 0
+            while sk < seen_k.len() {
+              if seen_k[sk] == key { dup = true }
+              sk += 1
+            }
+            if not dup {
+              seen_k.push(key)
+              var ei = 0
+              while ei < m {
+                if self.gen_edge_from[ei] == cfi and self.gen_edge_from_g[ei] == cg {
+                  q_fi.push(self.gen_edge_to[ei])
+                  q_g.push(self.gen_edge_to_g[ei])
+                }
+                ei += 1
+              }
+            }
+          }
+          if cycle {
+            reported.push(start_fi)
+            self.err("E0107", self.gen_edge_lo[i], self.gen_edge_hi[i], "`${self.fn_names[start_fi]}` asks for a new type inside itself, without end")
+          }
+        }
+      }
+      i += 1
+    }
+  }
+
+  fn enum_has_var(self, en: str, vn: str) -> bool {
+    if builtin_err_has(en, vn) { return true }
+    let ei = self.find_enum(en)
+    if ei < 0 { return false }
+    let start = self.enum_at[ei]
+    let stop = start + self.enum_n[ei]
+    var k = start
+    while k < stop and k < self.variant_names.len() {
+      if self.variant_names[k] == vn { return true }
+      k += 1
+    }
+    return false
+  }
+
+  fn run(mut self) {
+    self.add_builtins()
+    var i = 0
+    let n = self.tree.items.len()
+    while i < n {
+      let item = self.tree.items[i].clone()
+      match item {
+        .Import(path, alias, lo, hi) => self.check_import(path, alias, lo, hi)
+        .Struct(name, gs, _, _) => {
+          self.struct_names.push(name.name.clone())
+          self.field_at.push(0)
+          self.field_n.push(0)
+          self.struct_gen.push(gs.len())
+          self.struct_gen_at.push(0)
+        }
+        .Enum(name, gs, _) => {
+          self.enum_names.push(name.name.clone())
+          self.enum_at.push(0)
+          self.enum_n.push(0)
+          self.enum_gen.push(gs.len())
+          self.enum_pay.push(0)
+        }
+        .Interface(name, _, fs) => {
+          self.iface_names.push(name.name.clone())
+          self.iface_at.push(self.iface_fns.len())
+          self.iface_n.push(fs.len())
+          var k = 0
+          while k < fs.len() {
+            let sig = fs[k].clone()
+            let rty = if sig.ret >= 0 { self.resolve_ty(sig.ret) } else { "" }
+            let rt = if rty != "" { self.show(rty) } else { "()" }
+            self.iface_fns.push("${sig.name.name}|${rt}|${sig.params.len()}")
+            k += 1
+          }
+        }
+        _ => {}
+      }
+      i += 1
+    }
+    i = 0
+    while i < n {
+      let item = self.tree.items[i].clone()
+      match item {
+        .Struct(name, gs, fs, _) => self.fill_struct(name.name.clone(), gs, fs)
+        .Enum(name, gs, vs) => self.fill_enum(name.name.clone(), gs, vs)
+        .Fn(f) => self.add_fn(f)
+        .Const(name, ty, expr, _) => self.add_const(name, ty, expr)
+        .Impl(iface, target, _, _) => self.impls.push("${target.name}|${iface.name}")
+        _ => {}
+      }
+      i += 1
+    }
+    i = 0
+    while i < n {
+      let item = self.tree.items[i].clone()
+      match item {
+        .Fn(f) => self.check_func(f)
+        .Const(_, ty, expr, _) => self.check_const(ty, expr)
+        .Test(_, b) => self.check_test(b)
+        .Impl(iface, target, names, _) => self.check_impl(iface, target, names)
+        .Extern(uses) => self.check_extern(uses)
+        _ => {}
+      }
+      i += 1
+    }
+    self.check_caps()
+    self.check_endless_generics()
+  }
+
+  fn expect_bool(mut self, id: i64) {
+    let t = self.expr(id, "bool")
+    if not self.fits("bool", t) {
+      let (lo, hi) = self.span(id)
+      let msg = "expected `bool`, found `${self.show(self.ground(t))}`"
+      self.err("E0101", lo, hi, msg)
+    }
+  }
+
+  fn need_loop(mut self, lo: i64, hi: i64) {
+    if self.loops == 0 {
+      self.err("E0112", lo, hi, "this only works inside a loop")
+    }
+  }
+
+  fn root_name(self, id: i64) -> str {
+    if id < 0 or id >= self.tree.exprs.len() { return "" }
+    match self.tree.exprs[id].kind.clone() {
+      .Name(n) => return n
+      .Field(b, _) => return self.root_name(b)
+      .Index(b, ix) => return if self.is_range_expr(ix) { "" } else { self.root_name(b) }
+      .Try(b) => return self.root_name(b)
+      _ => return ""
+    }
+  }
+
+  fn need_mut(mut self, id: i64) {
+    let n = self.root_name(id)
+    let (lo, hi) = self.span(id)
+    if n == "" {
+      self.err("E0105", lo, hi, "only a variable can be changed here")
+      return
+    }
+    let vi = self.lookup(n)
+    if vi >= 0 {
+      let sync = self.sync_ty(self.var_tys[vi])
+      let own_copy = self.spawn_depth > 0 and vi < self.spawn_cut and not sync and (self.lambda_depth == 0 or self.lambda_depth == self.send_depth)
+      if own_copy {
+        self.err("E0152", lo, hi, "a task has its own copy of `${n}`, so changing it here is lost")
+      }
+      if not own_copy and self.lambda_depth > 0 and vi < self.lambda_cut and not sync {
+        self.err("E0105", lo, hi, "`${n}` cannot be changed inside a function value")
+      }
+      if self.lock_has(vi) {
+        self.err("E0303", lo, hi, "`${n}` cannot be changed or moved while it is being read")
+      }
+      if not self.var_mut[vi] {
+        self.err("E0105", lo, hi, "`${n}` cannot be changed")
+      }
+      return
+    }
+    if self.const_ty(n) != "" {
+      self.err("E0105", lo, hi, "`${n}` is a constant and cannot be changed")
+      return
+    }
+    self.err("E0105", lo, hi, "only a variable can be changed here")
+  }
+
+  fn bind_target(mut self, id: i64, ty: str, mutable: bool) {
+    if id < 0 or id >= self.tree.targets.len() { return }
+    match self.tree.targets[id].kind.clone() {
+      .One(ident) => self.bind(ident.name.clone(), ty, mutable)
+      .Tuple(ts) => {
+        let ps = if ty.starts_with("tup(") { self.parts(ty, "tup") } else { [] }
+        var i = 0
+        while i < ts.len() {
+          let pt = if i < ps.len() { ps[i] } else { "any" }
+          self.bind_target(ts[i], pt, mutable)
+          i += 1
+        }
+      }
+    }
+  }
+
+  fn walk_let(mut self, mutable: bool, target: i64, ty: i64, value: i64, handler: ast.Handler) {
+    let hint = if ty >= 0 { self.resolve_ty(ty) } else { "" }
+    let handled = match handler.clone() {
+      .None => false
+      .Catch(_, _) => true
+      .Else(_) => true
+    }
+    let is_catch = match handler.clone() {
+      .Catch(_, _) => true
+      _ => false
+    }
+    let prev = self.fail_ok
+    if is_catch { self.fail_ok = true }
+    let prev_take = self.taking
+    self.taking = true
+    let got = self.expr(value, hint)
+    self.taking = prev_take
+    self.fail_ok = prev
+    if got == "unit" and hint != "unit" {
+      let (vlo, vhi) = self.span(value)
+      self.err("E0101", vlo, vhi, "this gives no value to store")
+    }
+    let before = self.moved.clone()
+    match handler.clone() {
+      .None => {}
+      .Catch(ident, b) => {
+        self.depth += 1
+        self.bind(ident.name.clone(), "any", false)
+        let leaves = self.block_leaves(b)
+        self.walk_block(b)
+        self.pop_depth()
+        if leaves { self.moved = before.clone() }
+        if not leaves {
+          let (lo, hi) = self.span(value)
+          self.err("E0204", lo, hi, "this `catch` block must leave")
+        }
+      }
+      .Else(b) => {
+        self.walk_block(b)
+        if self.block_leaves(b) { self.moved = before.clone() }
+      }
+    }
+    if handled { self.moved = self.moved_union(before, self.moved.clone()) }
+    let unwrapped = match handler.clone() {
+      .Else(_) => if got.starts_with("opt(") { self.unwrap(got) } else { got }
+      .Catch(_, _) => if got.starts_with("opt(") and self.from_call(value) { self.unwrap(got) } else { got }
+      _ => got
+    }
+    let use_ty = if hint != "" { hint } else { self.ground(unwrapped) }
+    if hint != "" and not self.fits(hint, unwrapped) {
+      let (lo, hi) = self.span(value)
+      let msg = "expected `${self.show(hint)}`, found `${self.show(self.ground(unwrapped))}`"
+      self.err("E0101", lo, hi, msg)
+    }
+    if target >= 0 and target < self.tree.targets.len() {
+      match self.tree.targets[target].kind.clone() {
+        .Tuple(ts) => {
+          if got.starts_with("tup(") {
+            let ps = self.parts(got, "tup")
+            if ps.len() != ts.len() {
+              let (lo, hi) = self.span(value)
+              self.err("E0123", lo, hi, "this tuple has ${ps.len()} part(s), but the pattern has ${ts.len()}")
+            }
+          }
+        }
+        .One(_) => {}
+      }
+    }
+    self.bind_target(target, use_ty, mutable)
+    if self.has_arena(use_ty) {
+      let (lo, hi) = self.span(value)
+      self.err("E0156", lo, hi, "an arena cannot be stored; pass it as `mut name: Arena<...>` or store a `Handle<...>`")
+    }
+    if self.spawn_expr_fails(value) {
+      var track_vi = -1
+      if target >= 0 and target < self.tree.targets.len() {
+        match self.tree.targets[target].kind.clone() {
+          .One(ident) => {
+            if not ident.name.starts_with("_") {
+              track_vi = self.lookup(ident.name.clone())
+            }
+          }
+          .Tuple(_) => {}
+        }
+      }
+      if track_vi >= 0 {
+        let (lo, hi) = self.span(value)
+        self.wait_vars.push(track_vi)
+        self.wait_depths.push(self.scope_depth)
+        self.wait_lo.push(lo)
+        self.wait_hi.push(hi)
+      } else {
+        let (lo, hi) = self.span(value)
+        self.err("E0153", lo, hi, "a failing task must be waited on with `.wait()`")
+      }
+    }
+  }
+
+  fn walk_assign(mut self, l: i64, op: str, r: i64) {
+    let is_plain_name = if op == "=" and l >= 0 and l < self.tree.exprs.len() {
+      match self.tree.exprs[l].kind.clone() {
+        .Name(_) => true
+        _ => false
+      }
+    } else { false }
+    var sliced = false
+    if l >= 0 and l < self.tree.exprs.len() {
+      match self.tree.exprs[l].kind.clone() {
+        .Index(_, ix) => {
+          if self.is_range_expr(ix) {
+            sliced = true
+            let (slo, shi) = self.span(l)
+            self.err("E0113", slo, shi, "a slice is a copy and cannot be assigned to")
+          }
+        }
+        _ => {}
+      }
+    }
+    let prev_place = self.placing
+    self.placing = is_plain_name
+    let lt = self.expr(l, "")
+    self.placing = prev_place
+    if self.is_arena_ty(lt) {
+      let (lo, hi) = self.span(l)
+      self.err("E0156", lo, hi, "an arena cannot be replaced")
+    }
+    let rh = if op == "=" and lt != "any" and lt != "bad" { lt } else { "" }
+    let prev_take = self.taking
+    self.taking = true
+    let got = self.expr(r, rh)
+    self.taking = prev_take
+    if not sliced { self.need_mut(l) }
+    if (op == "/=" or op == "%=") and self.is_zero_lit(r) {
+      let (lo, hi) = self.span(r)
+      self.err("E0128", lo, hi, "cannot divide by zero")
+    }
+    if lt.starts_with("i:") and self.is_int_lit(r) {
+      let (ok, n, neg) = self.lit_int_parts(r)
+      if ok and not self.int_ok(lt.slice(2, lt.byte_len()), n, neg) {
+        let (lo, hi) = self.span(r)
+        self.err("E0103", lo, hi, "number does not fit in `${self.show(lt)}`")
+      }
+    }
+    let vi = self.root_var(l)
+    if vi >= 0 and is_plain_name {
+      self.moved_del(vi)
+    }
+    if lt != "any" and lt != "bad" and lt != "" and not self.fits(lt, got) {
+      let (lo, hi) = self.span(r)
+      let msg = "expected `${self.show(lt)}`, found `${self.show(self.ground(got))}`"
+      self.err("E0101", lo, hi, msg)
+    }
+  }
+
+  fn walk_return(mut self, lo: i64, hi: i64, e: i64) {
+    if self.held > 0 {
+      self.err("E0154", lo, hi, "a `with` block cannot return early")
+    }
+    let rt = if self.ret_stack.len() == 0 { "unit" } else { self.ret_stack[self.ret_stack.len() - 1] }
+    if e < 0 {
+      if rt != "unit" and rt != "any" and rt != "never" and rt != "bad" {
+        let msg = "`return` needs a value of type `${self.show(rt)}`"
+        self.err("E0111", lo, hi, msg)
+      }
+      return
+    }
+    let prev_take = self.taking
+    self.taking = true
+    let got = self.expr(e, rt)
+    self.taking = prev_take
+    if self.has_arena(got) {
+      let (elo, ehi) = self.span(e)
+      self.err("E0156", elo, ehi, "an arena cannot be returned; return a `Handle<...>` or values from it instead")
+    }
+    if rt == "unit" {
+      if got != "unit" and got != "any" and got != "never" and got != "bad" {
+        self.err("E0111", self.tree.exprs[e].lo, self.tree.exprs[e].hi, "this function returns nothing")
+      }
+      return
+    }
+    if not self.fits(rt, got) {
+      let (elo, ehi) = self.span(e)
+      let msg = "expected `${self.show(rt)}`, found `${self.show(self.ground(got))}`"
+      self.err("E0101", elo, ehi, msg)
+    }
+  }
+
+  fn is_true_expr(self, id: i64) -> bool {
+    if id < 0 or id >= self.tree.exprs.len() { return false }
+    match self.tree.exprs[id].kind.clone() {
+      .Bool(v) => return v
+      _ => return false
+    }
+  }
+
+  fn expr_has_break(self, id: i64) -> bool {
+    if id < 0 or id >= self.tree.exprs.len() { return false }
+    match self.tree.exprs[id].kind.clone() {
+      .Match(_, arms) => {
+        var i = 0
+        while i < arms.len() {
+          let arm = arms[i].clone()
+          match arm.body {
+            .Expr(e) => { if self.expr_has_break(e) { return true } }
+            .Block(b) => { if self.block_has_break(b) { return true } }
+          }
+          i += 1
+        }
+        return false
+      }
+      .With(_, _, body) => {
+        match body {
+          .Expr(e) => return self.expr_has_break(e)
+          .Block(b) => return self.block_has_break(b)
+        }
+      }
+      _ => return false
+    }
+  }
+
+  fn stmt_has_break(self, id: i64) -> bool {
+    if id < 0 or id >= self.tree.stmts.len() { return false }
+    match self.tree.stmts[id].kind.clone() {
+      .Break => return true
+      .If(_, t, e) => {
+        if self.block_has_break(t) { return true }
+        if e >= 0 and self.stmt_has_break(e) { return true }
+        return false
+      }
+      .Block(b) => return self.block_has_break(b)
+      .Unsafe(b) => return self.block_has_break(b)
+      .Scope(b) => return self.block_has_break(b)
+      .Arena(_, b) => return self.block_has_break(b)
+      .Try(_, _, b) => return self.block_has_break(b)
+      .Expr(e) => return self.expr_has_break(e)
+      .Let(_, _, _, _, h) => {
+        match h {
+          .None => return false
+          .Catch(_, b) => return self.block_has_break(b)
+          .Else(b) => return self.block_has_break(b)
+        }
+      }
+      _ => return false
+    }
+  }
+
+  fn block_has_break(self, id: i64) -> bool {
+    if id < 0 or id >= self.tree.blocks.len() { return false }
+    let stmts = self.tree.blocks[id].stmts.clone()
+    var i = 0
+    while i < stmts.len() {
+      if self.stmt_has_break(stmts[i]) { return true }
+      i += 1
+    }
+    return false
+  }
+
+  fn expr_leaves(self, id: i64) -> bool {
+    if id < 0 or id >= self.tree.exprs.len() { return false }
+    match self.tree.exprs[id].kind.clone() {
+      .Call(callee, _) => {
+        if callee >= 0 and callee < self.tree.exprs.len() {
+          match self.tree.exprs[callee].kind.clone() {
+            .Name(n) => return n == "panic"
+            _ => return false
+          }
+        }
+        return false
+      }
+      .Match(_, arms) => {
+        if arms.len() == 0 { return false }
+        var i = 0
+        while i < arms.len() {
+          let arm = arms[i].clone()
+          let ok = match arm.body {
+            .Expr(e) => self.expr_leaves(e)
+            .Block(b) => self.block_leaves(b)
+          }
+          if not ok { return false }
+          i += 1
+        }
+        return true
+      }
+      .With(_, _, body) => {
+        match body {
+          .Expr(e) => return self.expr_leaves(e)
+          .Block(b) => return self.block_leaves(b)
+        }
+      }
+      _ => return false
+    }
+  }
+
+  fn block_leaves(self, id: i64) -> bool {
+    if id < 0 or id >= self.tree.blocks.len() { return false }
+    let stmts = self.tree.blocks[id].stmts.clone()
+    var i = 0
+    while i < stmts.len() {
+      if self.stmt_leaves(stmts[i]) { return true }
+      i += 1
+    }
+    return false
+  }
+
+  fn stmt_leaves(self, id: i64) -> bool {
+    if id < 0 or id >= self.tree.stmts.len() { return false }
+    match self.tree.stmts[id].kind.clone() {
+      .Return(_) => return true
+      .Fail(_) => return true
+      .Break => return true
+      .Continue => return true
+      .If(_, t, e) => {
+        if e < 0 { return false }
+        return self.block_leaves(t) and self.stmt_leaves(e)
+      }
+      .Block(b) => return self.block_leaves(b)
+      .Unsafe(b) => return self.block_leaves(b)
+      .Scope(b) => return self.block_leaves(b)
+      .Arena(_, b) => return self.block_leaves(b)
+      .While(c, b) => return self.is_true_expr(c) and not self.block_has_break(b)
+      .Expr(e) => return self.expr_leaves(e)
+      _ => return false
+    }
+  }
+
+  fn elem_ty(self, t: str) -> str {
+    if t.starts_with("list(") { return self.unwrap(t) }
+    if t.starts_with("arr(") { return self.arr_elem(t) }
+    if t.starts_with("opt(") { return self.elem_ty(self.unwrap(t)) }
+    return "any"
+  }
+
+  fn is_range_expr(self, id: i64) -> bool {
+    if id < 0 or id >= self.tree.exprs.len() { return false }
+    match self.tree.exprs[id].kind.clone() {
+      .Range(_, _) => return true
+      _ => return false
+    }
+  }
+
+  fn from_call(self, id: i64) -> bool {
+    if id < 0 or id >= self.tree.exprs.len() { return false }
+    match self.tree.exprs[id].kind.clone() {
+      .Call(callee, _) => {
+        match self.tree.exprs[callee].kind.clone() {
+          .Field(_, m) => return m.name == "from"
+          _ => return false
+        }
+      }
+      _ => return false
+    }
+  }
+
+  fn lock_push(mut self, vi: i64) {
+    if vi >= 0 { self.locks.push(vi) }
+  }
+
+  fn lock_pop(mut self, vi: i64) {
+    if vi < 0 { return }
+    var i = self.locks.len() - 1
+    while i >= 0 {
+      if self.locks[i] == vi {
+        drop_at(mut self.locks, i)
+        return
+      }
+      i -= 1
+    }
+  }
+
+  fn wait_del(mut self, vi: i64) {
+    var i = 0
+    while i < self.wait_vars.len() {
+      if self.wait_vars[i] == vi {
+        drop_at(mut self.wait_vars, i)
+        if i < self.wait_depths.len() { drop_at(mut self.wait_depths, i) }
+        if i < self.wait_lo.len() { drop_at(mut self.wait_lo, i) }
+        if i < self.wait_hi.len() { drop_at(mut self.wait_hi, i) }
+      } else {
+        i += 1
+      }
+    }
+  }
+
+  fn check_loop_moves(mut self, mark: i64, before: [i64], lo: i64, hi: i64) {
+    var i = 0
+    while i < self.moved.len() {
+      let vi = self.moved[i]
+      if vi < mark {
+        var was = false
+        var j = 0
+        while j < before.len() {
+          if before[j] == vi { was = true }
+          j += 1
+        }
+        if not was {
+          let vn = if vi < self.var_names.len() { self.var_names[vi] } else { "value" }
+          self.err("E0301", lo, hi, "`${vn}` cannot be moved inside a loop")
+        }
+      }
+      i += 1
+    }
+  }
+
+  fn walk_for(mut self, lo: i64, hi: i64, v: ast.Ident, second: ast.Ident?, it: i64, b: i64) {
+    let is_rng = self.is_range_expr(it)
+    match second.clone() {
+      .Some(_) => {
+        if is_rng {
+          self.err("E0113", lo, hi, "a range in `for` takes only one variable")
+        }
+      }
+      .None => {}
+    }
+    let it_ty = self.expr(it, "")
+    if not is_rng and (it_ty == "bool" or self.plain_kind(it_ty) == "number") {
+      self.err("E0113", lo, hi, "cannot loop over `${self.show(self.ground(it_ty))}`")
+    }
+    let lock_vi = if not is_rng { self.root_var(it) } else { -1 }
+    self.lock_push(lock_vi)
+    let mark = self.var_names.len()
+    let before = self.moved.clone()
+    self.loops += 1
+    self.depth += 1
+    match second.clone() {
+      .None => {
+        if is_rng {
+          self.bind(v.name.clone(), "i:i64", false)
+        } else {
+          let et = self.elem_ty(it_ty)
+          self.bind_own(v.name.clone(), et, false, self.is_copy_ty(et))
+        }
+      }
+      .Some(s) => {
+        if it_ty.starts_with("map(") {
+          let ps = self.parts(it_ty, "map")
+          if ps.len() == 2 {
+            self.bind_own(v.name.clone(), ps[0], false, self.is_copy_ty(ps[0]))
+            self.bind_own(s.name.clone(), ps[1], false, self.is_copy_ty(ps[1]))
+          } else {
+            self.bind(v.name.clone(), "any", false)
+            self.bind(s.name.clone(), "any", false)
+          }
+        } else {
+          self.bind(v.name.clone(), "i:i64", false)
+          let et = self.elem_ty(it_ty)
+          self.bind_own(s.name.clone(), et, false, self.is_copy_ty(et))
+        }
+      }
+    }
+    self.walk_block(b)
+    self.check_loop_moves(mark, before, lo, hi)
+    self.moved = self.moved_union(before, self.moved.clone())
+    self.pop_depth()
+    self.loops -= 1
+    self.lock_pop(lock_vi)
+  }
+
+  fn defer_leaves(mut self, lo: i64, hi: i64) {
+    self.err("E0202", lo, hi, "`defer` cannot leave the function or a loop")
+  }
+
+  fn walk_block(mut self, id: i64) {
+    if id < 0 or id >= self.tree.blocks.len() { return }
+    let prev_take = self.taking
+    self.taking = false
+    self.depth += 1
+    let stmts = self.tree.blocks[id].stmts.clone()
+    var i = 0
+    while i < stmts.len() {
+      self.walk_stmt(stmts[i])
+      i += 1
+    }
+    self.pop_depth()
+    self.taking = prev_take
+  }
+
+  fn walk_stmt(mut self, id: i64) {
+    if id < 0 or id >= self.tree.stmts.len() { return }
+    let st = self.tree.stmts[id].clone()
+    if self.in_defer > 0 {
+      match st.kind {
+        .Return(_) => self.defer_leaves(st.lo, st.hi)
+        .Fail(_) => self.defer_leaves(st.lo, st.hi)
+        .Break => self.defer_leaves(st.lo, st.hi)
+        .Continue => self.defer_leaves(st.lo, st.hi)
+        _ => {}
+      }
+    }
+    match st.kind {
+      .Let(mutable, target, ty, value, handler) => self.walk_let(mutable, target, ty, value, handler)
+      .Assign(l, op, r) => self.walk_assign(l, op, r)
+      .Expr(e) => {
+        if self.spawn_expr_fails(e) {
+          self.err("E0153", st.lo, st.hi, "a failing task must be waited on with `.wait()`")
+        }
+        let prev_take = self.taking
+        self.taking = false
+        let _t = self.expr(e, "")
+        self.taking = prev_take
+      }
+      .Return(e) => self.walk_return(st.lo, st.hi, e)
+      .Fail(e) => {
+        if self.held > 0 {
+          self.err("E0154", st.lo, st.hi, "a `with` block cannot `fail` early")
+        }
+        if self.cur_fi >= 0 and self.fn_fail[self.cur_fi] == "no" {
+          self.err("E0202", st.lo, st.hi, "this function cannot `fail` because it has no `fails`")
+        }
+        if self.cur_fi >= 0 and self.cur_fi < self.fn_fail_set.len() and self.fn_fail_set[self.cur_fi] != "" and e >= 0 and e < self.tree.exprs.len() {
+          match self.tree.exprs[e].kind.clone() {
+            .Variant(owner, vn, _, _) => {
+              let no_owner = match owner {
+                .None => true
+                .Some(_) => false
+              }
+              if no_owner {
+                let fset = self.split_pipe(self.fn_fail_set[self.cur_fi])
+                var hits = ""
+                var cnt = 0
+                var fi_i = 0
+                while fi_i < fset.len() {
+                  if self.enum_has_var(fset[fi_i], vn.name.clone()) {
+                    hits = if hits == "" { fset[fi_i] } else { "${hits}, ${fset[fi_i]}" }
+                    cnt += 1
+                  }
+                  fi_i += 1
+                }
+                if cnt > 1 {
+                  self.err("E0121", vn.lo, vn.hi, "`.${vn.name}` exists in more than one error type: ${hits}")
+                }
+              }
+            }
+            _ => {}
+          }
+        }
+        let _t = self.expr(e, "")
+      }
+      .Break => {
+        if self.held > 0 {
+          self.err("E0154", st.lo, st.hi, "a `with` block cannot `break`")
+        } else {
+          self.need_loop(st.lo, st.hi)
+        }
+      }
+      .Continue => {
+        if self.held > 0 {
+          self.err("E0154", st.lo, st.hi, "a `with` block cannot `continue`")
+        } else {
+          self.need_loop(st.lo, st.hi)
+        }
+      }
+      .If(c, t, e) => {
+        self.expect_bool(c)
+        let before = self.moved.clone()
+        self.walk_block(t)
+        let t_moved = self.moved.clone()
+        let t_leaves = self.block_leaves(t)
+        self.moved = before.clone()
+        var e_moved: [i64] = before.clone()
+        var e_leaves = false
+        if e >= 0 {
+          self.walk_stmt(e)
+          e_moved = self.moved.clone()
+          e_leaves = self.stmt_leaves(e)
+        }
+        if t_leaves and e >= 0 and e_leaves {
+          self.moved = before
+        } else if t_leaves {
+          self.moved = e_moved
+        } else if e >= 0 and e_leaves {
+          self.moved = t_moved
+        } else {
+          self.moved = self.moved_union(t_moved, e_moved)
+        }
+      }
+      .Block(b) => self.walk_block(b)
+      .While(c, b) => {
+        self.expect_bool(c)
+        let mark = self.var_names.len()
+        let before = self.moved.clone()
+        self.loops += 1
+        self.walk_block(b)
+        self.loops -= 1
+        self.check_loop_moves(mark, before, st.lo, st.hi)
+        self.moved = self.moved_union(before, self.moved.clone())
+      }
+      .For(v, second, it, b) => self.walk_for(st.lo, st.hi, v, second, it, b)
+      .Assert(e, p) => {
+        if p < 0 {
+          self.expect_bool(e)
+        } else {
+          let prev_f = self.fail_ok
+          self.fail_ok = true
+          let st_ty = self.expr(e, "")
+          self.fail_ok = prev_f
+          self.bind_pat(p, st_ty, true)
+        }
+      }
+      .Unsafe(b) => {
+        self.unsafe_depth += 1
+        self.walk_block(b)
+        self.unsafe_depth -= 1
+      }
+      .Scope(b) => {
+        self.scope_depth += 1
+        self.walk_block(b)
+        var wi = 0
+        while wi < self.wait_vars.len() {
+          if wi < self.wait_depths.len() and self.wait_depths[wi] == self.scope_depth {
+            let vi = self.wait_vars[wi]
+            let vn = if vi < self.var_names.len() { self.var_names[vi] } else { "task" }
+            self.err("E0153", st.lo, st.hi, "task `${vn}` can fail and must be waited on")
+            drop_at(mut self.wait_vars, wi)
+            drop_at(mut self.wait_depths, wi)
+            if wi < self.wait_lo.len() { drop_at(mut self.wait_lo, wi) }
+            if wi < self.wait_hi.len() { drop_at(mut self.wait_hi, wi) }
+          } else {
+            wi += 1
+          }
+        }
+        self.scope_depth -= 1
+      }
+      .Defer(e) => {
+        let prev_f = self.fail_ok
+        self.fail_ok = false
+        self.in_defer += 1
+        let _ = self.expr(e, "")
+        self.in_defer -= 1
+        self.fail_ok = prev_f
+      }
+      .Arena(n, b) => {
+        self.depth += 1
+        self.bind(n.name.clone(), "name(Arena)", true)
+        self.walk_block(b)
+        self.pop_depth()
+      }
+      .Try(e, n, b) => {
+        let prev = self.fail_ok
+        self.fail_ok = true
+        let t = self.expr(e, "")
+        self.fail_ok = prev
+        if t != "unit" and t != "any" and t != "never" and t != "bad" {
+          let (elo, ehi) = self.span(e)
+          self.err("E0015", elo, ehi, "this gives a value, so write `let name = ... catch`")
+        }
+        self.depth += 1
+        self.bind(n.name.clone(), "any", false)
+        self.walk_block(b)
+        self.pop_depth()
+      }
+    }
+  }
+
+  fn pat_is_then(self, id: i64) -> bool {
+    if id < 0 or id >= self.tree.pats.len() { return false }
+    match self.tree.pats[id].kind.clone() {
+      .Then => return true
+      _ => return false
+    }
+  }
+
+  fn has_then(self, arms: [ast.Arm]) -> bool {
+    var i = 0
+    while i < arms.len() {
+      let arm = arms[i].clone()
+      var j = 0
+      while j < arm.pats.len() {
+        if self.pat_is_then(arm.pats[j]) { return true }
+        j += 1
+      }
+      i += 1
+    }
+    return false
+  }
+
+  fn bind_pat(mut self, id: i64, ty: str, owned: bool) {
+    if id < 0 or id >= self.tree.pats.len() { return }
+    match self.tree.pats[id].kind.clone() {
+      .Any => {}
+      .Bind(n) => self.bind_own(n.name.clone(), ty, false, owned)
+      .Int(_, _) => {}
+      .Range(an, a, zn, z) => {
+        let from = signed_of(an, a)
+        let to = signed_of(zn, z)
+        if from >= to {
+          let lo = self.tree.pats[id].lo
+          let hi = self.tree.pats[id].hi
+          self.err("E0113", lo, hi, "this range matches nothing")
+        }
+      }
+      .Str(_) => {}
+      .Bool(_) => {}
+      .Then => {}
+      .Variant(_, vn, ps) => {
+        if ty.starts_with("opt(") and vn.name == "Some" and ps.len() > 0 {
+          self.bind_pat(ps[0], self.unwrap(ty), owned)
+          return
+        }
+        let en = self.struct_of(ty)
+        let ei = if en != "" { self.find_enum(en) } else { -1 }
+        var pty = "any"
+        if ei >= 0 {
+          let start = self.enum_at[ei]
+          let stop = start + self.enum_n[ei]
+          var k = start
+          while k < stop and k < self.variant_names.len() {
+            if self.variant_names[k] == vn.name and k < self.variant_ty.len() and self.variant_ty[k] != "" {
+              pty = self.variant_ty[k]
+            }
+            k += 1
+          }
+        }
+        var i = 0
+        while i < ps.len() {
+          let st = if i == 0 { pty } else { "any" }
+          self.bind_pat(ps[i], st, owned)
+          i += 1
+        }
+      }
+    }
+  }
+
+  fn name_ty(self, n: str) -> str {
+    let vi = self.lookup(n)
+    if vi >= 0 { return self.var_tys[vi] }
+    let ct = self.const_ty(n)
+    if ct != "" { return ct }
+    if self.is_import(n) { return "mod" }
+    if builtin_ret(n) != "" { return "fn" }
+    if self.find_free(n) >= 0 { return "fn" }
+    return "any"
+  }
+
+  fn is_zero_lit(self, id: i64) -> bool {
+    if id < 0 or id >= self.tree.exprs.len() { return false }
+    match self.tree.exprs[id].kind.clone() {
+      .Int(n) => return n == 0
+      .Neg(sub) => return self.is_zero_lit(sub)
+      _ => return false
+    }
+  }
+
+  fn lit_int_parts(self, id: i64) -> (bool, u64, bool) {
+    if id < 0 or id >= self.tree.exprs.len() { return (false, 0, false) }
+    match self.tree.exprs[id].kind.clone() {
+      .Int(n) => return (true, n, false)
+      .Neg(sub) => {
+        if sub >= 0 and sub < self.tree.exprs.len() {
+          match self.tree.exprs[sub].kind.clone() {
+            .Int(n) => return (true, n, true)
+            _ => return (false, 0, false)
+          }
+        }
+        return (false, 0, false)
+      }
+      _ => return (false, 0, false)
+    }
+  }
+
+  fn spawn_expr_fails(self, id: i64) -> bool {
+    if id < 0 or id >= self.tree.exprs.len() { return false }
+    match self.tree.exprs[id].kind.clone() {
+      .Comptime(_) => return false
+      .Spawn(se) => {
+        if se < 0 or se >= self.tree.exprs.len() { return false }
+        match self.tree.exprs[se].kind.clone() {
+          .Call(callee, _) => return self.callee_fails(callee)
+          .TyCall(callee, _, _) => return self.callee_fails(callee)
+          _ => return false
+        }
+      }
+      _ => return false
+    }
+  }
+
+  fn callee_fails(self, callee: i64) -> bool {
+    if callee < 0 or callee >= self.tree.exprs.len() { return false }
+    match self.tree.exprs[callee].kind.clone() {
+      .Name(n) => {
+        let fi = self.find_free(n)
+        return fi >= 0 and self.fn_fail[fi] == "yes"
+      }
+      _ => return false
+    }
+  }
+
+  fn collect_muts_in_expr(self, id: i64, mut out: [i64]) {
+    if id < 0 or id >= self.tree.exprs.len() { return }
+    match self.tree.exprs[id].kind.clone() {
+      .Call(callee, args) => {
+        self.collect_muts_in_expr(callee, mut out)
+        var i = 0
+        while i < args.len() {
+          let a = args[i].clone()
+          match a.mode {
+            .Mut => {
+              let vi = self.root_var(a.expr)
+              if vi >= 0 { out.push(vi) }
+            }
+            _ => {}
+          }
+          self.collect_muts_in_expr(a.expr, mut out)
+          i += 1
+        }
+      }
+      .TyCall(callee, _, args) => {
+        self.collect_muts_in_expr(callee, mut out)
+        var i = 0
+        while i < args.len() {
+          let a = args[i].clone()
+          match a.mode {
+            .Mut => {
+              let vi = self.root_var(a.expr)
+              if vi >= 0 { out.push(vi) }
+            }
+            _ => {}
+          }
+          self.collect_muts_in_expr(a.expr, mut out)
+          i += 1
+        }
+      }
+      .Field(b, _) => self.collect_muts_in_expr(b, mut out)
+      .Index(b, ix) => {
+        self.collect_muts_in_expr(b, mut out)
+        self.collect_muts_in_expr(ix, mut out)
+      }
+      .Bin(_, l, r) => {
+        self.collect_muts_in_expr(l, mut out)
+        self.collect_muts_in_expr(r, mut out)
+      }
+      .Str(parts) => {
+        var i = 0
+        while i < parts.len() {
+          match parts[i].clone() {
+            .Text(_) => {}
+            .Expr(e) => self.collect_muts_in_expr(e, mut out)
+          }
+          i += 1
+        }
+      }
+      _ => {}
+    }
+  }
+
+  fn check_sibling_aliasing(mut self, mut_at: [i64], mut_vi: [i64], mov_at: [i64], mov_vi: [i64], ncr_vi: [i64], lo: i64, hi: i64) {
+    var i = 0
+    while i < mut_at.len() {
+      let gi = mut_at[i]
+      let vi = mut_vi[i]
+      var j = 0
+      while j < mut_at.len() {
+        if i != j and mut_at[j] != gi and mut_vi[j] == vi {
+          self.err("E0303", lo, hi, "cannot pass the same variable as `mut` twice")
+          return
+        }
+        j += 1
+      }
+      j = 0
+      while j < mov_at.len() {
+        if mov_at[j] != gi and mov_vi[j] == vi {
+          self.err("E0303", lo, hi, "cannot both mutate and move the same variable in one expression")
+          return
+        }
+        j += 1
+      }
+      j = 0
+      while j < ncr_vi.len() {
+        if j != gi and ncr_vi[j] == vi {
+          self.err("E0303", lo, hi, "cannot mutate and read the same variable in one expression")
+          return
+        }
+        j += 1
+      }
+      i += 1
+    }
+    i = 0
+    while i < mov_at.len() {
+      let gi = mov_at[i]
+      let vi = mov_vi[i]
+      var j = 0
+      while j < ncr_vi.len() {
+        if j != gi and ncr_vi[j] == vi {
+          self.err("E0303", lo, hi, "cannot move and read the same variable in one expression")
+          return
+        }
+        j += 1
+      }
+      i += 1
+    }
+  }
+
+  fn check_call_args(mut self, fi: i64, param_offset: i64, args: [ast.Arg], lo: i64, hi: i64) -> [str] {
+    return self.check_call_args_take(fi, param_offset, -1, args, lo, hi)
+  }
+
+  fn check_call_args_take(mut self, fi: i64, param_offset: i64, take_from: i64, args: [ast.Arg], lo: i64, hi: i64) -> [str] {
+    var arg_tys: [str] = []
+    var mut_at: [i64] = []
+    var mut_vi: [i64] = []
+    var mov_at: [i64] = []
+    var mov_vi: [i64] = []
+    var ncr_vi: [i64] = []
+    var i = 0
+    while i < args.len() {
+      let a = args[i].clone()
+      var want_mode = if take_from >= 0 and i >= take_from { "t" } else { "" }
+      var want_ty = ""
+      if fi >= 0 and self.fn_param_n[fi] >= 0 {
+        let p_idx = param_offset + i
+        if p_idx < self.fn_param_n[fi] {
+          let k = self.fn_param_at[fi] + p_idx
+          if k < self.fn_modes.len() { want_mode = self.fn_modes[k] }
+          if k < self.fn_ptys.len() { want_ty = self.fn_ptys[k] }
+        }
+      }
+      if want_mode == "m" {
+        match a.mode {
+          .Mut => {}
+          _ => {
+            let (alo, ahi) = self.span(a.expr)
+            self.err("E0304", alo, ahi, "add `mut` before this argument")
+          }
+        }
+      }
+      let rvi_direct = match a.mode {
+        .Mut => self.root_var(a.expr)
+        _ => if want_mode == "m" { self.root_var(a.expr) } else { -1 }
+      }
+      if rvi_direct >= 0 {
+        mut_at.push(i)
+        mut_vi.push(rvi_direct)
+      }
+      match a.mode {
+        .Mut => self.need_mut(a.expr)
+        _ => {}
+      }
+      let before_m = self.moved.clone()
+      let prev_take = self.taking
+      let prev_ca = self.in_call_arg
+      self.in_call_arg += 1
+      self.taking = match a.mode {
+        .Take => true
+        _ => want_mode == "t"
+      }
+      let at = self.expr(a.expr, want_ty)
+      self.taking = prev_take
+      self.in_call_arg = prev_ca
+      arg_tys.push(at)
+      if want_ty != "" and not self.fits(want_ty, at) {
+        let (alo, ahi) = self.span(a.expr)
+        self.err("E0101", alo, ahi, "expected `${self.show(want_ty)}`, found `${self.show(self.ground(at))}`")
+      }
+      var mi = 0
+      while mi < self.moved.len() {
+        let mvi = self.moved[mi]
+        var was = false
+        var bi = 0
+        while bi < before_m.len() {
+          if before_m[bi] == mvi { was = true }
+          bi += 1
+        }
+        if not was {
+          mov_at.push(i)
+          mov_vi.push(mvi)
+        }
+        mi += 1
+      }
+      let is_mut_arg = match a.mode {
+        .Mut => true
+        _ => false
+      }
+      let is_take_arg = match a.mode {
+        .Take => true
+        _ => false
+      }
+      if not is_mut_arg and not is_take_arg and not self.is_copy_ty(at) {
+        ncr_vi.push(self.root_var(a.expr))
+      } else {
+        ncr_vi.push(-1)
+      }
+      i += 1
+    }
+    self.check_sibling_aliasing(mut_at, mut_vi, mov_at, mov_vi, ncr_vi, lo, hi)
+    return arg_tys
+  }
+
+  fn subst_gen(self, ty: str, gtok: str, rep: str) -> str {
+    if ty == gtok { return rep }
+    if rep == "" { return ty }
+    if ty.starts_with("list(") { return "list(${self.subst_gen(self.unwrap(ty), gtok, rep)})" }
+    if ty.starts_with("opt(") { return "opt(${self.subst_gen(self.unwrap(ty), gtok, rep)})" }
+    if ty.starts_with("shared(") { return "shared(${self.subst_gen(self.unwrap(ty), gtok, rep)})" }
+    if ty.starts_with("mutex(") { return "mutex(${self.subst_gen(self.unwrap(ty), gtok, rep)})" }
+    if ty.starts_with("chan(") { return "chan(${self.subst_gen(self.unwrap(ty), gtok, rep)})" }
+    if ty.starts_with("app(") {
+      let ps = self.parts(ty, "app")
+      if ps.len() > 0 {
+        var s = "app(${ps[0]})"
+        var i = 1
+        while i < ps.len() {
+          s = "${s}(${self.subst_gen(ps[i], gtok, rep)})"
+          i += 1
+        }
+        return s
+      }
+    }
+    return ty
+  }
+
+  fn check_fn_generics(mut self, fi: i64, arg_tys: [str], hint: str, lo: i64, hi: i64) -> str {
+    if fi < 0 or fi >= self.fn_gen_n.len() { return "any" }
+    var ret_ty = self.fn_rets[fi]
+    let gn = self.fn_gen_n[fi]
+    if gn == 0 { return ret_ty }
+    let gat = self.fn_gen_at[fi]
+    let p_at = self.fn_param_at[fi]
+    let p_n = self.fn_param_n[fi]
+    var i = 0
+    while i < gn {
+      let gname = self.fn_gen_names[gat + i]
+      let gbounds = self.fn_gen_bounds[gat + i]
+      let gtok = "gen(${gname})"
+      var appears_in_param = false
+      var concrete = ""
+      var pi = 0
+      while pi < p_n {
+        let pt = self.fn_ptys[p_at + pi]
+        if pt.contains(gtok) { appears_in_param = true }
+        if pi < arg_tys.len() {
+          if pt == gtok {
+            concrete = self.ground(arg_tys[pi])
+          } else if pt.starts_with("list(") and self.unwrap(pt) == gtok and arg_tys[pi].starts_with("list(") {
+            concrete = self.ground(self.unwrap(arg_tys[pi]))
+          } else if pt.starts_with("arr(") and self.arr_elem(pt) == gtok and arg_tys[pi].starts_with("arr(") {
+            concrete = self.ground(self.arr_elem(arg_tys[pi]))
+          } else if pt.starts_with("shared(") and self.unwrap(pt) == gtok and arg_tys[pi].starts_with("shared(") {
+            concrete = self.ground(self.unwrap(arg_tys[pi]))
+          }
+        }
+        pi += 1
+      }
+      if concrete != "" {
+        ret_ty = self.subst_gen(ret_ty, gtok, concrete)
+        if self.cur_fi >= 0 {
+          var ci_g = 0
+          while ci_g < self.gen_names.len() {
+            let cg = self.gen_names[ci_g]
+            let ctok = "gen(${cg})"
+            if concrete == ctok {
+              self.gen_edge_from.push(self.cur_fi)
+              self.gen_edge_from_g.push(cg)
+              self.gen_edge_to.push(fi)
+              self.gen_edge_to_g.push(gname.clone())
+              self.gen_edge_wrap.push(false)
+              self.gen_edge_lo.push(lo)
+              self.gen_edge_hi.push(hi)
+            } else if concrete.contains(ctok) {
+              self.gen_edge_from.push(self.cur_fi)
+              self.gen_edge_from_g.push(cg)
+              self.gen_edge_to.push(fi)
+              self.gen_edge_to_g.push(gname.clone())
+              self.gen_edge_wrap.push(true)
+              self.gen_edge_lo.push(lo)
+              self.gen_edge_hi.push(hi)
+            }
+            ci_g += 1
+          }
+        }
+      }
+      if not appears_in_param and hint == "" {
+        let rt = self.fn_rets[fi]
+        if rt == gtok or rt.contains(gtok) {
+          self.err("E0117", lo, hi, "cannot infer type for `${gname}`")
+        }
+      }
+      if concrete != "" and gbounds != "" {
+        var bstart = 0
+        var bi = 0
+        while bi <= gbounds.byte_len() {
+          let at_end = bi == gbounds.byte_len()
+          let comma = if at_end { false } else { gbounds.byte_at(bi) == 44 }
+          if at_end or comma {
+            let cur = gbounds.slice(bstart, bi)
+            bstart = bi + 1
+            if cur == "Ord" {
+              let ok = concrete == "str" or concrete == "bool" or concrete.starts_with("i:") or concrete.starts_with("f:") or concrete == "lit" or concrete == "flt" or concrete == "any" or concrete == "bad" or concrete.starts_with("gen(")
+              if not ok {
+                self.err("E0132", lo, hi, "`${self.show(concrete)}` does not satisfy `Ord`")
+              }
+            } else if cur != "" and cur != "Key" and cur != "Clone" and cur != "Send" and cur != "Copy" {
+              let tname = self.show(concrete)
+              if concrete != "any" and concrete != "bad" and not concrete.starts_with("gen(") and not self.has_impl(tname, cur) {
+                self.err("E0132", lo, hi, "`${tname}` does not implement `${cur}`")
+              }
+            }
+          }
+          bi += 1
+        }
+      }
+      i += 1
+    }
+    return ret_ty
+  }
+
+  fn check_lock_with(mut self, inner: str, args: [ast.Arg]) -> str {
+    if args.len() != 1 {
+      let _ats = self.check_call_args(-1, 0, args, 0, 0)
+      return "any"
+    }
+    let a = args[0].clone()
+    if a.expr >= 0 and a.expr < self.tree.exprs.len() {
+      match self.tree.exprs[a.expr].kind.clone() {
+        .Lambda(ps, ret, body) => {
+          self.depth += 1
+          self.held += 1
+          var i = 0
+          while i < ps.len() {
+            let p = ps[i].clone()
+            let t = if p.ty >= 0 { self.resolve_ty(p.ty) } else if i == 0 { inner } else { "any" }
+            self.bind_own(p.name.name.clone(), t, true, false)
+            i += 1
+          }
+          let rt = if ret >= 0 { self.resolve_ty(ret) } else { "any" }
+          self.ret_stack.push(rt)
+          match body {
+            .Expr(e) => { let _g = self.expr(e, rt) }
+            .Block(b) => self.walk_block(b)
+          }
+          self.ret_stack.pop()
+          self.held -= 1
+          self.pop_depth()
+          return rt
+        }
+        _ => {}
+      }
+    }
+    let _ats = self.check_call_args(-1, 0, args, 0, 0)
+    return "any"
+  }
+
+  fn check_list_hof(mut self, elem: str, mname: str, args: [ast.Arg], lo: i64, hi: i64) -> str {
+    if args.len() == 1 and args[0].expr >= 0 and args[0].expr < self.tree.exprs.len() {
+      match self.tree.exprs[args[0].expr].kind.clone() {
+        .Lambda(ps, ret, body) => {
+          if ps.len() != 1 {
+            let (alo, ahi) = self.span(args[0].expr)
+            self.err("E0123", alo, ahi, "expected 1 parameter, found ${ps.len()}")
+          }
+          self.depth += 1
+          var i = 0
+          while i < ps.len() {
+            let p = ps[i].clone()
+            let t = if p.ty >= 0 { self.resolve_ty(p.ty) } else if i == 0 { elem } else { "any" }
+            self.bind(p.name.name.clone(), t, false)
+            i += 1
+          }
+          let rt = if ret >= 0 { self.resolve_ty(ret) } else if mname == "filter" { "bool" } else { "any" }
+          self.ret_stack.push(rt)
+          var out_t = rt
+          match body {
+            .Expr(e) => {
+              let g = self.expr(e, rt)
+              if out_t == "any" { out_t = self.ground(g) }
+            }
+            .Block(b) => self.walk_block(b)
+          }
+          self.ret_stack.pop()
+          self.pop_depth()
+          if mname == "filter" { return "list(${elem})" }
+          return "list(${out_t})"
+        }
+        .Name(fnm) => {
+          let fi = self.find_free(fnm)
+          if fi >= 0 {
+            if self.fn_param_n[fi] != 1 {
+              self.err("E0123", lo, hi, "`${fnm}` takes ${self.fn_param_n[fi]} parameter(s), expected 1")
+            } else {
+              let pty = self.fn_ptys[self.fn_param_at[fi]]
+              if not self.fits(pty, elem) {
+                let (alo, ahi) = self.span(args[0].expr)
+                self.err("E0101", alo, ahi, "expected `${self.show(pty)}`, found `${self.show(elem)}`")
+              }
+            }
+            if mname == "filter" { return "list(${elem})" }
+            return "list(${self.fn_rets[fi]})"
+          }
+        }
+        _ => {}
+      }
+    }
+    let _ats = self.check_call_args(-1, 0, args, lo, hi)
+    if mname == "filter" { return "list(${elem})" }
+    return "list(any)"
+  }
+
+  fn std_mod_call(mut self, mname: str, fname: str, args: [ast.Arg], lo: i64, hi: i64) -> str {
+    let ats = self.check_call_args(-1, 0, args, lo, hi)
+    let req_cap = std_mod_cap(mname, fname)
+    if req_cap != 0 and self.cur_fi >= 0 and self.cur_fi < self.fn_cap_uses.len() {
+      self.fn_cap_uses[self.cur_fi] = self.fn_cap_uses[self.cur_fi] | req_cap
+      self.cap_site_caller.push(self.cur_fi)
+      self.cap_site_req.push(req_cap)
+      self.cap_site_name.push("${mname}.${fname}")
+      self.cap_site_lo.push(lo)
+      self.cap_site_hi.push(hi)
+    }
+    let efn_idx = self.find_ext_fn("${mname}.${fname}")
+    if efn_idx >= 0 {
+      self.check_ext_args(efn_idx, ats, "${mname}.${fname}", lo, hi)
+      if not self.ext_fn_pub[efn_idx] {
+        self.err("E0131", lo, hi, "`${fname}` is private to its own file")
+      }
+      if self.ext_fn_fail[efn_idx] == "yes" and not self.fail_ok {
+        self.err("E0201", lo, hi, "`${fname}` can fail; handle it with `?`, `catch`, or `??`")
+      }
+      return self.ext_fn_ret[efn_idx]
+    }
+    if mname == "task" and fname == "cancelled" {
+      if args.len() != 0 {
+        self.err("E0123", lo, hi, "`task.cancelled` takes 0 arguments, got ${args.len()}")
+      }
+      return "bool"
+    }
+    let can_fail = (mname == "db" and fname == "open") or (mname == "http" and fname == "listen") or (mname == "net" and (fname == "listen" or fname == "connect")) or (mname == "ui" and fname == "open") or (mname == "fs" and (fname == "read_text" or fname == "write_text" or fname == "write_bytes")) or (mname == "regex" and fname == "compile") or (mname == "socket" and (fname == "accept" or fname == "accept_with")) or (mname == "compress" and (fname == "inflate_raw" or fname == "zlib_decompress" or fname == "gzip_decompress")) or (mname == "process" and fname == "run") or std_parse_fails(mname, fname)
+    if can_fail and not self.fail_ok {
+      self.err("E0201", lo, hi, "this call can fail; handle it with `?`, `catch`, or `??`")
+    }
+    if mname == "db" and fname == "open" { return "name(db.Db)" }
+    if mname == "ui" and fname == "open" { return "name(ui.Window)" }
+    if mname == "http" and fname == "listen" { return "name(http.Server)" }
+    if mname == "net" and fname == "listen" { return "name(net.Listener)" }
+    if mname == "net" and fname == "connect" { return "name(net.Conn)" }
+    if mname == "regex" and fname == "compile" { return "name(regex.Regex)" }
+    if mname == "fs" and fname == "read_text" { return "str" }
+    if mname == "fs" and fname == "exists" { return "bool" }
+    if mname == "sys" {
+      if fname == "metal_available" { return "bool" }
+      if fname == "metal_device_name" { return "str" }
+      if fname == "metal_matmul" { return "list(f:f64)" }
+    }
+    if mname == "tensor" {
+      if fname == "gpu_backend" { return "str" }
+      if ats.len() > 0 {
+        if fname == "sum" { return "opt(f:f64)" }
+        return "opt(list(list(f:f64)))"
+      }
+    }
+    return "any"
+  }
+
+  fn call_ret(mut self, call_id: i64, callee: i64, args: [ast.Arg], hint: str) -> str {
+    if callee < 0 or callee >= self.tree.exprs.len() { return "any" }
+    let (lo, hi) = self.span(call_id)
+    if self.in_const > 0 {
+      var allow_cfn = false
+      match self.tree.exprs[callee].kind.clone() {
+        .Name(cn) => {
+          for it in self.tree.items {
+            match it {
+              .Fn(cf) => {
+                if cf.name.name == cn and cf.is_const { allow_cfn = true }
+              }
+              _ => {}
+            }
+          }
+        }
+        _ => {}
+      }
+      if not allow_cfn {
+        self.err("E0127", lo, hi, "cannot call a function inside a `const`")
+      }
+    }
+    match self.tree.exprs[callee].kind.clone() {
+      .Name(n) => {
+        let vi = self.lookup(n)
+        if vi >= 0 {
+          let vt = self.var_tys[vi]
+          if vt != "fn" and not vt.starts_with("fn(") and vt != "any" and vt != "bad" and not vt.starts_with("gen(") {
+            self.err("E0118", lo, hi, "`${n}` is not a function")
+          }
+          let _ats = self.check_call_args(-1, 0, args, lo, hi)
+          return "any"
+        }
+        let b = builtin_ret(n)
+        if b != "" {
+          if unsafe_intrinsic(n) and self.unsafe_depth == 0 {
+            self.err("E0134", lo, hi, "`${n}` must be called inside an `unsafe { }` block")
+          }
+          if n == "asm" and self.cur_fi >= 0 and self.cur_fi < self.fn_cap_uses.len() {
+            self.fn_cap_uses[self.cur_fi] = self.fn_cap_uses[self.cur_fi] | 16
+            self.cap_site_caller.push(self.cur_fi)
+            self.cap_site_req.push(16)
+            self.cap_site_name.push("asm")
+            self.cap_site_lo.push(lo)
+            self.cap_site_hi.push(hi)
+          }
+          let _ats = self.check_call_args(-1, 0, args, lo, hi)
+          return b
+        }
+        let fi = self.find_free(n)
+        if fi >= 0 {
+          if self.cur_fi >= 0 {
+            self.cap_call_caller.push(self.cur_fi)
+            self.cap_call_callee.push(fi)
+            self.cap_call_lo.push(lo)
+            self.cap_call_hi.push(hi)
+          }
+          if fi < self.fn_is_c.len() and self.fn_is_c[fi] and self.unsafe_depth == 0 {
+            self.err("E0134", lo, hi, "`${n}` is a C function, so call it inside `unsafe { }`")
+          }
+          if self.fn_fail[fi] == "yes" and not self.fail_ok {
+            self.err("E0201", lo, hi, "`${n}` can fail; handle it with `?`, `catch`, or `??`")
+          }
+          self.check_argc(fi, 0, args.len(), n, lo, hi)
+          let ats = self.check_call_args(fi, 0, args, lo, hi)
+          return self.check_fn_generics(fi, ats, hint, lo, hi)
+        }
+        if not self.known_name(n) {
+          self.err("E0100", lo, hi, "there is no function named `${n}`")
+        }
+        let _ats = self.check_call_args(-1, 0, args, lo, hi)
+        return "any"
+      }
+      .Field(b, m) => {
+        let mname = m.name.clone()
+        if b >= 0 and b < self.tree.exprs.len() {
+          match self.tree.exprs[b].kind.clone() {
+            .Name(tn) => {
+              if self.lookup(tn) < 0 and self.prim_name(tn) {
+                let _ats = self.check_call_args(-1, 0, args, lo, hi)
+                if mname == "from" {
+                  if tn == "f64" or tn == "f32" { return "opt(f:${tn})" }
+                  if tn != "bool" and tn != "str" and tn != "never" { return "opt(i:${tn})" }
+                }
+                if mname == "parse" {
+                  if not self.fail_ok {
+                    self.err("E0201", lo, hi, "`${tn}.parse` can fail; handle it with `?`, `catch`, or `??`")
+                  }
+                  if tn == "f64" or tn == "f32" { return "f:${tn}" }
+                  return "i:${tn}"
+                }
+                return "any"
+              }
+            }
+            _ => {}
+          }
+        }
+        let prev_take = self.taking
+        self.taking = false
+        let bt = self.expr(b, "")
+        self.taking = prev_take
+        self.check_builtin_method(bt, mname.clone(), args, lo, hi)
+        if bt == "mod" {
+          let mod_name = self.root_name(b)
+          return self.std_mod_call(mod_name, mname, args, lo, hi)
+        }
+        if bt == "atomic" {
+          let ats = self.check_call_args(-1, 0, args, lo, hi)
+          if mname == "load" { return "i:i64" }
+          if mname == "store" or mname == "add" {
+            if ats.len() > 0 and not self.fits("i:i64", ats[0]) {
+              self.err("E0101", lo, hi, "expected `i64`, found `${self.show(self.ground(ats[0]))}`")
+            }
+            if mname == "store" { return "unit" }
+            return "i:i64"
+          }
+          if mname == "swap_if" { return "bool" }
+          self.err("E0100", m.lo, m.hi, "`Atomic` has no method `${mname}`")
+          return "any"
+        }
+        if bt.starts_with("mutex(") or bt.starts_with("shared(") {
+          let inner = self.unwrap(bt)
+          if mname == "with" { return self.check_lock_with(inner, args) }
+          let _ats = self.check_call_args(-1, 0, args, lo, hi)
+          if mname == "get" { return inner }
+          if mname == "set" { return "unit" }
+          if mname == "weak" and bt.starts_with("shared(") { return "weak(${inner})" }
+          return "any"
+        }
+        if bt.starts_with("weak(") {
+          let _ats = self.check_call_args(-1, 0, args, lo, hi)
+          if mname == "upgrade" { return "opt(shared(${self.unwrap(bt)}))" }
+          return "any"
+        }
+        if bt.starts_with("task(") or bt == "name(Task)" {
+          let _ats = self.check_call_args(-1, 0, args, lo, hi)
+          if mname == "wait" {
+            let vi = self.root_var(b)
+            if vi >= 0 { self.wait_del(vi) }
+            if bt.starts_with("task(") { return self.unwrap(bt) }
+          }
+          return "any"
+        }
+        if bt.starts_with("list(") or bt.starts_with("arr(") {
+          let elem = if bt.starts_with("list(") { self.unwrap(bt) } else { self.arr_elem(bt) }
+          if bt.starts_with("arr(") and self.array_banned(mname) {
+            self.err("E0100", m.lo, m.hi, "a fixed array does not have `${mname}`")
+          } else if self.mut_method(mname) {
+            self.need_mut(b)
+          }
+          if mname == "map" or mname == "filter" {
+            return self.check_list_hof(elem, mname, args, lo, hi)
+          }
+          if mname == "push" or mname == "insert" {
+            let tfrom = if mname == "push" { 0 } else { 1 }
+            let ats = self.check_call_args_take(-1, 0, tfrom, args, lo, hi)
+            let vidx = if mname == "push" { 0 } else { 1 }
+            if vidx < ats.len() and elem != "any" and not self.fits(elem, ats[vidx]) {
+              let (alo, ahi) = self.span(args[vidx].expr)
+              self.err("E0101", alo, ahi, "expected `${self.show(elem)}`, found `${self.show(self.ground(ats[vidx]))}`")
+            }
+            return "unit"
+          }
+          let _ats = self.check_call_args(-1, 0, args, lo, hi)
+          if mname == "len" { return "i:i64" }
+          if mname == "is_empty" or mname == "contains" { return "bool" }
+          if mname == "clone" { return bt }
+          if mname == "pop" { return "opt(${elem})" }
+          if mname == "remove" { return elem }
+          if not self.collection_method(bt, mname) {
+            self.err("E0120", m.lo, m.hi, "`${self.show(bt)}` has no field or method `${mname}`")
+          }
+          return "any"
+        }
+        if bt.starts_with("map(") {
+          let ps = self.parts(bt, "map")
+          if self.mut_method(mname) { self.need_mut(b) }
+          let tfrom = if mname == "set" { 0 } else { -1 }
+          let ats = self.check_call_args_take(-1, 0, tfrom, args, lo, hi)
+          if mname == "set" and ps.len() == 2 and ats.len() == 2 {
+            if not self.fits(ps[0], ats[0]) {
+              self.err("E0101", lo, hi, "expected `${self.show(ps[0])}`, found `${self.show(self.ground(ats[0]))}`")
+            }
+            if not self.fits(ps[1], ats[1]) {
+              self.err("E0101", lo, hi, "expected `${self.show(ps[1])}`, found `${self.show(self.ground(ats[1]))}`")
+            }
+            return "unit"
+          }
+          if mname == "len" { return "i:i64" }
+          if mname == "is_empty" or mname == "contains" { return "bool" }
+          if mname == "clone" { return bt }
+          if mname == "keys" and ps.len() == 2 { return "list(${ps[0]})" }
+          if (mname == "get" or mname == "remove") and ps.len() == 2 { return "opt(${ps[1]})" }
+          if not self.collection_method(bt, mname) {
+            self.err("E0120", m.lo, m.hi, "`${self.show(bt)}` has no field or method `${mname}`")
+          }
+          return "any"
+        }
+        if bt == "name(db.Db)" and (mname == "exec" or mname == "query" or mname == "query_one") {
+          if not self.fail_ok {
+            self.err("E0201", lo, hi, "database calls can fail; handle with `?` or `catch`")
+          }
+          let ats = self.check_call_args(-1, 0, args, lo, hi)
+          if ats.len() > 0 and ats[0] == "str" {
+            let (alo, ahi) = self.span(args[0].expr)
+            self.err("E0101", alo, ahi, "expected `sql\"...\"`, found `str`")
+          }
+          return "any"
+        }
+        if bt == "name(http.Server)" and mname == "next" {
+          if not self.fail_ok {
+            self.err("E0201", lo, hi, "`server.next()` can fail; handle with `?` or `catch`")
+          }
+          let _ats = self.check_call_args(-1, 0, args, lo, hi)
+          return "name(http.Request)"
+        }
+        if bt == "name(regex.Regex)" and (mname == "captures" or mname == "match") {
+          let _ats = self.check_call_args(-1, 0, args, lo, hi)
+          return "opt(name(regex.Match))"
+        }
+        let sn = self.struct_of(bt)
+        if sn != "" {
+          let mi = self.find_method(sn, mname.clone())
+          if mi >= 0 {
+            if self.cur_fi >= 0 {
+              self.cap_call_caller.push(self.cur_fi)
+              self.cap_call_callee.push(mi)
+              self.cap_call_lo.push(lo)
+              self.cap_call_hi.push(hi)
+            }
+            if self.fn_fail[mi] == "yes" and not self.fail_ok {
+              self.err("E0201", lo, hi, "`${mname}` can fail; handle it with `?`, `catch`, or `??`")
+            }
+            if self.fn_param_n[mi] > 0 and self.fn_modes[self.fn_param_at[mi]] == "m" {
+              self.need_mut(b)
+            }
+            self.check_argc(mi, 1, args.len(), mname.clone(), lo, hi)
+            let _ats = self.check_call_args(mi, 1, args, lo, hi)
+            return self.fn_rets[mi]
+          }
+          let emi = self.find_ext_fn("${sn}.${mname}")
+          if emi >= 0 {
+            if not self.ext_fn_pub[emi] {
+              self.err("E0131", m.lo, m.hi, "`${mname}` is private to its own file")
+            }
+            if self.ext_fn_fail[emi] == "yes" and not self.fail_ok {
+              self.err("E0201", lo, hi, "`${mname}` can fail; handle it with `?`, `catch`, or `??`")
+            }
+            let _ats = self.check_call_args(-1, 0, args, lo, hi)
+            return self.ext_fn_ret[emi]
+          }
+        }
+        if mname == "clone" and args.len() == 0 and bt != "unit" and bt != "never" {
+          return bt
+        }
+        if sn != "" and self.find_struct(sn) >= 0 and self.field_ty(sn, mname.clone()) == "" and not self.any_fn_named(mname.clone()) {
+          self.err("E0100", m.lo, m.hi, "`${sn}` has no function `${mname}`")
+        }
+        if bt.starts_with("chan(") and mname == "send" {
+          let _ats = self.check_call_args_take(-1, 0, 0, args, lo, hi)
+          return "unit"
+        }
+        if mname == "with" and bt != "any" and bt != "bad" and not bt.starts_with("gen(") {
+          self.err("E0100", m.lo, m.hi, "`with` only works on `Mutex` or `Shared`")
+        }
+        if (bt == "str" or bt == "bool" or bt.starts_with("i:") or bt.starts_with("f:")) and not self.plain_method(bt, mname) and not self.any_fn_named(mname) {
+          self.err("E0100", m.lo, m.hi, "`${self.show(bt)}` has no function `${mname}`")
+        }
+        let _ats = self.check_call_args(-1, 0, args, lo, hi)
+        return "any"
+      }
+      .Static(idn, mem) => {
+        let ats = self.check_call_args(-1, 0, args, lo, hi)
+        let tn = idn.name.clone()
+        let mn = mem.name.clone()
+        if tn == "Atomic" {
+          if mn != "new" {
+            self.err("E0100", mem.lo, mem.hi, "`Atomic` has no static method `${mn}`")
+            return "atomic"
+          }
+          if ats.len() > 0 and not self.fits("i:i64", ats[0]) {
+            self.err("E0101", lo, hi, "expected `i64`, found `${self.show(self.ground(ats[0]))}`")
+          }
+          return "atomic"
+        }
+        if tn == "Mutex" and mn == "new" {
+          if ats.len() > 0 and not self.sendable(ats[0]) {
+            self.err("E0151", lo, hi, "a `${self.show(ats[0])}` cannot be given to a task")
+          }
+          if ats.len() > 0 { return "mutex(${self.ground(ats[0])})" }
+          return "mutex(any)"
+        }
+        if tn == "Channel" and mn == "new" {
+          if hint.starts_with("chan(") { return hint }
+          return "chan(any)"
+        }
+        if tn == "Shared" and mn == "new" {
+          if ats.len() > 0 { return "shared(${self.ground(ats[0])})" }
+          return "shared(any)"
+        }
+        if tn == "Map" and mn == "new" {
+          if hint.starts_with("map(") { return hint }
+          return "map(any)(any)"
+        }
+        if (tn == "i64" or tn == "i32" or tn == "i16" or tn == "i8" or tn == "u64" or tn == "u32" or tn == "u16" or tn == "u8" or tn == "usize" or tn == "f64" or tn == "f32") and mn == "from" {
+          if tn == "f64" or tn == "f32" { return "opt(f:${tn})" }
+          return "opt(i:${tn})"
+        }
+        if (tn == "i64" or tn == "i32" or tn == "i16" or tn == "i8" or tn == "u64" or tn == "u32" or tn == "u16" or tn == "u8" or tn == "usize" or tn == "f64" or tn == "f32") and mn == "parse" {
+          if not self.fail_ok {
+            self.err("E0201", lo, hi, "`${tn}.parse` can fail; handle it with `?`, `catch`, or `??`")
+          }
+          if tn == "f64" or tn == "f32" { return "f:${tn}" }
+          return "i:${tn}"
+        }
+        let mi = self.find_method(tn, mn)
+        if mi >= 0 {
+          if self.fn_fail[mi] == "yes" and not self.fail_ok {
+            self.err("E0201", lo, hi, "`${tn}.${mn}` can fail; handle it with `?`, `catch`, or `??`")
+          }
+          return self.fn_rets[mi]
+        }
+        return "any"
+      }
+      _ => {
+        let _ats = self.check_call_args(-1, 0, args, lo, hi)
+        let _t = self.expr(callee, "")
+        return "any"
+      }
+    }
+  }
+
+  fn arith(mut self, op: str, l: i64, r: i64, hint: str, lo: i64, hi: i64) -> str {
+    let h = numeric_hint(hint)
+    let prev_take = self.taking
+    self.taking = false
+    let lt = self.expr(l, h)
+    let rt = self.expr(r, h)
+    self.taking = prev_take
+    let odd = if self.never_counts(lt) { lt } else { rt }
+    if self.never_counts(odd) {
+      self.err("E0102", lo, hi, "`${op}` does not work on `${self.show(odd)}`")
+      return "any"
+    }
+    if (op == "/" or op == "%") and self.is_zero_lit(r) {
+      let (rlo, rhi) = self.span(r)
+      self.err("E0128", rlo, rhi, "cannot divide by zero")
+    }
+    if lt.starts_with("gen(") or rt.starts_with("gen(") {
+      self.err("E0102", lo, hi, "cannot use `${op}` on generic type")
+    }
+    if h != "" and self.fits(h, lt) and self.fits(h, rt) { return h }
+    if lt == "lit" and rt == "lit" { return "lit" }
+    if lt == "flt" or rt == "flt" {
+      if op == "%" { self.err("E0102", lo, hi, "`%` does not work on `f64`") }
+      if lt.starts_with("f:") { return lt }
+      if rt.starts_with("f:") { return rt }
+      return "flt"
+    }
+    if lt == "lit" and rt.starts_with("i:") { return rt }
+    if rt == "lit" and lt.starts_with("i:") { return lt }
+    if lt == rt and (lt.starts_with("i:") or lt.starts_with("f:")) { return lt }
+    return "any"
+  }
+
+  fn never_counts(self, t: str) -> bool {
+    return t == "str" or t == "bool" or t.starts_with("list(") or t.starts_with("map(")
+  }
+
+  fn plain_kind(self, t: str) -> str {
+    if t == "str" or t == "bool" { return t }
+    if t == "lit" or t == "flt" or t.starts_with("i:") or t.starts_with("f:") { return "number" }
+    return ""
+  }
+
+  fn check_argc(mut self, fi: i64, param_offset: i64, given: i64, n: str, lo: i64, hi: i64) {
+    if fi < 0 or self.fn_param_n[fi] < param_offset { return }
+    let need = self.fn_param_n[fi] - param_offset
+    if need != given {
+      self.err("E0123", lo, hi, "`${n}` needs ${need} argument(s), but ${given} given")
+    }
+  }
+
+  fn plain_method(self, t: str, n: str) -> bool {
+    if n == "clone" or n == "to_text" or n == "show" or n == "cmp" or n == "eq" or n == "hash" or n == "is_zero" { return true }
+    if t == "str" {
+      return n == "len" or n == "is_empty" or n == "byte_len" or n == "find" or n == "slice" or n == "byte_at" or n == "trim" or n == "upper" or n == "lower" or n == "contains" or n == "starts_with" or n == "ends_with" or n == "split" or n == "lines" or n == "chars" or n == "replace" or n == "repeat"
+    }
+    if t.starts_with("i:") { return n == "to_f64" }
+    if t.starts_with("f:") { return n == "fixed" }
+    return false
+  }
+
+  fn cmp_op(self, op: str) -> bool {
+    return op == "==" or op == "!=" or op == "<" or op == "<=" or op == ">" or op == ">="
+  }
+
+  fn ord_op(self, op: str) -> bool {
+    return op == "<" or op == "<=" or op == ">" or op == ">="
+  }
+
+  fn is_shared_cyclic(self, sn: str) -> bool {
+    var queue: [str] = [sn]
+    var seen: [str] = []
+    var qi = 0
+    while qi < queue.len() {
+      let cur = queue[qi]
+      qi += 1
+      var dup = false
+      var si_idx = 0
+      while si_idx < seen.len() {
+        if seen[si_idx] == cur { dup = true }
+        si_idx += 1
+      }
+      if dup { continue }
+      seen.push(cur)
+      let si = self.find_struct(cur)
+      if si >= 0 {
+        let start = self.field_at[si]
+        let stop = start + self.field_n[si]
+        var fi = start
+        while fi < stop and fi < self.field_tys.len() {
+          let ft = self.field_tys[fi]
+          if ft.contains("shared(") or ft.contains("weak(") {
+            if ft.contains("(${sn})") { return true }
+          }
+          let sub = self.struct_of(ft)
+          if sub != "" { queue.push(sub) }
+          fi += 1
+        }
+      }
+    }
+    return false
+  }
+
+  fn list_ty(mut self, es: [i64], hint: str) -> str {
+    let is_arr = hint.starts_with("arr(")
+    let elem_h = if hint.starts_with("list(") { self.unwrap(hint) } else if is_arr { self.arr_elem(hint) } else { "" }
+    let need = if is_arr { self.arr_size(hint) } else { -1 }
+    if need >= 0 and es.len() != need {
+      for e in es {
+        let _t = self.expr(e, elem_h)
+      }
+      if es.len() > 0 {
+        let (flo, _) = self.span(es[0])
+        let (_, fhi) = self.span(es[es.len() - 1])
+        self.err("E0123", flo, fhi, "expected ${need} item(s) for `${self.show(hint)}`, found ${es.len()}")
+      }
+      return hint
+    }
+    if es.len() == 0 {
+      if is_arr { return hint }
+      if elem_h != "" { return "list(${elem_h})" }
+      return "list(any)"
+    }
+    var et = ""
+    let prev_take = self.taking
+    self.taking = true
+    var i = 0
+    while i < es.len() {
+      let t = self.expr(es[i], elem_h)
+      if elem_h != "" and elem_h != "any" and not self.fits(elem_h, t) {
+        let (lo, hi) = self.span(es[i])
+        let msg = "expected `${self.show(elem_h)}`, found `${self.show(self.ground(t))}`"
+        self.err("E0101", lo, hi, msg)
+      }
+      et = self.lub(et, t)
+      i += 1
+    }
+    self.taking = prev_take
+    if is_arr {
+      let want_n = self.arr_size(hint)
+      if want_n >= 0 and es.len() == want_n and self.fits(elem_h, et) { return hint }
+      return "arr(${self.ground(et)})(${es.len()})"
+    }
+    if elem_h != "" and self.fits(elem_h, et) { return "list(${elem_h})" }
+    return "list(${self.ground(et)})"
+  }
+
+  fn tuple_ty(mut self, es: [i64], hint: str) -> str {
+    let hs = if hint.starts_with("tup(") { self.parts(hint, "tup") } else { [] }
+    var acc = "tup"
+    let prev_take = self.taking
+    self.taking = true
+    var i = 0
+    while i < es.len() {
+      let h = if i < hs.len() { hs[i] } else { "" }
+      let t = self.expr(es[i], h)
+      if h != "" and h != "any" and not self.fits(h, t) {
+        let (lo, hi) = self.span(es[i])
+        let msg = "expected `${self.show(h)}`, found `${self.show(self.ground(t))}`"
+        self.err("E0101", lo, hi, msg)
+      }
+      acc = "${acc}(${self.ground(t)})"
+      i += 1
+    }
+    self.taking = prev_take
+    return acc
+  }
+
+  fn parts_ty(mut self, parts: [ast.Part], lo: i64, hi: i64) -> str {
+    var mut_at: [i64] = []
+    var mut_vi: [i64] = []
+    var mov_at: [i64] = []
+    var mov_vi: [i64] = []
+    var ncr_vi: [i64] = []
+    let prev_take = self.taking
+    self.taking = false
+    var i = 0
+    while i < parts.len() {
+      match parts[i].clone() {
+        .Text(_) => { ncr_vi.push(-1) }
+        .Expr(e) => {
+          var em: [i64] = []
+          self.collect_muts_in_expr(e, mut em)
+          var k = 0
+          while k < em.len() {
+            mut_at.push(i)
+            mut_vi.push(em[k])
+            k += 1
+          }
+          let before_m = self.moved.clone()
+          let t = self.expr(e, "")
+          var mi = 0
+          while mi < self.moved.len() {
+            let mvi = self.moved[mi]
+            var was = false
+            var bi = 0
+            while bi < before_m.len() {
+              if before_m[bi] == mvi { was = true }
+              bi += 1
+            }
+            if not was {
+              mov_at.push(i)
+              mov_vi.push(mvi)
+            }
+            mi += 1
+          }
+          if not self.is_copy_ty(t) {
+            ncr_vi.push(self.root_var(e))
+          } else {
+            ncr_vi.push(-1)
+          }
+        }
+      }
+      i += 1
+    }
+    self.taking = prev_take
+    self.check_sibling_aliasing(mut_at, mut_vi, mov_at, mov_vi, ncr_vi, lo, hi)
+    return "str"
+  }
+
+  fn sql_ty(mut self, parts: [ast.Part], lo: i64, hi: i64) -> str {
+    if not self.is_import("db") {
+      self.err("E0100", lo, hi, "import `std.db` to use `sql\"...\"`")
+    }
+    var in_sq = false
+    var in_dq = false
+    var in_comment = false
+    var saw_semi = false
+    var i = 0
+    while i < parts.len() {
+      match parts[i].clone() {
+        .Text(txt) => {
+          var j = 0
+          let n = txt.byte_len()
+          while j < n {
+            let b = txt.byte_at(j)
+            if in_comment {
+              if b == 10 { in_comment = false }
+            } else if in_sq {
+              if b == 39 { in_sq = false }
+            } else if in_dq {
+              if b == 34 { in_dq = false }
+            } else {
+              if b == 45 and j + 1 < n and txt.byte_at(j + 1) == 45 {
+                in_comment = true
+                j += 1
+              } else if b == 39 {
+                in_sq = true
+              } else if b == 34 {
+                in_dq = true
+              } else if b == 63 {
+                self.err("E0141", lo, hi, "use `\${...}` instead of `?` in `sql\"...\"`")
+              } else if b == 59 {
+                saw_semi = true
+              } else if saw_semi and b != 32 and b != 9 and b != 10 and b != 13 {
+                self.err("E0141", lo, hi, "multiple SQL statements are not allowed in `sql\"...\"`")
+                saw_semi = false
+              }
+            }
+            j += 1
+          }
+        }
+        .Expr(e) => {
+          if in_sq or in_dq {
+            let (elo, ehi) = self.span(e)
+            self.err("E0140", elo, ehi, "do not put `\${...}` inside quotes in `sql\"...\"`")
+          }
+          if saw_semi {
+            self.err("E0141", lo, hi, "multiple SQL statements are not allowed in `sql\"...\"`")
+            saw_semi = false
+          }
+          let prev_take = self.taking
+          self.taking = false
+          let et = self.expr(e, "")
+          self.taking = prev_take
+          if et.starts_with("list(") or et.starts_with("arr(") or et.starts_with("map(") or et.starts_with("tup(") {
+            let (elo, ehi) = self.span(e)
+            self.err("E0101", elo, ehi, "cannot use `${self.show(et)}` in `sql\"...\"`")
+          }
+        }
+      }
+      i += 1
+    }
+    return "name(db.Sql)"
+  }
+
+  fn struct_lit(mut self, idn: ast.Ident, fields: [ast.FieldLit], hint: str) -> str {
+    let nm = idn.name.clone()
+    let si = self.find_struct(nm)
+    let prev_take = self.taking
+    self.taking = true
+    if si < 0 {
+      let esn = self.resolve_ext_type(nm)
+      let esidx = self.find_ext_struct(esn)
+      let (is_std_s, _) = std_priv_field(esn, "")
+      var saw_priv = false
+      var i = 0
+      while i < fields.len() {
+        let f = fields[i].clone()
+        if is_std_s {
+          let (_, priv_f) = std_priv_field(esn, f.name.name.clone())
+          if priv_f {
+            saw_priv = true
+            self.err("E0131", f.name.lo, f.name.hi, "the field `${f.name.name}` of `${esn}` is private to its own file")
+          }
+          let _t = self.expr(f.expr, "")
+        } else if esidx >= 0 {
+          let efidx = self.find_ext_field("${esn}.${f.name.name}")
+          if efidx < 0 {
+            self.err("E0120", f.name.lo, f.name.hi, "`${nm}` has no field `${f.name.name}`")
+            let _t = self.expr(f.expr, "")
+          } else {
+            if not self.ext_field_pub[efidx] {
+              saw_priv = true
+              self.err("E0131", f.name.lo, f.name.hi, "the field `${f.name.name}` of `${nm}` is private to its own file")
+            }
+            let ft = self.ext_field_ty[efidx]
+            let got = self.expr(f.expr, ft)
+            if ft != "any" and not self.fits(ft, got) {
+              let (lo, hi) = self.span(f.expr)
+              self.err("E0101", lo, hi, "expected `${self.show(ft)}`, found `${self.show(self.ground(got))}`")
+            }
+          }
+        } else {
+          let _t = self.expr(f.expr, "")
+        }
+        i += 1
+      }
+      if is_std_s and not saw_priv {
+        self.err("E0131", idn.lo, idn.hi, "`${esn}` has private fields, so only its own file can build it")
+      } else if esidx >= 0 and not saw_priv and self.ext_struct_priv_fields[esidx] {
+        self.err("E0131", idn.lo, idn.hi, "`${nm}` has private fields, so only its own file can build it")
+      }
+      self.taking = prev_take
+      if hint.starts_with("app(") and self.head(hint) == nm { return hint }
+      if hint.starts_with("name(") and self.unwrap(hint) == nm { return hint }
+      if esidx >= 0 or is_std_s { return "name(${esn})" }
+      return "any"
+    }
+    var i = 0
+    while i < fields.len() {
+      let f = fields[i].clone()
+      let ft = self.field_ty(nm, f.name.name.clone())
+      if ft == "" {
+        self.err("E0120", f.name.lo, f.name.hi, "`${nm}` has no field `${f.name.name}`")
+        let _t = self.expr(f.expr, "")
+      } else {
+        let got = self.expr(f.expr, ft)
+        if not self.fits(ft, got) {
+          let (lo, hi) = self.span(f.expr)
+          let msg = "expected `${self.show(ft)}`, found `${self.show(self.ground(got))}`"
+          self.err("E0101", lo, hi, msg)
+        }
+      }
+      i += 1
+    }
+    self.taking = prev_take
+    if hint.starts_with("app(") and self.head(hint) == nm { return hint }
+    return "name(${nm})"
+  }
+
+  fn index_ty(self, bt: str) -> str {
+    if bt.starts_with("list(") { return self.unwrap(bt) }
+    if bt.starts_with("arr(") { return self.arr_elem(bt) }
+    if bt.starts_with("map(") {
+      let ps = self.parts(bt, "map")
+      if ps.len() == 2 { return ps[1] }
+    }
+    if bt.starts_with("tup(") { return "any" }
+    return "any"
+  }
+
+  fn field_access(mut self, bt: str, fname: ast.Ident) -> str {
+    let fnm = fname.name.clone()
+    if bt.starts_with("opt(") {
+      self.err("E0120", fname.lo, fname.hi, "unwrap `${self.show(bt)}` before reading `.${fnm}`")
+      return "any"
+    }
+    if bt.starts_with("tup(") {
+      let ps = self.parts(bt, "tup")
+      let idx = parse_index(fnm)
+      if idx >= 0 and idx < ps.len() { return ps[idx] }
+      self.err("E0120", fname.lo, fname.hi, "tuple has no field `.${fnm}`")
+      return "any"
+    }
+    if bt.starts_with("list(") or bt.starts_with("arr(") or bt.starts_with("map(") {
+      if not self.collection_method(bt, fnm) {
+        self.err("E0120", fname.lo, fname.hi, "`${self.show(bt)}` has no field or method `${fnm}`")
+      }
+      return "any"
+    }
+    let sn = self.struct_of(bt)
+    if sn != "" and self.find_struct(sn) >= 0 {
+      let ft = self.field_ty(sn, fnm)
+      if ft != "" {
+        if bt.starts_with("app(") and ft.starts_with("gen(") {
+          let si = self.find_struct(sn)
+          let ps = self.parts(bt, "app")
+          if si >= 0 and si < self.struct_gen.len() and si < self.struct_gen_at.len() {
+            let gn = self.struct_gen[si]
+            let gat = self.struct_gen_at[si]
+            var k = 0
+            while k < gn and k + 1 < ps.len() {
+              if "gen(${self.struct_gen_names[gat + k]})" == ft { return ps[k + 1] }
+              k += 1
+            }
+          }
+        }
+        return ft
+      }
+      if self.find_method(sn, fnm) < 0 {
+        self.err("E0120", fname.lo, fname.hi, "`${sn}` has no field `${fnm}`")
+      }
+    } else if sn != "" {
+      let (is_std_s, is_priv_f) = std_priv_field(sn, fnm)
+      if is_std_s and is_priv_f {
+        self.err("E0131", fname.lo, fname.hi, "the field `${fnm}` of `${sn}` is private to its own file")
+        return "any"
+      }
+      let efidx = self.find_ext_field("${sn}.${fnm}")
+      if efidx >= 0 {
+        if not self.ext_field_pub[efidx] {
+          self.err("E0131", fname.lo, fname.hi, "the field `${fnm}` of `${sn}` is private to its own file")
+        }
+        return self.ext_field_ty[efidx]
+      }
+    }
+    return "any"
+  }
+
+  fn pat_covers_wild(self, pid: i64) -> bool {
+    if pid < 0 or pid >= self.tree.pats.len() { return false }
+    match self.tree.pats[pid].kind.clone() {
+      .Any => return true
+      .Bind(_) => return true
+      .Then => return true
+      _ => return false
+    }
+  }
+
+  fn pat_covers_var(self, pid: i64, vname: str) -> bool {
+    if pid < 0 or pid >= self.tree.pats.len() { return false }
+    match self.tree.pats[pid].kind.clone() {
+      .Variant(_, vn, _) => return vn.name == vname
+      _ => return false
+    }
+  }
+
+  fn pat_var_opt_covered(self, arms: [ast.Arm], vname: str) -> bool {
+    var has_wild = false
+    var has_some = false
+    var has_none = false
+    var i = 0
+    while i < arms.len() {
+      let arm = arms[i].clone()
+      if arm.guard < 0 {
+        var j = 0
+        while j < arm.pats.len() {
+          let pid = arm.pats[j]
+          if pid >= 0 and pid < self.tree.pats.len() {
+            match self.tree.pats[pid].kind.clone() {
+              .Variant(_, vn, sub) => {
+                if vn.name == vname {
+                  if sub.len() == 0 or self.pat_covers_wild(sub[0]) {
+                    has_wild = true
+                  } else if self.pat_covers_var(sub[0], "Some") {
+                    has_some = true
+                  } else if self.pat_covers_var(sub[0], "None") {
+                    has_none = true
+                  }
+                }
+              }
+              _ => {}
+            }
+          }
+          j += 1
+        }
+      }
+      i += 1
+    }
+    return has_wild or (has_some and has_none)
+  }
+
+  fn check_exhaust(mut self, scrut: i64, scrut_ty: str, arms: [ast.Arm]) {
+    var i = 0
+    while i < arms.len() {
+      let arm = arms[i].clone()
+      if arm.guard < 0 {
+        var j = 0
+        while j < arm.pats.len() {
+          if self.pat_covers_wild(arm.pats[j]) { return }
+          j += 1
+        }
+      }
+      i += 1
+    }
+    let (lo, hi) = self.span(scrut)
+    if scrut_ty.starts_with("opt(") {
+      var has_some = false
+      var has_none = false
+      i = 0
+      while i < arms.len() {
+        let arm = arms[i].clone()
+        if arm.guard < 0 {
+          var j = 0
+          while j < arm.pats.len() {
+            if self.pat_covers_var(arm.pats[j], "Some") { has_some = true }
+            if self.pat_covers_var(arm.pats[j], "None") { has_none = true }
+            j += 1
+          }
+        }
+        i += 1
+      }
+      if not has_some or not has_none {
+        self.err("E0126", lo, hi, "match is missing a case for `${self.show(scrut_ty)}`")
+      }
+      return
+    }
+    if scrut_ty.starts_with("i:") or scrut_ty == "str" or scrut_ty == "lit" {
+      self.err("E0126", lo, hi, "match is missing a case for `${self.show(scrut_ty)}`")
+      return
+    }
+    let en = self.struct_of(scrut_ty)
+    let ei = if en != "" { self.find_enum(en) } else { -1 }
+    if ei >= 0 {
+      let start = self.enum_at[ei]
+      let stop = start + self.enum_n[ei]
+      var k = start
+      while k < stop and k < self.variant_names.len() {
+        let vn = self.variant_names[k]
+        let vty = if k < self.variant_ty.len() { self.variant_ty[k] } else { "" }
+        if vty.starts_with("opt(") {
+          if not self.pat_var_opt_covered(arms.clone(), vn) {
+            self.err("E0126", lo, hi, "match is missing a case for `${vn}`")
+            return
+          }
+        } else {
+          var covered = false
+          i = 0
+          while i < arms.len() {
+            let arm = arms[i].clone()
+            if arm.guard < 0 {
+              var j = 0
+              while j < arm.pats.len() {
+                if self.pat_covers_var(arm.pats[j], vn) { covered = true }
+                j += 1
+              }
+            }
+            i += 1
+          }
+          if not covered {
+            self.err("E0126", lo, hi, "match is missing a case for `${vn}`")
+            return
+          }
+        }
+        k += 1
+      }
+    }
+  }
+
+  fn match_ty(mut self, scrut: i64, arms: [ast.Arm], hint: str) -> str {
+    let prev_take = self.taking
+    self.taking = false
+    var scrut_ty = "bool"
+    if self.has_then(arms.clone()) {
+      self.expect_bool(scrut)
+    } else {
+      scrut_ty = self.expr(scrut, "")
+    }
+    self.taking = prev_take
+    let lock_vi = if not self.is_copy_ty(scrut_ty) { self.root_var(scrut) } else { -1 }
+    self.lock_push(lock_vi)
+    let before = self.moved.clone()
+    var out_moved = before.clone()
+    var first_path = true
+    var acc = ""
+    var saw_block = false
+    var i = 0
+    while i < arms.len() {
+      let arm = arms[i].clone()
+      self.moved = before.clone()
+      self.depth += 1
+      let mark_v = self.var_names.len()
+      var j = 0
+      while j < arm.pats.len() {
+        self.bind_pat(arm.pats[j], scrut_ty, prev_take and self.is_copy_ty(scrut_ty))
+        j += 1
+      }
+      if arm.guard >= 0 {
+        var gi = mark_v
+        while gi < self.var_names.len() {
+          self.lock_push(gi)
+          gi += 1
+        }
+        let prev_guard = self.guard_at
+        self.guard_at = mark_v
+        self.expect_bool(arm.guard)
+        self.guard_at = prev_guard
+        gi = mark_v
+        while gi < self.var_names.len() {
+          self.lock_pop(gi)
+          gi += 1
+        }
+      }
+      var leaves = false
+      match arm.body.clone() {
+        .Expr(e) => {
+          let t = self.expr(e, hint)
+          acc = self.lub(acc, t)
+          leaves = self.expr_leaves(e)
+        }
+        .Block(b) => {
+          self.walk_block(b)
+          saw_block = true
+          leaves = self.block_leaves(b)
+        }
+      }
+      if not leaves {
+        if first_path {
+          out_moved = self.moved.clone()
+          first_path = false
+        } else {
+          out_moved = self.moved_union(out_moved, self.moved.clone())
+        }
+      }
+      self.pop_depth()
+      i += 1
+    }
+    self.moved = out_moved
+    self.lock_pop(lock_vi)
+    self.check_exhaust(scrut, scrut_ty, arms)
+    if saw_block { return "any" }
+    if hint != "" and self.fits(hint, acc) { return hint }
+    if acc == "" { return "any" }
+    return self.ground(acc)
+  }
+
+  fn arm_body(mut self, body: ast.ArmBody, hint: str) {
+    match body {
+      .Expr(e) => { let _t = self.expr(e, hint) }
+      .Block(b) => self.walk_block(b)
+    }
+  }
+
+  fn lambda_ty(mut self, ps: [ast.LambdaParam], ret: i64, body: ast.ArmBody, hint: str, lo: i64, hi: i64) -> str {
+    self.depth += 1
+    let cut = self.var_names.len()
+    var i = 0
+    while i < ps.len() {
+      let p = ps[i].clone()
+      if p.ty < 0 and not hint.starts_with("fn") and self.in_call_arg == 0 {
+        self.err("E0138", p.name.lo, p.name.hi, "give `${p.name.name}` a type")
+      }
+      let t = if p.ty >= 0 { self.resolve_ty(p.ty) } else { "any" }
+      self.bind(p.name.name.clone(), t, false)
+      i += 1
+    }
+    let rt = if ret >= 0 { self.resolve_ty(ret) } else { "any" }
+    self.ret_stack.push(rt)
+    let prev_ld = self.lambda_depth
+    let prev_lc = self.lambda_cut
+    let prev_sd = self.scope_depth
+    let prev_lp = self.loops
+    let prev_hd = self.held
+    self.lambda_depth += 1
+    self.lambda_cut = cut
+    self.scope_depth = 0
+    self.loops = 0
+    self.held = 0
+    match body.clone() {
+      .Expr(e) => {
+        let g = self.expr(e, rt)
+        if rt != "any" and not self.fits(rt, g) {
+          let (elo, ehi) = self.span(e)
+          let msg = "expected `${self.show(rt)}`, found `${self.show(self.ground(g))}`"
+          self.err("E0101", elo, ehi, msg)
+        }
+      }
+      .Block(b) => self.walk_block(b)
+    }
+    self.lambda_depth = prev_ld
+    self.lambda_cut = prev_lc
+    self.scope_depth = prev_sd
+    self.loops = prev_lp
+    self.held = prev_hd
+    self.ret_stack.pop()
+    self.pop_depth()
+    return "fn"
+  }
+
+  fn fn_has_mut_or_take(self, fi: i64) -> bool {
+    if fi < 0 or fi >= self.fn_param_n.len() { return false }
+    let n = self.fn_param_n[fi]
+    if n <= 0 { return false }
+    let at = self.fn_param_at[fi]
+    var i = 0
+    while i < n {
+      let m = self.fn_modes[at + i]
+      if m == "m" or m == "t" { return true }
+      i += 1
+    }
+    return false
+  }
+
+  fn map_lit_key(self, id: i64) -> str {
+    if id < 0 or id >= self.tree.exprs.len() { return "" }
+    match self.tree.exprs[id].kind.clone() {
+      .Int(n) => return "i:${n}"
+      .Bool(b) => return "b:${b}"
+      .Str(ps) => {
+        if ps.len() == 1 {
+          match ps[0].clone() {
+            .Text(t) => return "s:${t}"
+            .Expr(_) => return ""
+          }
+        }
+        return ""
+      }
+      _ => return ""
+    }
+  }
+
+  fn is_narrowing(self, src: str, dst: str) -> bool {
+    if src == "i:i64" {
+      return dst == "i32" or dst == "i16" or dst == "i8" or dst == "u64" or dst == "u32" or dst == "u16" or dst == "u8" or dst == "usize"
+    }
+    if src == "i:u64" or src == "i:usize" {
+      return dst == "i64" or dst == "i32" or dst == "i16" or dst == "i8" or dst == "u32" or dst == "u16" or dst == "u8"
+    }
+    if src == "i:i32" {
+      return dst == "i16" or dst == "i8" or dst == "u32" or dst == "u16" or dst == "u8"
+    }
+    if src == "i:u32" {
+      return dst == "i32" or dst == "i16" or dst == "i8" or dst == "u16" or dst == "u8"
+    }
+    if src == "i:i16" { return dst == "i8" or dst == "u16" or dst == "u8" }
+    if src == "i:u16" { return dst == "i16" or dst == "i8" or dst == "u8" }
+    if src == "i:i8" { return dst == "u8" }
+    if src == "i:u8" { return dst == "i8" }
+    if src == "f:f64" { return dst == "f32" }
+    return false
+  }
+
+  fn spawn_target_ok(self, e: i64) -> bool {
+    if e < 0 or e >= self.tree.exprs.len() { return false }
+    match self.tree.exprs[e].kind.clone() {
+      .Call(callee, _) => {
+        if callee >= 0 and callee < self.tree.exprs.len() {
+          match self.tree.exprs[callee].kind.clone() {
+            .Name(n) => return builtin_ret(n) == ""
+            _ => return true
+          }
+        }
+        return false
+      }
+      .TyCall(callee, _, _) => {
+        if callee >= 0 and callee < self.tree.exprs.len() {
+          match self.tree.exprs[callee].kind.clone() {
+            .Name(n) => return builtin_ret(n) == ""
+            _ => return true
+          }
+        }
+        return false
+      }
+      .Lambda(ps, _, _) => return ps.len() == 0
+      _ => return false
+    }
+  }
+
+  fn expr(mut self, id: i64, hint: str) -> str {
+    if id < 0 or id >= self.tree.exprs.len() { return "bad" }
+    let lo = self.tree.exprs[id].lo
+    let hi = self.tree.exprs[id].hi
+    let k = self.tree.exprs[id].kind.clone()
+    match k {
+      .Int(n) => {
+        let h = numeric_hint(hint)
+        if h != "" {
+          if h.starts_with("i:") and not self.int_ok(h.slice(2, h.byte_len()), n, false) {
+            self.err("E0103", lo, hi, "number does not fit in `${self.show(h)}`")
+          }
+          return h
+        }
+        return "lit"
+      }
+      .Float(_) => {
+        if hint.starts_with("f:") { return hint }
+        return "flt"
+      }
+      .Str(parts) => return self.parts_ty(parts, lo, hi)
+      .Bool(_) => return "bool"
+      .Name(n) => {
+        if not self.known_name(n) {
+          self.err("E0100", lo, hi, "there is no variable named `${n}`")
+          return "bad"
+        }
+        let vi = self.lookup(n)
+        if vi >= 0 {
+          let vt = self.var_tys[vi]
+          if not self.placing and self.moved_has(vi) {
+            self.err("E0301", lo, hi, "`${n}` was already moved")
+          }
+          if self.spawn_depth > 0 and vi < self.spawn_cut and not self.sendable(vt) {
+            self.err("E0151", lo, hi, "a `${self.show(vt)}` cannot be given to a task")
+          }
+          if self.lambda_depth > 0 and self.lambda_depth != self.send_depth and vi < self.lambda_cut and not self.is_copy_ty(vt) and not self.sync_ty(vt) {
+            self.err("E0137", lo, hi, "a function value cannot keep `${n}`")
+          }
+          if self.taking and not self.placing and not self.is_copy_ty(vt) {
+            if self.guard_at >= 0 and vi >= self.guard_at {
+              self.err("E0303", lo, hi, "`${n}` cannot be moved while the guard is reading it")
+            } else if not self.var_owned[vi] {
+              self.err("E0302", lo, hi, "`${n}` is borrowed and cannot be moved")
+            } else {
+              if self.lock_has(vi) {
+                self.err("E0303", lo, hi, "`${n}` cannot be moved while it is being read")
+              }
+              self.moved_add(vi)
+            }
+          }
+          return vt
+        }
+        let fi = self.find_free(n)
+        if fi >= 0 and self.fn_has_mut_or_take(fi) {
+          self.err("E0139", lo, hi, "cannot use `${n}` as a value because it takes `mut` or `take`")
+        }
+        return self.name_ty(n)
+      }
+      .List(es) => return self.list_ty(es, hint)
+      .Repeat(elem, cnt) => {
+        let is_arr = hint.starts_with("arr(")
+        let eh = if hint.starts_with("list(") { self.unwrap(hint) } else if is_arr { self.arr_elem(hint) } else { "" }
+        let prev_take = self.taking
+        self.taking = true
+        let t = self.expr(elem, eh)
+        self.taking = prev_take
+        if eh != "" and eh != "any" and not self.fits(eh, t) {
+          let (elo, ehi) = self.span(elem)
+          let msg = "expected `${self.show(eh)}`, found `${self.show(self.ground(t))}`"
+          self.err("E0101", elo, ehi, msg)
+        }
+        let _c = self.expr(cnt, "i:i64")
+        let (cok, cv) = self.expr_const_i64(cnt)
+        if not cok or cv <= 0 or cv > 4096 {
+          let (clo, chi) = self.span(cnt)
+          self.err("E0157", clo, chi, "a fixed array needs a constant size from 1 to 4096")
+          return "bad"
+        }
+        if is_arr {
+          let want_n = self.arr_size(hint)
+          if want_n >= 0 and cv == want_n and self.fits(eh, t) {
+            return hint
+          }
+          return "arr(${self.ground(t)})(${cv})"
+        }
+        return "arr(${self.ground(t)})(${cv})"
+      }
+      .MapOf(pairs) => {
+        if pairs.len() == 0 and hint == "" {
+          self.err("E0117", lo, hi, "cannot infer the type of an empty map")
+          return "map(any)(any)"
+        }
+        let ps = if hint.starts_with("map(") { self.parts(hint, "map") } else { [] }
+        let kh = if ps.len() == 2 { ps[0] } else { "" }
+        let vh = if ps.len() == 2 { ps[1] } else { "" }
+        var k_acc = kh
+        var v_acc = vh
+        var seen_keys: [str] = []
+        let prev_take = self.taking
+        self.taking = true
+        var i = 0
+        while i < pairs.len() {
+          let p = pairs[i].clone()
+          let kt = self.expr(p.key, kh)
+          let vt = self.expr(p.val, vh)
+          let gkt = self.ground(kt)
+          if gkt != "any" and gkt != "bad" and not gkt.starts_with("gen(") and not self.keyable(gkt) {
+            let (klo, khi) = self.span(p.key)
+            self.err("E0129", klo, khi, "`${self.show(gkt)}` cannot be a map key")
+          }
+          if k_acc == "" {
+            k_acc = kt
+          } else {
+            let nk = self.lub(k_acc, kt)
+            if nk == "any" and k_acc != "any" and kt != "any" {
+              let (klo, khi) = self.span(p.key)
+              self.err("E0101", klo, khi, "expected `${self.show(self.ground(k_acc))}`, found `${self.show(gkt)}`")
+            }
+            k_acc = nk
+          }
+          if v_acc == "" {
+            v_acc = vt
+          } else {
+            let nv = self.lub(v_acc, vt)
+            if nv == "any" and v_acc != "any" and vt != "any" {
+              let (vlo, vhi) = self.span(p.val)
+              self.err("E0101", vlo, vhi, "expected `${self.show(self.ground(v_acc))}`, found `${self.show(self.ground(vt))}`")
+            }
+            v_acc = nv
+          }
+          let lk = self.map_lit_key(p.key)
+          if lk != "" {
+            var si = 0
+            while si < seen_keys.len() {
+              if seen_keys[si] == lk {
+                let (klo, khi) = self.span(p.key)
+                self.err("E0106", klo, khi, "duplicate key in map")
+              }
+              si += 1
+            }
+            seen_keys.push(lk)
+          }
+          i += 1
+        }
+        self.taking = prev_take
+        if hint.starts_with("map(") { return hint }
+        return "map(${self.ground(k_acc)})(${self.ground(v_acc)})"
+      }
+      .Sql(parts) => return self.sql_ty(parts, lo, hi)
+      .Html(parts) => return self.parts_ty(parts, lo, hi)
+      .Struct(idn, fields) => return self.struct_lit(idn, fields, hint)
+      .Tuple(es) => return self.tuple_ty(es, hint)
+      .Variant(owner, vn, args, _) => {
+        let prev_take = self.taking
+        self.taking = true
+        var i = 0
+        while i < args.len() {
+          let a = args[i].clone()
+          let _t = self.expr(a.expr, "")
+          i += 1
+        }
+        self.taking = prev_take
+        if hint.starts_with("opt(") and (vn.name == "None" or vn.name == "Some") { return hint }
+        match owner {
+          .Some(o) => {
+            if self.find_enum(o.name) >= 0 and not self.enum_has_var(o.name, vn.name) and self.find_method(o.name, vn.name.clone()) < 0 {
+              self.err("E0121", vn.lo, vn.hi, "`${o.name}` has no case `.${vn.name}`")
+            }
+          }
+          .None => {}
+        }
+        if hint.starts_with("name(") or hint.starts_with("app(") { return hint }
+        match owner {
+          .Some(o) => return "name(${o.name})"
+          .None => {}
+        }
+        return "any"
+      }
+      .Static(_, _) => return "any"
+      .Call(f, args) => return self.call_ret(id, f, args, hint)
+      .TyCall(f, _, args) => return self.call_ret(id, f, args, hint)
+      .Asm(tmpl, ops) => {
+        if self.cur_fi >= 0 and self.cur_fi < self.fn_cap_uses.len() {
+          self.fn_cap_uses[self.cur_fi] = self.fn_cap_uses[self.cur_fi] | 16
+          self.cap_site_caller.push(self.cur_fi)
+          self.cap_site_req.push(16)
+          self.cap_site_name.push("asm")
+          self.cap_site_lo.push(lo)
+          self.cap_site_hi.push(hi)
+        }
+        let _t = self.expr(tmpl, "str")
+        var i = 0
+        while i < ops.len() {
+          let op = ops[i].clone()
+          let _r = self.expr(op.reg, "str")
+          if op.expr >= 0 {
+            let _v = self.expr(op.expr, "")
+          }
+          i += 1
+        }
+        return "unit"
+      }
+      .Index(b, ix) => {
+        let prev_take = self.taking
+        let prev_place = self.placing
+        self.taking = false
+        self.placing = false
+        let bt = self.expr(b, "")
+        let it = self.expr(ix, "i:i64")
+        self.taking = prev_take
+        self.placing = prev_place
+        if bt == "str" {
+          self.err("E0102", lo, hi, "`[ ]` does not work on `str`")
+        }
+        if self.is_range_expr(ix) {
+          if bt != "str" and bt != "any" and bt != "bad" and not bt.starts_with("list(") {
+            self.err("E0102", lo, hi, "only a list can be sliced, not `${self.show(bt)}`")
+          }
+          return bt
+        }
+        if (bt.starts_with("list(") or bt.starts_with("arr(")) and (it == "str" or it == "bool") {
+          let (ilo, ihi) = self.span(ix)
+          self.err("E0101", ilo, ihi, "expected `i64`, found `${it}`")
+        }
+        if bt.starts_with("arr(") {
+          let (ok, idx) = self.expr_const_i64(ix)
+          let sz = self.arr_size(bt)
+          if ok and sz > 0 and (idx < 0 or idx >= sz) {
+            let (ilo, ihi) = self.span(ix)
+            self.err("E0158", ilo, ihi, "array index ${idx} is out of bounds for size ${sz}")
+          }
+        }
+        let res = self.index_ty(bt)
+        if prev_take and not prev_place and not self.is_copy_ty(res) and not bt.starts_with("name(Arena") and not bt.starts_with("app(Arena") {
+          self.err("E0302", lo, hi, "cannot move an element out of an indexed value")
+        }
+        return res
+      }
+      .Field(b, fname) => {
+        let prev_take = self.taking
+        let prev_place = self.placing
+        self.taking = false
+        self.placing = false
+        let bt = self.expr(b, "")
+        self.taking = prev_take
+        self.placing = prev_place
+        if bt == "mod" {
+          let mod_name = self.root_name(b)
+          let cidx = self.find_ext_const("${mod_name}.${fname.name}")
+          if cidx >= 0 {
+            if not self.ext_const_pub[cidx] {
+              self.err("E0131", fname.lo, fname.hi, "`${fname.name}` is private to its own file")
+            }
+            return self.ext_const_ty[cidx]
+          }
+          return "any"
+        }
+        let ft = self.field_access(bt, fname)
+        if prev_take and not prev_place and bt != "mod" and self.root_var(b) >= 0 and not ft.starts_with("gen(") and not self.is_copy_ty(ft) {
+          self.err("E0302", lo, hi, "cannot move field `${fname.name}` out of a value")
+        }
+        return ft
+      }
+      .Try(e) => {
+        if self.in_defer > 0 {
+          self.err("E0202", lo, hi, "`?` cannot be used inside `defer`; handle the error with `??`")
+        }
+        if self.cur_fi >= 0 and self.fn_fail[self.cur_fi] == "no" {
+          self.err("E0202", lo, hi, "`?` requires this function to declare `fails`")
+        }
+        let prev_f = self.fail_ok
+        self.fail_ok = true
+        let t = self.expr(e, hint)
+        self.fail_ok = prev_f
+        if hint != "" { return hint }
+        return t
+      }
+      .Neg(e) => {
+        let h = numeric_hint(hint)
+        if h.starts_with("i:") and self.is_int_lit(e) {
+          let (ok, n, _) = self.lit_int_parts(e)
+          if ok and not self.int_ok(h.slice(2, h.byte_len()), n, true) {
+            self.err("E0103", lo, hi, "number does not fit in `${self.show(h)}`")
+          }
+          return h
+        }
+        let t = self.expr(e, h)
+        if self.never_counts(t) {
+          self.err("E0102", lo, hi, "`-` does not work on `${self.show(t)}`")
+          return "any"
+        }
+        if h != "" and self.fits(h, t) { return h }
+        if t == "lit" or t == "flt" or t.starts_with("i:") or t.starts_with("f:") or t == "any" or t == "bad" or t == "never" {
+          return t
+        }
+        return "any"
+      }
+      .BitNot(e) => {
+        let t = self.expr(e, numeric_hint(hint))
+        if t == "lit" or t.starts_with("i:") { return t }
+        return "any"
+      }
+      .Not(e) => {
+        self.expect_bool(e)
+        return "bool"
+      }
+      .Bin(op, l, r) => {
+        if self.cmp_op(op) {
+          let prev_take = self.taking
+          self.taking = false
+          let lt = self.expr(l, "")
+          let rt = self.expr(r, "")
+          self.taking = prev_take
+          let left_kind = self.plain_kind(lt)
+          let right_kind = self.plain_kind(rt)
+          if left_kind != "" and right_kind != "" and left_kind != right_kind {
+            self.err("E0101", lo, hi, "expected `${self.show(self.ground(lt))}`, found `${self.show(self.ground(rt))}`")
+          }
+          if self.ord_op(op) and lt.starts_with("gen(") {
+            let gn = self.unwrap(lt)
+            if not self.has_bound(gn, "Ord") {
+              self.err("E0102", lo, hi, "cannot compare `${gn}` with `${op}` without `Ord`")
+            }
+          }
+          if (op == "==" or op == "!=") and lt.starts_with("shared(") {
+            let sn = self.struct_of(self.unwrap(lt))
+            if sn != "" and self.is_shared_cyclic(sn) {
+              self.err("E0102", lo, hi, "cannot compare cyclic `Shared<${sn}>` values")
+            }
+          }
+          if (op == "==" or op == "!=") and rt.starts_with("shared(") {
+            let sn = self.struct_of(self.unwrap(rt))
+            if sn != "" and self.is_shared_cyclic(sn) {
+              self.err("E0102", lo, hi, "cannot compare cyclic `Shared<${sn}>` values")
+            }
+          }
+          return "bool"
+        }
+        return self.arith(op, l, r, hint, lo, hi)
+      }
+      .And(l, r) => {
+        self.expect_bool(l)
+        self.expect_bool(r)
+        return "bool"
+      }
+      .Or(l, r) => {
+        self.expect_bool(l)
+        self.expect_bool(r)
+        return "bool"
+      }
+      .Coalesce(l, r) => {
+        let prev_f = self.fail_ok
+        self.fail_ok = true
+        let lt = self.expr(l, "")
+        self.fail_ok = prev_f
+        let rh = if lt.starts_with("opt(") { self.unwrap(lt) } else { hint }
+        let rt = self.expr(r, rh)
+        if hint != "" and self.fits(hint, rt) { return hint }
+        if lt.starts_with("opt(") and self.fits(self.unwrap(lt), rt) { return self.ground(self.unwrap(lt)) }
+        if self.fits(rt, lt) { return self.ground(rt) }
+        return "any"
+      }
+      .Range(l, r) => {
+        let a = self.expr(l, "i:i64")
+        let b = self.expr(r, "i:i64")
+        if a == "str" or a == "bool" {
+          let (elo, ehi) = self.span(l)
+          self.err("E0101", elo, ehi, "expected `i64`, found `${a}`")
+        }
+        if b == "str" or b == "bool" {
+          let (elo, ehi) = self.span(r)
+          self.err("E0101", elo, ehi, "expected `i64`, found `${b}`")
+        }
+        return "any"
+      }
+      .Cast(e, n) => {
+        let prev_take = self.taking
+        self.taking = false
+        let st = self.expr(e, "")
+        self.taking = prev_take
+        let (clo, chi) = self.span(id)
+        if not self.is_int_lit(e) and self.is_narrowing(self.ground(st), n) {
+          self.err("E0119", clo, chi, "`as` cannot turn `${self.show(self.ground(st))}` into `${n}` without losing information")
+        }
+        return self.ty_name(n, clo, chi)
+      }
+      .Match(scrut, arms) => return self.match_ty(scrut, arms, hint)
+      .Lambda(ps, ret, body) => return self.lambda_ty(ps, ret, body, hint, lo, hi)
+      .Comptime(body) => {
+        match body {
+          .Block(b) => {
+            self.walk_block(b)
+            return "any"
+          }
+          .Expr(ce) => return self.expr(ce, hint)
+        }
+      }
+      .Spawn(e) => {
+        if self.scope_depth == 0 {
+          self.err("E0150", lo, hi, "`spawn` only works inside a `scope { }` block")
+        }
+        if self.held > 0 {
+          self.err("E0154", lo, hi, "cannot `spawn` inside a `with` block")
+        }
+        if not self.spawn_target_ok(e) {
+          self.err("E0155", lo, hi, "`spawn` needs a function call or `{ ... }`")
+        }
+        let prev_sd = self.spawn_depth
+        let prev_sc = self.spawn_cut
+        let prev_f = self.fail_ok
+        self.spawn_depth += 1
+        self.spawn_cut = self.var_names.len()
+        self.fail_ok = true
+        let prev_send = self.send_depth
+        if e >= 0 and e < self.tree.exprs.len() {
+          match self.tree.exprs[e].kind.clone() {
+            .Lambda(_, _, _) => { self.send_depth = self.lambda_depth + 1 }
+            _ => {}
+          }
+        }
+        let t = self.expr(e, "")
+        self.send_depth = prev_send
+        self.fail_ok = prev_f
+        self.spawn_depth = prev_sd
+        self.spawn_cut = prev_sc
+        return "task(${t})"
+      }
+      .With(e, ident, body) => {
+        let et = self.expr(e, "")
+        var inner = "any"
+        if et.starts_with("mutex(") or et.starts_with("shared(") {
+          inner = self.unwrap(et)
+        } else if et != "any" and et != "bad" and not et.starts_with("gen(") {
+          self.err("E0100", lo, hi, "`with` only works on `Mutex` or `Shared`")
+        }
+        self.depth += 1
+        self.held += 1
+        self.bind_own(ident.name.clone(), inner, true, false)
+        self.arm_body(body, hint)
+        self.held -= 1
+        self.pop_depth()
+        if hint != "" { return hint }
+        return "any"
+      }
+      .Bad => return "bad"
+    }
+  }
+}
+
+fn parse_index(s: str) -> i64 {
+  if s.byte_len() == 0 { return -1 }
+  var n = 0
+  var i = 0
+  while i < s.byte_len() {
+    let b = s.byte_at(i)
+    if b < 48 or b > 57 { return -1 }
+    n = n * 10 + ((b as i64) - 48)
+    i += 1
+  }
+  return n
+}
+
+pub fn check_text(text: str) -> [lexer.Diag] {
+  let wm = words.build_word_map()
+  var ds: [lexer.Diag] = []
+  let tree = parser.parse(text, 0, wm, mut ds)
+  if hard_parse(ds) { return ds }
+  var c = Check.new(take tree)
+  c.run()
+  var i = 0
+  while i < c.ds.len() {
+    ds.push(c.ds[i].clone())
+    i += 1
+  }
+  return ds
+}
+
+fn diag_has(ds: [lexer.Diag], code: str) -> bool {
+  for d in ds {
+    if d.code == code { return true }
+  }
+  return false
+}
+
+test "arena escape and extern c checks" {
+  assert diag_has(check_text("fn bad() -> Arena<i64> { arena a { return a } }\n"), "E0156")
+  assert diag_has(check_text("extern \"C\" {\n  library \"-shared\"\n  header \"math.h\"\n  fn f()\n}\n"), "E0136")
+  assert diag_has(check_text("struct Point { x: i64 }\nextern \"C\" {\n  header \"stdio.h\"\n  fn puts(p: Point) -> i32\n}\n"), "E0135")
+  assert diag_has(check_text("extern \"C\" {\n  header \"math.h\"\n  fn sqrt(x: f64) -> f64\n}\nfn main() { print(sqrt(4.0)) }\n"), "E0134")
+}
+
+test "capability needs and error checks" {
+  assert diag_has(check_text("import std.fs\nfn bad() -> bool needs Net { return fs.exists(\"a\") }\n"), "E0170")
+  assert diag_has(check_text("import std.env\nfn bad() -> str needs Pure { return env.get(\"H\") ?? \"\" }\n"), "E0170")
+  assert diag_has(check_text("import std.fs\nfn leaf() -> bool needs Fs { return fs.exists(\"a\") }\nfn mid() -> bool { return leaf() }\n"), "E0170")
+  assert diag_has(check_text("enum Bad { No }\nfn read() -> i64 fails Bad { return 1 }\nfn main() { read() catch e { print(e) } }\n"), "E0015")
+  assert diag_has(check_text("enum AppError { Other(str) }\nfn a(x: bool) -> i64 fails IoError | AppError { if x { fail .Other(\"m\") }\n return 1 }\n"), "E0121")
+}
+
+test "guard moves array sizes tasks and missing else" {
+  assert diag_has(check_text("fn eat(take xs: [str]) -> bool { return xs.is_empty() }\nfn main() { match [\"q\"] {\n v if eat(take v) => print(\"1\")\n _ => print(\"2\")\n } }\n"), "E0303")
+  assert diag_has(check_text("fn main() { let a: [i64; 4] = [1, 2, 3]\n print(a) }\n"), "E0123")
+  assert diag_has(check_text("fn keep<T>(x: T) { scope { spawn { print(x) } } }\nfn main() { keep(1) }\n"), "E0151")
+  assert diag_has(check_text("fn main() { let w = if true { 1 }\n print(w) }\n"), "E0010")
+  assert check_text("fn main() { let xs = [1]\n scope { spawn { print(xs) } } }\n").is_empty()
+  assert check_text("fn f(v: i64) { let b = u8.from(v) catch _e { return }\n let c: u8 = b\n print(c) }\nfn main() { f(1) }\n").is_empty()
+}
+
+test "moves and aliasing" {
+  assert diag_has(check_text("fn main() { let a = [1]\n let b = a\n print(a, b) }\n"), "E0301")
+  assert diag_has(check_text("fn eat(take xs: [i64]) {}\nfn main() { let a = [1]\n for _ in 0..2 { eat(take a) } }\n"), "E0301")
+  assert diag_has(check_text("fn both(mut a: [i64], b: [i64]) {}\nfn main() { var a = [1]\n both(mut a, a) }\n"), "E0303")
+  assert diag_has(check_text("fn main() { var a = [1]\n for x in a { a.push(x) } }\n"), "E0303")
+}
+
+test "dropping one entry keeps the order of the rest" {
+  var v = [1, 2, 3, 4]
+  drop_at(mut v, 1)
+  assert v.len() == 3 and v[0] == 1 and v[1] == 3 and v[2] == 4
+  drop_at(mut v, 2)
+  assert v.len() == 2 and v[1] == 3
+}
+
+test "generics exhaustiveness privacy and tasks" {
+  assert diag_has(check_text("fn deeper<T>(x: T, n: i64) { if n > 0 { deeper([x.clone()], n - 1) } }\n"), "E0107")
+  assert diag_has(check_text("enum Color { Red, Green, Blue(i64?) }\nfn main() { let c = Color.Blue(.None)\n match c { .Red | .Green => print(1)\n .Blue(.Some(_)) => print(2) } }\n"), "E0126")
+  assert diag_has(check_text("import std.net\nfn main() { let f = net.Conn { id: 1 } }\n"), "E0131")
+  assert diag_has(check_text("import std.db\nfn main() { let q = db.Sql { text: \"x\", kinds: \"\", values: [] } }\n"), "E0131")
+  assert diag_has(check_text("import std.db\nfn main() fails IoError { let c = db.open(\":memory:\")?\n c.exec(\"SELECT 1\")? }\n"), "E0101")
+  assert diag_has(check_text("import std.nowhere\nfn main() {}\n"), "E0109")
+  assert diag_has(check_text("fn main() { let m = Mutex.new([1])\n var out: [i64] = []\n m.with(fn(mut xs) => { out = xs }) }\n"), "E0302")
+  assert diag_has(check_text("fn main() { var k = [[1]]\n let m = Mutex.new([1])\n m.with(fn(mut xs) => { k.push(xs) }) }\n"), "E0302")
+  assert diag_has(check_text("fn main() { let xs = [1]\n xs.with(fn(mut n) => { n.push(2) }) }\n"), "E0100")
+  assert diag_has(check_text("enum Bad { Odd }\nfn half(n: i64) -> i64 fails Bad { fail Bad.Odd }\nfn main() { scope { let t = spawn half(3) } }\n"), "E0153")
+}
+
+test "standard modules are known and their parse calls can fail" {
+  for name in ["cli", "diff", "dns", "fsm", "ini", "markdown", "mime", "mqtt", "oauth", "otp", "redis", "template", "uuid", "decimal"] {
+    assert check_text("import std.${name}\nfn main() {}\n").is_empty()
+  }
+  assert diag_has(check_text("import std.sys\nfn main() {}\n"), "E0109")
+  assert diag_has(check_text("import std.redis\nfn main() { let r = redis.decode(\"x\") }\n"), "E0201")
+  assert diag_has(check_text("import std.otp\nfn main() { let r = otp.base32_decode(\"x\") }\n"), "E0201")
+  assert check_text("import std.redis\nfn main() { let r = redis.decode(\"x\") catch _e { return } }\n").is_empty()
+}
+
+test "remainder is refused on floats" {
+  assert diag_has(check_text("fn main() { let a = 2.5\n print(a % 2.0) }\n"), "E0102")
+  assert not diag_has(check_text("fn main() { let a = 7\n print(a % 2) }\n"), "E0102")
+}
+
+test "defer cannot leave or use question mark" {
+  assert diag_has(check_text("fn f() -> i64 fails ParseError {\n  return i64.parse(\"1\")?\n}\nfn g() fails ParseError {\n  defer print(f()?)\n}\n"), "E0202")
+  assert diag_has(check_text("fn g() {\n  while true {\n    defer match 1 {\n      _ => { break }\n    }\n  }\n}\n"), "E0202")
+}
+
+fn signed_of(neg: bool, n: u64) -> i64 {
+  let v = i64.from(n) ?? 0
+  if neg { return 0 - v }
+  return v
+}

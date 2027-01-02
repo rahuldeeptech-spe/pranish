@@ -1,0 +1,9 @@
+enum Color { Red, Green, Blue(i64?) }
+
+fn main() {
+  let c = Color.Blue(.None)
+  match c {
+    .Red | .Green => print("no")
+    .Blue(.Some(_)) => print("yes")
+  }
+}

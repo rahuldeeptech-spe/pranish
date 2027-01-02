@@ -1,0 +1,116 @@
+struct Node {
+  name: str
+  parent: Weak<Node>?
+  children: [Shared<Node>]
+}
+
+struct Link {
+  label: str
+  next: Shared<Link>?
+}
+
+enum StepErr {
+  Stopped
+}
+
+fn make_gone() -> Weak<str> {
+  let tmp = Shared.new("ephemeral")
+  return tmp.weak()
+}
+
+fn check_step(fail_it: bool) -> str fails StepErr {
+  if fail_it { fail .Stopped }
+  return "ok"
+}
+
+fn early_return_test(stop: bool, keep: Shared<i64>, mut out: [Weak<i64>]) -> i64 {
+  let local = Shared.new(99)
+  out.push(local.weak())
+  let w = keep.weak()
+  if stop {
+    let got = w.upgrade() else { return -1 }
+    return got.get()
+  }
+  return local.get()
+}
+
+fn push_and_fail(mut out: [Weak<str>], fail_it: bool) -> str fails StepErr {
+  let s = Shared.new("held")
+  out.push(s.weak())
+  let tag = check_step(fail_it)?
+  return "${s.get()}:${tag}"
+}
+
+fn read_shared<T>(s: Shared<T>) -> T {
+  return s.get()
+}
+
+fn main() {
+  let a = Shared.new([1, 2])
+  let b = a.clone()
+  a.with(fn(mut xs) => { xs.push(3) })
+  print(a.get(), b.get())
+
+  b.set([10, 20])
+  print(a.get(), b.get())
+
+  let c = b
+  c.with(fn(mut xs) => { xs.push(30) })
+  print(a.get(), c.get())
+
+  let w_live = a.weak()
+  match w_live.upgrade() {
+    .Some(got) => print(got.get())
+    .None => print("missing")
+  }
+
+  let w_gone = make_gone()
+  print(w_gone.upgrade() == .None)
+
+  let root = Shared.new(Node { name: "root", parent: .None, children: [] })
+  let child = Shared.new(Node { name: "leaf", parent: root.weak(), children: [] })
+  root.with(fn(mut r) => { r.children.push(child.clone()) })
+
+  var seen_parent = "none"
+  child.with(fn(mut n) => {
+    match n.parent {
+      .Some(pw) => {
+        match pw.upgrade() {
+          .Some(p) => { seen_parent = p.get().name }
+          .None => { seen_parent = "gone" }
+        }
+      }
+      .None => {}
+    }
+  })
+  print(seen_parent, root)
+
+  let l1 = Shared.new(Link { label: "one", next: .None })
+  let l2 = Shared.new(Link { label: "two", next: l1.clone() })
+  l1.with(fn(mut n) => { n.next = l2.clone() })
+  print(l1)
+  l1.with(fn(mut n) => { n.next = .None })
+
+  let x1 = Shared.new(10)
+  let x2 = Shared.new(10)
+  let x3 = Shared.new(20)
+  print(x1 == x2, x1 != x3, x1 == x1)
+
+  var weak_list: [Weak<i64>] = []
+  let k = Shared.new(42)
+  print(early_return_test(true, k, mut weak_list), early_return_test(false, k, mut weak_list), read_shared(k))
+  print(weak_list[0].upgrade() == .None, weak_list[1].upgrade() == .None)
+
+  var err_weaks: [Weak<str>] = []
+  let res_ok = push_and_fail(mut err_weaks, false) catch _e {
+    print("unexpected")
+    return
+  }
+  print(res_ok, err_weaks[0].upgrade() == .None)
+
+  let res_err = push_and_fail(mut err_weaks, true) catch _e {
+    print("failed cleanly", err_weaks[1].upgrade() == .None)
+    return
+  }
+  print(res_err)
+}

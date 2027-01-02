@@ -1,0 +1,6 @@
+14 Add([Num(4), Neg([Num(1)]), Named("ten", false), Named("a", true), Neg([])])
+zero
+few
+many
+minus 4
+-1 5 -2 113

@@ -1,0 +1,405 @@
+import std.sys
+
+const SECONDS_PER_MINUTE: i64 = 60
+const SECONDS_PER_HOUR: i64 = 3600
+const SECONDS_PER_DAY: i64 = 86400
+const NS_PER_MS: i64 = 1000000
+const NS_PER_SECOND: i64 = 1000000000
+const DAYS_PER_400_YEARS: i64 = 146097
+const DAYS_TO_1970: i64 = 719468
+
+pub enum Weekday {
+  Monday
+  Tuesday
+  Wednesday
+  Thursday
+  Friday
+  Saturday
+  Sunday
+}
+
+pub struct DateTime {
+  pub year: i64
+  pub month: i64
+  pub day: i64
+  pub hour: i64
+  pub minute: i64
+  pub second: i64
+  pub weekday: Weekday
+}
+
+pub struct Clock {
+  start_ns: i64
+}
+
+fn floor_div(a: i64, b: i64) -> i64 {
+  if b == 0 { return 0 }
+  var q = a / b
+  if a % b != 0 and a < 0 { q -= 1 }
+  return q
+}
+
+fn weekday_from_days(days: i64) -> Weekday {
+  var wd = (days + 3) % 7
+  if wd < 0 { wd += 7 }
+  return match wd {
+    0 => .Monday
+    1 => .Tuesday
+    2 => .Wednesday
+    3 => .Thursday
+    4 => .Friday
+    5 => .Saturday
+    _ => .Sunday
+  }
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+  let y = year - if month <= 2 { 1 } else { 0 }
+  let era = floor_div(y, 400)
+  let yoe = y - era * 400
+  let m = month + if month <= 2 { 9 } else { -3 }
+  let doy = (153 * m + 2) / 5 + day - 1
+  let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+  return era * DAYS_PER_400_YEARS + doe - DAYS_TO_1970
+}
+
+fn datetime_from_days(days: i64, hour: i64, minute: i64, second: i64) -> DateTime {
+  let z = days + DAYS_TO_1970
+  let era = floor_div(z, DAYS_PER_400_YEARS)
+  let doe = z - era * DAYS_PER_400_YEARS
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let y = yoe + era * 400
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp = (5 * doy + 2) / 153
+  let day = doy - (153 * mp + 2) / 5 + 1
+  let month = mp + if mp < 10 { 3 } else { -9 }
+  let year = y + if month <= 2 { 1 } else { 0 }
+  return DateTime {
+    year: year
+    month: month
+    day: day
+    hour: hour
+    minute: minute
+    second: second
+    weekday: weekday_from_days(days)
+  }
+}
+
+fn pad2(n: i64) -> str {
+  if n >= 0 and n < 10 { return "0${n}" }
+  return "${n}"
+}
+
+fn pad4(n: i64) -> str {
+  if n < 0 {
+    if n == -9223372036854775808 { return "-9223372036854775808" }
+    let pos = -n
+    return "-${pad4(pos)}"
+  }
+  if n < 10 { return "000${n}" }
+  if n < 100 { return "00${n}" }
+  if n < 1000 { return "0${n}" }
+  return "${n}"
+}
+
+fn parse_digits(text: str, from: i64, count: i64) -> i64? {
+  if from < 0 or count < 0 or from + count > text.byte_len() { return .None }
+  var value = 0
+  for i in from..from + count {
+    let c = text.byte_at(i) as i64
+    if c < 48 or c > 57 { return .None }
+    value = value * 10 + c - 48
+  }
+  return value
+}
+
+pub fn is_leap_year(year: i64) -> bool {
+  return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+}
+
+pub fn days_in_month(year: i64, month: i64) -> i64 {
+  return match month {
+    1 | 3 | 5 | 7 | 8 | 10 | 12 => 31
+    4 | 6 | 9 | 11 => 30
+    2 => if is_leap_year(year) { 29 } else { 28 }
+    _ => 0
+  }
+}
+
+pub fn is_valid_date(year: i64, month: i64, day: i64) -> bool {
+  if month < 1 or month > 12 { return false }
+  if day < 1 or day > days_in_month(year, month) { return false }
+  return true
+}
+
+pub fn is_valid_time(hour: i64, minute: i64, second: i64) -> bool {
+  if hour < 0 or hour > 23 { return false }
+  if minute < 0 or minute > 59 { return false }
+  if second < 0 or second > 59 { return false }
+  return true
+}
+
+pub fn now_ms() -> i64 {
+  return sys.now_ms()
+}
+
+pub fn sleep_ms(ms: i64) {
+  if ms > 0 { sys.sleep_ms(ms) }
+}
+
+pub fn monotonic_ms() -> i64 {
+  return sys.mono_ns() / NS_PER_MS
+}
+
+pub fn monotonic_ns() -> i64 {
+  return sys.mono_ns()
+}
+
+pub fn clock() -> Clock {
+  return Clock { start_ns: sys.mono_ns() }
+}
+
+pub fn from_unix(seconds: i64) -> DateTime {
+  let days = floor_div(seconds, SECONDS_PER_DAY)
+  var sod = seconds % SECONDS_PER_DAY
+  if sod < 0 { sod += SECONDS_PER_DAY }
+  let hour = sod / SECONDS_PER_HOUR
+  let rem = sod % SECONDS_PER_HOUR
+  let minute = rem / SECONDS_PER_MINUTE
+  let second = rem % SECONDS_PER_MINUTE
+  return datetime_from_days(days, hour, minute, second)
+}
+
+pub fn from_unix_ms(ms: i64) -> DateTime {
+  return from_unix(floor_div(ms, 1000))
+}
+
+pub fn now() -> DateTime {
+  return from_unix_ms(sys.now_ms())
+}
+
+pub fn local_offset_at(unix_seconds: i64) -> i64 {
+  return sys.local_offset_s(unix_seconds)
+}
+
+pub fn local_offset_seconds() -> i64 {
+  return sys.local_offset_s(floor_div(sys.now_ms(), 1000))
+}
+
+pub fn from_unix_local(seconds: i64) -> DateTime {
+  return from_unix(seconds + sys.local_offset_s(seconds))
+}
+
+pub fn now_local() -> DateTime {
+  return from_unix_local(floor_div(sys.now_ms(), 1000))
+}
+
+pub fn from_parts(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64) -> DateTime fails ParseError {
+  if not is_valid_date(year, month, day) or not is_valid_time(hour, minute, second) {
+    fail .Invalid("${pad4(year)}-${pad2(month)}-${pad2(day)} ${pad2(hour)}:${pad2(minute)}:${pad2(second)}")
+  }
+  let days = days_from_civil(year, month, day)
+  return DateTime {
+    year: year
+    month: month
+    day: day
+    hour: hour
+    minute: minute
+    second: second
+    weekday: weekday_from_days(days)
+  }
+}
+
+pub fn parse(text: str) -> DateTime fails ParseError {
+  if text.byte_len() != 19 { fail .Invalid(text) }
+  if text.byte_at(4) != 45 or text.byte_at(7) != 45 or text.byte_at(10) != 32 or text.byte_at(13) != 58 or text.byte_at(16) != 58 {
+    fail .Invalid(text)
+  }
+  let year = parse_digits(text, 0, 4) else { fail .Invalid(text) }
+  let month = parse_digits(text, 5, 2) else { fail .Invalid(text) }
+  let day = parse_digits(text, 8, 2) else { fail .Invalid(text) }
+  let hour = parse_digits(text, 11, 2) else { fail .Invalid(text) }
+  let minute = parse_digits(text, 14, 2) else { fail .Invalid(text) }
+  let second = parse_digits(text, 17, 2) else { fail .Invalid(text) }
+  return from_parts(year, month, day, hour, minute, second)?
+}
+
+pub fn diff_seconds(a: DateTime, b: DateTime) -> i64 {
+  return a.unix() - b.unix()
+}
+
+pub fn days_between(a: DateTime, b: DateTime) -> i64 {
+  return floor_div(a.unix() - b.unix(), SECONDS_PER_DAY)
+}
+
+pub fn weekday_from_number(n: i64) -> Weekday {
+  let m = ((n - 1) % 7 + 7) % 7
+  return match m {
+    0 => .Monday
+    1 => .Tuesday
+    2 => .Wednesday
+    3 => .Thursday
+    4 => .Friday
+    5 => .Saturday
+    _ => .Sunday
+  }
+}
+
+impl Weekday {
+  pub fn number(self) -> i64 {
+    return match self {
+      .Monday => 1
+      .Tuesday => 2
+      .Wednesday => 3
+      .Thursday => 4
+      .Friday => 5
+      .Saturday => 6
+      .Sunday => 7
+    }
+  }
+
+  pub fn name(self) -> str {
+    return match self {
+      .Monday => "Monday"
+      .Tuesday => "Tuesday"
+      .Wednesday => "Wednesday"
+      .Thursday => "Thursday"
+      .Friday => "Friday"
+      .Saturday => "Saturday"
+      .Sunday => "Sunday"
+    }
+  }
+
+  pub fn short_name(self) -> str {
+    return match self {
+      .Monday => "Mon"
+      .Tuesday => "Tue"
+      .Wednesday => "Wed"
+      .Thursday => "Thu"
+      .Friday => "Fri"
+      .Saturday => "Sat"
+      .Sunday => "Sun"
+    }
+  }
+
+  pub fn is_weekend(self) -> bool {
+    return self == .Saturday or self == .Sunday
+  }
+}
+
+impl DateTime {
+  pub fn now() -> DateTime {
+    return from_unix_ms(sys.now_ms())
+  }
+
+  pub fn now_local() -> DateTime {
+    return now_local()
+  }
+
+  pub fn from_unix(seconds: i64) -> DateTime {
+    return from_unix(seconds)
+  }
+
+  pub fn to_local(self) -> DateTime {
+    return from_unix_local(self.unix())
+  }
+
+  pub fn from_parts(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64) -> DateTime fails ParseError {
+    return from_parts(year, month, day, hour, minute, second)?
+  }
+
+  pub fn parse(text: str) -> DateTime fails ParseError {
+    return parse(text)?
+  }
+
+  pub fn unix(self) -> i64 {
+    let days = days_from_civil(self.year, self.month, self.day)
+    return days * SECONDS_PER_DAY + self.hour * SECONDS_PER_HOUR + self.minute * SECONDS_PER_MINUTE + self.second
+  }
+
+  pub fn format_date(self) -> str {
+    return "${pad4(self.year)}-${pad2(self.month)}-${pad2(self.day)}"
+  }
+
+  pub fn format_time(self) -> str {
+    return "${pad2(self.hour)}:${pad2(self.minute)}:${pad2(self.second)}"
+  }
+
+  pub fn format(self) -> str {
+    return "${self.format_date()} ${self.format_time()}"
+  }
+
+  pub fn add_seconds(self, seconds: i64) -> DateTime {
+    return from_unix(self.unix() + seconds)
+  }
+
+  pub fn add_minutes(self, minutes: i64) -> DateTime {
+    return from_unix(self.unix() + minutes * SECONDS_PER_MINUTE)
+  }
+
+  pub fn add_hours(self, hours: i64) -> DateTime {
+    return from_unix(self.unix() + hours * SECONDS_PER_HOUR)
+  }
+
+  pub fn add_days(self, days: i64) -> DateTime {
+    let total = days_from_civil(self.year, self.month, self.day) + days
+    return datetime_from_days(total, self.hour, self.minute, self.second)
+  }
+
+  pub fn diff_seconds(self, other: DateTime) -> i64 {
+    return self.unix() - other.unix()
+  }
+
+  pub fn start_of_day(self) -> DateTime {
+    return DateTime {
+      year: self.year
+      month: self.month
+      day: self.day
+      hour: 0
+      minute: 0
+      second: 0
+      weekday: self.weekday
+    }
+  }
+
+  pub fn end_of_day(self) -> DateTime {
+    return DateTime {
+      year: self.year
+      month: self.month
+      day: self.day
+      hour: 23
+      minute: 59
+      second: 59
+      weekday: self.weekday
+    }
+  }
+
+  pub fn is_weekend(self) -> bool {
+    return self.weekday == .Saturday or self.weekday == .Sunday
+  }
+
+}
+
+impl Clock {
+  pub fn start() -> Clock {
+    return Clock { start_ns: sys.mono_ns() }
+  }
+
+  pub fn elapsed_ns(self) -> i64 {
+    let d = sys.mono_ns() - self.start_ns
+    if d < 0 { return 0 }
+    return d
+  }
+
+  pub fn elapsed_ms(self) -> i64 {
+    return self.elapsed_ns() / NS_PER_MS
+  }
+
+  pub fn elapsed_seconds(self) -> f64 {
+    return self.elapsed_ns().to_f64() / NS_PER_SECOND.to_f64()
+  }
+
+  pub fn reset(mut self) {
+    self.start_ns = sys.mono_ns()
+  }
+}

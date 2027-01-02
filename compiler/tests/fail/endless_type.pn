@@ -1,0 +1,5 @@
+struct Node<T> { next: [Node<[T]>] }
+
+fn f(n: Node<i64>) {}
+
+fn main() {}

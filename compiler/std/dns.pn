@@ -1,0 +1,205 @@
+import std.sys
+
+pub struct DnsQuestion {
+  pub name: str
+  pub qtype: i64
+  pub qclass: i64
+}
+
+pub struct DnsRecord {
+  pub name: str
+  pub rtype: i64
+  pub rclass: i64
+  pub ttl: i64
+  pub rdata: [u8]
+}
+
+pub struct DnsPacket {
+  pub id: i64
+  pub flags: i64
+  pub questions: [DnsQuestion]
+  pub answers: [DnsRecord]
+}
+
+pub struct NameDecode {
+  pub name: str
+  pub next_offset: i64
+}
+
+fn to_u8(v: i64) -> u8 {
+  return u8.from(v % 256) ?? 0
+}
+
+fn push_u16(mut out: [u8], v: i64) {
+  out.push(to_u8(v / 256))
+  out.push(to_u8(v))
+}
+
+fn push_u32(mut out: [u8], v: i64) {
+  out.push(to_u8(v / 16777216))
+  out.push(to_u8(v / 65536))
+  out.push(to_u8(v / 256))
+  out.push(to_u8(v))
+}
+
+fn read_u16(buf: [u8], off: i64) -> i64 {
+  if off < 0 or off + 1 >= buf.len() { return 0 }
+  return (buf[off] as i64) * 256 + (buf[off + 1] as i64)
+}
+
+fn read_u32(buf: [u8], off: i64) -> i64 {
+  if off < 0 or off + 3 >= buf.len() { return 0 }
+  return (buf[off] as i64) * 16777216 + (buf[off + 1] as i64) * 65536 + (buf[off + 2] as i64) * 256 + (buf[off + 3] as i64)
+}
+
+fn encode_name(mut out: [u8], name: str) {
+  let labels = name.split(".")
+  for lb in labels {
+    let n = lb.byte_len()
+    if n == 0 { continue }
+    out.push(to_u8(n))
+    var i: i64 = 0
+    while i < n {
+      out.push(lb.byte_at(i))
+      i = i + 1
+    }
+  }
+  out.push(0)
+}
+
+pub fn decode_name(buf: [u8], start: i64) -> NameDecode fails ParseError {
+  var labels: [str] = []
+  var off = start
+  var end_off: i64 = -1
+  var jumps: i64 = 0
+  while true {
+    if off >= buf.len() { fail .Invalid("truncated dns name") }
+    let len = buf[off] as i64
+    if len == 0 {
+      if end_off < 0 { end_off = off + 1 }
+      break
+    }
+    if len >= 192 {
+      if off + 1 >= buf.len() { fail .Invalid("truncated dns ptr") }
+      let ptr = (len - 192) * 256 + (buf[off + 1] as i64)
+      if end_off < 0 { end_off = off + 2 }
+      off = ptr
+      jumps = jumps + 1
+      if jumps > 16 { fail .Invalid("dns compression loop") }
+      continue
+    }
+    if off + 1 + len > buf.len() { fail .Invalid("truncated dns label") }
+    var lb: [u8] = []
+    var i: i64 = 0
+    while i < len {
+      lb.push(buf[off + 1 + i])
+      i = i + 1
+    }
+    labels.push(sys.bytes_to_str(lb) ?? "")
+    off = off + 1 + len
+  }
+  var joined = ""
+  var k: i64 = 0
+  while k < labels.len() {
+    let cur = labels[k]
+    if k > 0 {
+      joined = "${joined}.${cur}"
+    } else {
+      joined = cur
+    }
+    k = k + 1
+  }
+  return NameDecode { name: joined, next_offset: end_off }
+}
+
+pub fn encode_query(id: i64, name: str, qtype: i64) -> [u8] {
+  var out: [u8] = []
+  push_u16(mut out, id)
+  push_u16(mut out, 256)
+  push_u16(mut out, 1)
+  push_u16(mut out, 0)
+  push_u16(mut out, 0)
+  push_u16(mut out, 0)
+  encode_name(mut out, name)
+  push_u16(mut out, qtype)
+  push_u16(mut out, 1)
+  return out
+}
+
+pub fn encode_a_response(id: i64, name: str, ttl: i64, ip4: [u8]) -> [u8] {
+  var out: [u8] = []
+  push_u16(mut out, id)
+  push_u16(mut out, 33152)
+  push_u16(mut out, 1)
+  push_u16(mut out, 1)
+  push_u16(mut out, 0)
+  push_u16(mut out, 0)
+  encode_name(mut out, name)
+  push_u16(mut out, 1)
+  push_u16(mut out, 1)
+  out.push(192)
+  out.push(12)
+  push_u16(mut out, 1)
+  push_u16(mut out, 1)
+  push_u32(mut out, ttl)
+  push_u16(mut out, 4)
+  var i: i64 = 0
+  while i < 4 and i < ip4.len() {
+    out.push(ip4[i])
+    i = i + 1
+  }
+  return out
+}
+
+pub fn decode_packet(buf: [u8]) -> DnsPacket fails ParseError {
+  if buf.len() < 12 { fail .Invalid("dns packet shorter than 12 bytes") }
+  let id = read_u16(buf, 0)
+  let flags = read_u16(buf, 2)
+  let qdcount = read_u16(buf, 4)
+  let ancount = read_u16(buf, 6)
+  var off: i64 = 12
+  var qs: [DnsQuestion] = []
+  var qi: i64 = 0
+  while qi < qdcount {
+    let nd = decode_name(buf, off)?
+    off = nd.next_offset
+    if off + 4 > buf.len() { fail .Invalid("truncated dns question") }
+    let qt = read_u16(buf, off)
+    let qc = read_u16(buf, off + 2)
+    off = off + 4
+    qs.push(DnsQuestion { name: nd.name, qtype: qt, qclass: qc })
+    qi = qi + 1
+  }
+  var ans: [DnsRecord] = []
+  var ai: i64 = 0
+  while ai < ancount {
+    let nd = decode_name(buf, off)?
+    off = nd.next_offset
+    if off + 10 > buf.len() { fail .Invalid("truncated dns rr") }
+    let rt = read_u16(buf, off)
+    let rc = read_u16(buf, off + 2)
+    let ttl = read_u32(buf, off + 4)
+    let rdlen = read_u16(buf, off + 8)
+    off = off + 10
+    if off + rdlen > buf.len() { fail .Invalid("truncated dns rdata") }
+    var rdata: [u8] = []
+    var k: i64 = 0
+    while k < rdlen {
+      rdata.push(buf[off + k])
+      k = k + 1
+    }
+    off = off + rdlen
+    ans.push(DnsRecord { name: nd.name, rtype: rt, rclass: rc, ttl: ttl, rdata: rdata })
+    ai = ai + 1
+  }
+  return DnsPacket { id: id, flags: flags, questions: qs, answers: ans }
+}
+
+pub fn format_ipv4(r: [u8]) -> str {
+  if r.len() < 4 { return "" }
+  let a = r[0] as i64
+  let b = r[1] as i64
+  let c = r[2] as i64
+  let d = r[3] as i64
+  return "${a}.${b}.${c}.${d}"
+}

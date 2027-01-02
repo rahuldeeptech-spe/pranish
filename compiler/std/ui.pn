@@ -1,0 +1,246 @@
+import std.crypto
+import std.env
+import std.draft
+import std.http
+import std.json
+import std.process
+import std.sys
+
+const KEEPER: str = "<script id='keeper'>const f=document.forms[0];let dirty=false,sent=false,timer;const keep=()=>{if(dirty&&!sent)navigator.sendBeacon(location.pathname+'/draft',new URLSearchParams(new FormData(f)))};const d=f.dataset.draft?JSON.parse(f.dataset.draft):null;if(d){for(const k in d){const e=f.elements['f:'+k];if(e)e.value=d[k]}const p=document.createElement('p');p.textContent='अधूरी entry वापस लाई गई · Restored what you had typed ';const b=document.createElement('button');b.type='button';b.textContent='हटाएँ · Discard';b.onclick=()=>{f.reset();dirty=true;keep();p.remove()};p.append(b);f.prepend(p)}f.addEventListener('input',()=>{dirty=true;clearTimeout(timer);timer=setTimeout(keep,300)});f.addEventListener('submit',()=>{sent=true;clearTimeout(timer)});addEventListener('pagehide',keep)</script>"
+
+pub struct Screen {
+  title: str
+  parts: [str]
+  buttons: [str]
+  names: [str]
+  start: Map<str, str>
+}
+
+pub struct Press {
+  pub button: str
+  pub values: Map<str, str>
+}
+
+pub struct Window {
+  server: http.Server
+  host: str
+  secret: str
+  pending: bool
+  done: str
+}
+
+pub fn accepts(host: str, address: str, form: Map<str, str>, secret: str) -> bool {
+  let sent = form.get("_ui_secret") ?? ""
+  return not address.is_empty() and host == address and not secret.is_empty() and sent == secret
+}
+
+fn fields(form: Map<str, str>, names: [str]) -> Map<str, str> {
+  var values: Map<str, str> = Map.new()
+  for name in names {
+    let value = form.get("f:${name}") else { continue }
+    values.set(name, value)
+  }
+  return values
+}
+
+impl Screen {
+  pub fn new(title: str) -> Screen {
+    return Screen { title: title, parts: [], buttons: [], names: [], start: Map.new() }
+  }
+
+  pub fn text(mut self, value: str) {
+    self.parts.push("<p>${http.escape(value)}</p>")
+  }
+
+  pub fn input(mut self, name: str, label: str, value: str) {
+    self.names.push(name)
+    self.start.set(name, value)
+    self.parts.push("<label>${http.escape(label)} <input type=\"text\" name=\"f:${http.escape(name)}\" value=\"${http.escape(value)}\"></label>")
+  }
+
+  pub fn number(mut self, name: str, label: str, value: str) {
+    self.names.push(name)
+    self.start.set(name, value)
+    self.parts.push("<label>${http.escape(label)} <input type=\"number\" step=\"any\" name=\"f:${http.escape(name)}\" value=\"${http.escape(value)}\"></label>")
+  }
+
+  pub fn choice(mut self, name: str, label: str, options: [str], selected: str) {
+    self.names.push(name)
+    self.start.set(name, selected)
+    var html = "<label>${http.escape(label)} <select name=\"f:${http.escape(name)}\">"
+    for option in options {
+      let mark = if option == selected { " selected" } else { "" }
+      html = "${html}<option value=\"${http.escape(option)}\"${mark}>${http.escape(option)}</option>"
+    }
+    html = "${html}</select></label>"
+    self.parts.push(html)
+  }
+
+  pub fn button(mut self, name: str, label: str) {
+    self.buttons.push(name)
+    self.parts.push("<button type=\"submit\" name=\"_ui_button\" value=\"${http.escape(name)}\">${http.escape(label)}</button>")
+  }
+
+  pub fn table(mut self, headers: [str], rows: [[str]]) {
+    var html = "<table><thead><tr>"
+    for header in headers {
+      html = "${html}<th>${http.escape(header)}</th>"
+    }
+    html = "${html}</tr></thead><tbody>"
+    for row in rows {
+      html = "${html}<tr>"
+      for cell in row {
+        html = "${html}<td>${http.escape(cell)}</td>"
+      }
+      html = "${html}</tr>"
+    }
+    html = "${html}</tbody></table>"
+    self.parts.push(html)
+  }
+
+  pub fn picture(mut self, svg: str) {
+    let data = svg.replace("%", "%25").replace("#", "%23")
+    self.parts.push("<img alt=\"\" src=\"data:image/svg+xml;charset=utf-8,${http.escape(data)}\">")
+  }
+
+  pub fn key(self) -> str {
+    return "ui:${self.title}:${self.names.join(",")}"
+  }
+
+  pub fn kept(self) -> str {
+    let text = draft.load(self.key()) else { return "" }
+    let saved = json.parse(text) catch _e { return "" }
+    var values: Map<str, json.Json> = Map.new()
+    for name in self.names {
+      let was = saved.field("was:${name}") else { continue }
+      let now = saved.field("now:${name}") else { continue }
+      let before = was.text() else { continue }
+      let typed = now.text() else { continue }
+      if before == (self.start.get(name) ?? "") and typed != before {
+        values.set(name, json.Json.Text(typed))
+      }
+    }
+    if values.len() == 0 { return "" }
+    return json.Json.Object(values).to_text()
+  }
+
+  pub fn keep(self, values: Map<str, str>) {
+    var saved: Map<str, json.Json> = Map.new()
+    for name in self.names {
+      let typed = values.get(name) else { continue }
+      saved.set("was:${name}", json.Json.Text(self.start.get(name) ?? ""))
+      saved.set("now:${name}", json.Json.Text(typed))
+    }
+    draft.save(self.key(), json.Json.Object(saved).to_text()) catch e {
+      print("could not keep a draft: ${e}")
+    }
+  }
+
+  pub fn html(self, secret: str) -> str {
+    return "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>${http.escape(self.title)}</title></head><body><h1>${http.escape(self.title)}</h1><form method=\"post\" action=\"/${http.escape(secret)}\" data-draft=\"${http.escape(self.kept())}\"><input type=\"hidden\" name=\"_ui_secret\" value=\"${http.escape(secret)}\">${self.parts.join("")}</form>${KEEPER}</body></html>"
+  }
+}
+
+fn launch(address: str) {
+  let no_browser = env.get("PRANISH_NO_BROWSER") ?? ""
+  let ci = env.get("CI") ?? ""
+  if (not no_browser.is_empty() and no_browser != "0" and no_browser != "false") or (not ci.is_empty() and ci != "0" and ci != "false") {
+    return
+  }
+  let platform = sys.platform()
+  let command = if platform == "macos" {
+    ["open", address]
+  } else if platform == "windows" {
+    ["cmd", "/c", "start", "", address]
+  } else {
+    ["xdg-open", address]
+  }
+  let result = process.run(command, "") catch _cannot_open {
+    print(address)
+    return
+  }
+  if result.code != 0 { print(address) }
+}
+
+pub fn open() -> Window fails IoError {
+  let secret = sys.random()?
+  let server = http.listen_free("127.0.0.1", 0)?
+  let host = "127.0.0.1:${server.port}"
+  let address = "http://${host}/${secret}"
+  launch(address)
+  return Window { server: server, host: host, secret: secret, pending: false, done: "" }
+}
+
+impl Window {
+  fn forget(mut self) fails IoError {
+    if self.done.is_empty() { return }
+    draft.clear(self.done)?
+    self.done = ""
+  }
+
+  pub fn wait(mut self, screen: Screen) -> Press fails IoError {
+    self.forget()?
+    while true {
+      let request = self.server.next()?
+      let host = request.headers.get("host") ?? ""
+      if host != self.host {
+        request.text(403, "Forbidden")
+        continue
+      }
+      if request.method == "POST" and request.path == "/${self.secret}/draft" {
+        let typed = request.form()
+        if accepts(host, self.host, typed, self.secret) {
+          screen.keep(fields(typed, screen.names))
+          request.text(200, "kept")
+        } else {
+          request.text(403, "Forbidden")
+        }
+        continue
+      }
+      if request.path != "/${self.secret}" {
+        request.text(404, "Not found")
+        continue
+      }
+      if request.method == "GET" {
+        self.pending = false
+        request.html(200, screen.html(self.secret))
+        continue
+      }
+      if request.method != "POST" {
+        request.text(405, "Method not allowed")
+        continue
+      }
+      let form = request.form()
+      if not accepts(host, self.host, form, self.secret) {
+        request.text(403, "Forbidden")
+        continue
+      }
+      let button = form.get("_ui_button") ?? ""
+      if not screen.buttons.contains(button) {
+        request.text(400, "Unknown button")
+        continue
+      }
+      let values = fields(form, screen.names)
+      screen.keep(values)
+      self.done = screen.key()
+      self.pending = true
+      request.redirect("/${self.secret}")
+      return Press { button: button, values: values }
+    }
+  }
+
+  pub fn close(mut self) fails IoError {
+    self.forget()?
+    while self.pending {
+      let request = self.server.next()?
+      let host = request.headers.get("host") ?? ""
+      if host == self.host and request.path == "/${self.secret}" and request.method == "GET" {
+        request.html(200, "<!doctype html><html><body><p>This window is closed. You can close this tab.</p></body></html>")
+        self.pending = false
+      } else {
+        request.text(403, "Forbidden")
+      }
+    }
+    self.server.close()
+  }
+}

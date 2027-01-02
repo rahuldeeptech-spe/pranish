@@ -1,0 +1,22 @@
+import std.json
+
+pub interface ToJson {
+  fn to_json(self) -> json.Json
+}
+
+pub fn to_json_list<T: ToJson>(items: [T]) -> json.Json {
+  var rows: [json.Json] = []
+  for item in items {
+    rows.push(item.to_json())
+  }
+  return json.Json.List(rows)
+}
+
+pub fn text_field(j: json.Json, name: str) -> str {
+  return (j.field(name) ?? json.Json.Null).text() ?? ""
+}
+
+pub fn int_field(j: json.Json, name: str) -> i64 fails RangeError {
+  let n = (j.field(name) ?? json.Json.Null).number() ?? 0.0
+  return i64.from(n)?
+}

@@ -1,0 +1,12 @@
+import shop.cart
+import shop.cart.Item
+import shop.prices as p
+
+struct Note { text: str }
+
+fn main() {
+  var c = cart.new()
+  c.add(Item { name: "pen", price: p.with_tax(100) })
+  c.add(cart.Item { name: "book", price: p.TAX })
+  print(c.total(), c.first(), cart.size(cart.Size.Big(3)), Note { text: "own type" })
+}

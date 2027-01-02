@@ -1,0 +1,14 @@
+fn name(n: i64) -> str {
+  return match n {
+    -10..0 => "minus"
+    0..5 => "low"
+    5..10 => "mid"
+    42 => "answer"
+    _ => "high"
+  }
+}
+
+fn main() {
+  print("${name(0)} ${name(4)} ${name(5)} ${name(9)} ${name(10)}")
+  print("${name(-1)} ${name(-10)} ${name(-11)} ${name(42)}")
+}
